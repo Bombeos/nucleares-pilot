@@ -30,6 +30,8 @@ use nucleares_pilot::ui;
 use nucleares_pilot::update::{self, WindowPlace};
 
 const PROGRAM: &str = "Nucleares Pilot";
+/// Icône de la fenêtre et de la barre des tâches (celle du fichier .exe vient de `build.rs`).
+const ICON: &[u8] = include_bytes!("../installer/icon.png");
 /// Fichier (dans le dossier de données) où sont notées les erreurs qui n'ont plus de console où s'afficher.
 const ERROR_FILE: &str = "erreurs.txt";
 /// Un même plantage rattrapé n'est réécrit dans `erreurs.txt` qu'à cet intervalle.
@@ -77,6 +79,9 @@ fn gui(config: Config) -> ExitCode {
         .with_title(update::RELEASE.map_or(PROGRAM.to_string(), |v| format!("{PROGRAM} {v}")))
         .with_inner_size([1280.0, 900.0])
         .with_min_inner_size([700.0, 400.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON) {
+        viewport = viewport.with_icon(icon);
+    }
     if let Some(WindowPlace { x, y, width, height, scale, .. }) = config.resume.as_ref().and_then(|r| r.window) {
         // Relancé par une mise à jour : au même endroit (la fenêtre finit de se placer elle-même).
         viewport = viewport.with_position([x / scale, y / scale]).with_inner_size([width / scale, height / scale]);

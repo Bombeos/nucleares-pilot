@@ -1,4 +1,4 @@
-"""Draws the icon and the pictures of the setup, in the colors of the dashboard (src/ui/theme.rs).
+"""Draws the icon of the program and the pictures of its setup, in the colors of the dashboard (src/ui/theme.rs).
 
 The resulting files are in the repository: this script is only needed to change them.
     python -m pip install pillow
@@ -70,6 +70,8 @@ def panel(width, height):
 def main():
     sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
     images = [badge(size) for size in sizes]
+    # Window of the program (src/main.rs).
+    badge(128).save(HERE / "icon.png", optimize=True)
     images[-1].save(HERE / "nucleares-pilot.ico", sizes=[(t, t) for t in sizes], append_images=images[:-1])
     # Sizes Inno Setup expects for screens at 100%, 150% and 200%.
     for percent, width, height in ((100, 164, 314), (150, 246, 459), (200, 328, 604)):

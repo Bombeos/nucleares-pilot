@@ -101,7 +101,7 @@ Type: files; Name: "{app}\nucleares-pilot-ancien*.exe"
 Type: files; Name: "{app}\nucleares-pilot-nouveau.exe"
 
 [Files]
-; ignoreversion: the program has no Windows version number, so it is always replaced.
+; ignoreversion: whatever the version already there, the player gets the one of this setup.
 Source: "{#Program}"; DestDir: "{app}"; DestName: "{#Exe}"; Flags: ignoreversion
 Source: "installer\nucleares-pilot.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
