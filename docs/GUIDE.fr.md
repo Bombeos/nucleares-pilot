@@ -166,6 +166,13 @@ Le pilote démarre en anglais. Pour le passer en français, ouvre **« Settings 
 **« Language »** est en haut de la page, et les textes changent tout de suite. Le choix est gardé dans
 `data/reglages_pilote.json`.
 
+Il y a 15 langues : anglais, français, allemand, espagnol, portugais (Brésil), italien, néerlandais,
+polonais, tchèque, turc, russe, ukrainien, chinois (simplifié), japonais et coréen. À part le français,
+elles n'ont pas encore été relues par des joueurs : si une phrase est fausse ou sonne mal, le lien de la
+carte « Langue » permet de la signaler. Le russe, l'ukrainien, le chinois, le japonais et le coréen
+s'écrivent avec les polices de Windows : une langue dont la police manque sur le PC ne peut pas être
+choisie.
+
 Les journaux (`data/journaux/`, `coeur.csv`, `commandes.csv`) restent en français quelle que soit la
 langue, pour comparer les parties d'un joueur à l'autre.
 

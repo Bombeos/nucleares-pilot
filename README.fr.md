@@ -17,8 +17,9 @@ pénibles, élément par élément. Il est prévu pour le mode chimique (bore et
 - **Démarrage et arrêt du réacteur** sur ton ordre, par étapes, comme dans une vraie centrale.
 - **Prévision du xénon** : jusqu'où il montera, et si les barres suffiront.
 - **Un journal** de chaque partie, enregistré sur ton PC dans `data/journaux/`.
-- **En français ou en anglais** : le pilote démarre en anglais, la langue se change en haut de la page
-  Réglages (« Settings »).
+- **En 15 langues** : le pilote démarre en anglais, la langue se change en haut de la page Réglages
+  (« Settings »). Il existe en français, anglais, allemand, espagnol, portugais (Brésil), italien,
+  néerlandais, polonais, tchèque, turc, russe, ukrainien, chinois (simplifié), japonais et coréen.
 
 Il te reste des choses à faire : allumer les pompes, coupler les alternateurs, manœuvrer les vannes
 manuelles.

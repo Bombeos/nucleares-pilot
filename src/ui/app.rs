@@ -598,6 +598,8 @@ impl PilotApp {
             let list = egui::ComboBox::from_id_salt("langue").selected_text(chosen.name()).width(240.0).height(440.0);
             let open = list
                 .show_ui(ui, |ui| {
+                    // Serrées, les langues tiennent toutes sans défiler (une fenêtre d'egui s'arrête à 400 px).
+                    ui.spacing_mut().item_spacing.y = 1.0;
                     for lang in Lang::offered() {
                         let name = lang.name();
                         if theme::can_write(lang) {

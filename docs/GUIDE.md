@@ -152,6 +152,11 @@ do by hand in the real game.
 The pilot starts in English. To change it, open **Settings** in the menu: the **"Language"** card is at the top of
 the page, and the texts change right away. The choice is kept in `data/reglages_pilote.json`.
 
+There are 15 languages: English, French, German, Spanish, Portuguese (Brazil), Italian, Dutch, Polish, Czech, Turkish,
+Russian, Ukrainian, Chinese (Simplified), Japanese and Korean. Apart from French, players have not checked them yet: if
+a sentence is wrong or sounds odd, the link in the "Language" card lets you report it. Russian, Ukrainian, Chinese,
+Japanese and Korean are drawn with the fonts of Windows: a language whose font is missing on the PC cannot be picked.
+
 The logs (`data/journaux/`, `coeur.csv`, `commandes.csv`) stay in French whatever the language, so that sessions
 from different players can be compared.
 

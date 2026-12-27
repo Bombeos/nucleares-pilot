@@ -17,7 +17,9 @@ at a time. It is designed for the chemistry mode (boron and xenon).
 - **Reactor start-up and shutdown** on your order, step by step, like in a real plant.
 - **Xenon forecast**: how high it will climb, and whether the rods will be enough.
 - **A log** of every session, saved on your PC in `data/journaux/`.
-- **In English or French**: English by default, to change at the top of the Settings page.
+- **In 15 languages**: English by default, to change at the top of the Settings page. Also in French, German,
+  Spanish, Portuguese (Brazil), Italian, Dutch, Polish, Czech, Turkish, Russian, Ukrainian, Chinese (Simplified),
+  Japanese and Korean.
 
 You still have things to do: switch the pumps on, synchronize the generators, operate the manual valves.
 
