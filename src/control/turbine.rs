@@ -102,6 +102,8 @@
 //!   alternateur de 400 MW) ; si la demande est plus basse, elle reste à cette charge minimale et
 //!   l'excédent part aux bancs de résistances.
 
+use std::collections::VecDeque;
+
 use crate::lang::{Joined, Text, text};
 use super::phase::{Phase, PhaseInfo};
 use super::plant::{LOOPS, Plant};
@@ -308,8 +310,19 @@ const STEADY_S: f64 = 20.0;
 /// l'événement : surplus couplé au-delà de la demande et de la consommation de la centrale. Surplus
 /// d'au moins [`TD_PROBE_MW`] presque pas dérivé pendant [`TD_SEEN_S`] : événement en cours ;
 /// dérivé de nouveau pendant [`TD_GONE_S`] : fini.
+///
+/// Le jeu donne cette puissance dérivée **en retard** : relue toutes les ≈ 8,5 s de jeu, elle suit la
+/// demande aussitôt mais la production jusqu'à 34 s plus tard (journaux du 18 au 27/12). Juste après une
+/// hausse de la demande, la production repasse au-dessus alors que la puissance dérivée dit encore 0 :
+/// le pilote y voyait l'événement et poussait la production (97 MW pour 30 demandés, le 27/12). La
+/// puissance dérivée est donc comparée à tout ce que le jeu a pu y mettre depuis [`TD_LAG_S`]
+/// ([`EventHistory`]), pas seulement à la production du moment.
 const TD_PROBE_MW: f64 = 0.3;
 const TD_SEEN_S: f64 = 20.0;
+/// Retard possible de la puissance dérivée (s de jeu) : près de deux fois le plus long mesuré.
+const TD_LAG_S: f64 = 60.0;
+/// Plus long écart entre deux lectures (s de jeu) sans repartir de zéro.
+const TD_HOLE_S: f64 = 10.0;
 const TD_GONE_S: f64 = 8.0;
 /// Repérage impossible (bancs débranchés, dérivation manuelle…) pendant ce temps (s) alors que
 /// l'événement était vu : en Auto, le pilote revient au suivi de la demande (il ne verrait pas la fin).
@@ -342,7 +355,7 @@ const TD_EXIT_DONE_PCT: f64 = 2.5;
 enum EventSign {
     /// Impossible de juger.
     Blind(Text),
-    /// Surplus trop petit (ou valeurs en transition) pour juger.
+    /// Surplus trop petit, ou trop récent pour le retard du jeu : on ne peut pas encore juger.
     Unsure,
     /// Le surplus au-delà de la demande ne part plus aux bancs : l'événement est en cours.
     Event { surplus: f64 },
@@ -350,58 +363,124 @@ enum EventSign {
     Normal { surplus: f64 },
 }
 
-/// Compare la puissance dérivée vers les bancs à ce que le jeu y enverrait avec et sans l'événement.
-/// Dérivation automatique (le jeu cale RES_DIVERT_SURPLUS_FROM_MW sur la demande) : le courant des
-/// alternateurs découplés paie d'abord la consommation de la centrale, le reste va aux bancs ; les
-/// alternateurs couplés paient le reste de la consommation, puis la demande, et le surplus va aux
-/// bancs, sauf pendant l'événement. Les bancs n'absorbent jamais plus que leur capacité.
-fn event_sign(p: &Plant, consumption: f64) -> EventSign {
-    let r = &p.resistors;
-    let Some(demand) = p.demand_mw.filter(|d| d.is_finite()) else { return EventSign::Blind(text!("demande du réseau illisible")) };
-    let Some(derived) = r.absorbed_mw.filter(|d| d.is_finite()) else {
-        return EventSign::Blind(text!("puissance absorbée par les bancs illisible"));
-    };
-    if r.main_switch == Some(false) {
-        return EventSign::Blind(text!("interrupteur principal des bancs de résistances coupé"));
+/// Ce qui décide de la puissance dérivée vers les bancs, à un instant donné (MW). Dérivation automatique
+/// (le jeu cale RES_DIVERT_SURPLUS_FROM_MW sur la demande) : le courant des alternateurs découplés paie
+/// d'abord la consommation de la centrale, le reste va aux bancs ; les alternateurs couplés paient le
+/// reste de la consommation, puis la demande, et le surplus va aux bancs, sauf pendant l'événement. Les
+/// bancs n'absorbent jamais plus que leur capacité.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EventSample {
+    /// Horloge du pilote (s de jeu).
+    at: f64,
+    /// Courant des alternateurs découplés qui part aux bancs, événement ou non.
+    free: f64,
+    /// Production couplée, moins ce qu'elle paie de la consommation de la centrale.
+    net: f64,
+    demand: f64,
+    capacity: f64,
+}
+
+impl EventSample {
+    /// Lit l'instant présent, ou dit pourquoi l'événement ne peut pas être repéré. Renvoie aussi la
+    /// puissance dérivée annoncée par le jeu.
+    fn read(p: &Plant, consumption: f64, clock: f64) -> Result<(Self, f64), Text> {
+        let r = &p.resistors;
+        let Some(demand) = p.demand_mw.filter(|d| d.is_finite()) else { return Err(text!("demande du réseau illisible")) };
+        let Some(derived) = r.absorbed_mw.filter(|d| d.is_finite()) else {
+            return Err(text!("puissance absorbée par les bancs illisible"));
+        };
+        if r.main_switch == Some(false) {
+            return Err(text!("interrupteur principal des bancs de résistances coupé"));
+        }
+        let capacity = p.resistor_capacity_mw.filter(|c| c.is_finite()).unwrap_or(0.0);
+        if capacity < 1.0 {
+            return Err(text!("bancs de résistances à 0 MW"));
+        }
+        let coupled = p.power_mw().unwrap_or(0.0);
+        if coupled <= 0.0 {
+            return Err(text!("aucun alternateur couplé ne produit"));
+        }
+        // Dérivation automatique : le jeu cale le seuil sur la demande (0 tant que l'exploitation n'a pas
+        // commencé). Seuil réglé à la main : le jeu ne coupe pas la dérivation pendant l'événement.
+        match r.divert_from_mw.filter(|f| f.is_finite()) {
+            Some(from) if (from - demand).abs() <= 0.5_f64.max(0.01 * demand.abs()) => {}
+            Some(_) => return Err(text!("seuil de dérivation des bancs différent de la demande (dérivation réglée à la main ?)")),
+            None => return Err(text!("seuil de dérivation illisible")),
+        }
+        let uncoupled: f64 = p
+            .loops
+            .iter()
+            .filter(|l| l.turbine_installed && !l.coupled)
+            .map(|l| l.generator_kw.map_or(0.0, |kw| kw.max(0.0) / 1000.0))
+            .sum();
+        let consumption = consumption.max(0.0);
+        let sample = Self {
+            at: clock,
+            free: (uncoupled - consumption).max(0.0),
+            net: coupled - (consumption - uncoupled).max(0.0),
+            demand,
+            capacity,
+        };
+        Ok((sample, derived))
     }
-    let capacity = p.resistor_capacity_mw.filter(|c| c.is_finite()).unwrap_or(0.0);
-    if capacity < 1.0 {
-        return EventSign::Blind(text!("bancs de résistances à 0 MW"));
-    }
-    let coupled = p.power_mw().unwrap_or(0.0);
-    if coupled <= 0.0 {
-        return EventSign::Blind(text!("aucun alternateur couplé ne produit"));
-    }
-    // Dérivation automatique : le jeu cale le seuil sur la demande (0 tant que l'exploitation n'a pas
-    // commencé). Seuil réglé à la main : le jeu ne coupe pas la dérivation pendant l'événement.
-    match r.divert_from_mw.filter(|f| f.is_finite()) {
-        Some(from) if (from - demand).abs() <= 0.5_f64.max(0.01 * demand.abs()) => {}
-        Some(_) => return EventSign::Blind(text!("seuil de dérivation des bancs différent de la demande (dérivation réglée à la main ?)")),
-        None => return EventSign::Blind(text!("seuil de dérivation illisible")),
-    }
-    let uncoupled: f64 = p
-        .loops
-        .iter()
-        .filter(|l| l.turbine_installed && !l.coupled)
-        .map(|l| l.generator_kw.map_or(0.0, |kw| kw.max(0.0) / 1000.0))
-        .sum();
-    let consumption = consumption.max(0.0);
-    let rest_consumption = (consumption - uncoupled).max(0.0);
-    let surplus = (coupled - rest_consumption - demand).max(0.0);
-    let free = (uncoupled - consumption).max(0.0);
-    let with_event = free.min(capacity);
-    let without = (free + surplus).min(capacity);
-    let gap = without - with_event;
-    if gap < TD_PROBE_MW {
-        return EventSign::Unsure;
-    }
-    let x = (derived - with_event) / gap;
-    if x <= 0.2 {
-        EventSign::Event { surplus: gap }
-    } else if x >= 0.6 {
-        EventSign::Normal { surplus: derived.max(0.0) }
-    } else {
-        EventSign::Unsure
+}
+
+/// Les instants des dernières [`TD_LAG_S`] secondes, sans trou : la puissance dérivée affichée par le
+/// jeu date de l'un d'eux.
+#[derive(Debug, Clone, Default)]
+struct EventHistory {
+    samples: VecDeque<EventSample>,
+}
+
+impl EventHistory {
+    /// Note cet instant et dit ce que la puissance dérivée montre. Jeu en pause, `clock` s'arrête :
+    /// l'instant remplace le précédent.
+    fn judge(&mut self, p: &Plant, consumption: f64, clock: f64) -> EventSign {
+        let (now, derived) = match EventSample::read(p, consumption, clock) {
+            Ok(read) => read,
+            Err(reason) => {
+                // Bancs coupés, seuil déplacé… : ce que le jeu affichera ensuite peut dater de ce moment.
+                self.samples.clear();
+                return EventSign::Blind(reason);
+            }
+        };
+        while self.samples.back().is_some_and(|last| clock <= last.at) {
+            self.samples.pop_back();
+        }
+        // Trou dans les lectures (liaison coupée) : on ne sait pas ce qui s'y est passé.
+        if self.samples.back().is_some_and(|last| clock - last.at > TD_HOLE_S) {
+            self.samples.clear();
+        }
+        self.samples.push_back(now);
+        // On garde un instant plus vieux que la fenêtre : il prouve qu'elle est couverte en entier.
+        while self.samples.get(1).is_some_and(|second| clock - second.at >= TD_LAG_S) {
+            self.samples.pop_front();
+        }
+        let covered = self.samples.front().is_some_and(|first| clock - first.at >= TD_LAG_S);
+
+        // Production et demande ne sont pas en retard d'autant : le plus petit surplus possible prend la
+        // plus basse production et la plus forte demande de la fenêtre.
+        let fold = |f: fn(&EventSample) -> f64, pick: fn(f64, f64) -> f64, from: f64| self.samples.iter().map(f).fold(from, pick);
+        let demand_max = fold(|s| s.demand, f64::max, f64::NEG_INFINITY);
+        let surplus_min = (fold(|s| s.net, f64::min, f64::INFINITY) - demand_max).max(0.0);
+        // Pendant l'événement, seul le courant des alternateurs découplés va aux bancs.
+        let event_min = fold(|s| s.free.min(s.capacity), f64::min, f64::INFINITY);
+        let event_max = fold(|s| s.free.min(s.capacity), f64::max, 0.0);
+        // Ce que le surplus y ajouterait au moins, sans l'événement.
+        let gap_min = self
+            .samples
+            .iter()
+            .map(|s| (s.free + surplus_min).min(s.capacity) - s.free.min(s.capacity))
+            .fold(f64::INFINITY, f64::min);
+
+        if derived >= event_max + TD_PROBE_MW.max(0.6 * gap_min) {
+            // Plus que les alternateurs découplés n'ont pu y envoyer : le surplus y part.
+            EventSign::Normal { surplus: derived.max(0.0) }
+        } else if covered && gap_min >= TD_PROBE_MW && derived <= event_min + 0.2 * gap_min {
+            EventSign::Event { surplus: gap_min }
+        } else {
+            EventSign::Unsure
+        }
     }
 }
 
@@ -417,6 +496,8 @@ fn total_demand_bonus(delivered: f64, installed: f64) -> f64 {
 /// Événement « Demande totale » : repérage et consigne de la centrale.
 #[derive(Debug, Default)]
 struct TotalDemand {
+    /// Production, demande et courant à vide des dernières secondes, face au retard du jeu.
+    history: EventHistory,
     /// Événement vu en cours.
     seen: bool,
     seen_watch: DriftWatch,
@@ -850,10 +931,12 @@ impl TurbineLoop {
         let vacuum_ok = self.vacuum_ok;
         // L'événement « Demande totale » vu en cours le reste (c'est l'état du jeu, pas du pilote).
         let seen = self.total.seen;
+        let history = std::mem::take(&mut self.total.history);
         *self = Self::default();
         self.last_phase = phase;
         self.vacuum_ok = vacuum_ok;
         self.total.seen = seen;
+        self.total.history = history;
         let s = &settings.turbine;
         self.rearm_seq = s.rearm_seq;
         for (i, u) in self.units.iter_mut().enumerate() {
@@ -979,7 +1062,7 @@ impl TurbineLoop {
         // --- Demande totale : repérage de l'événement (même turbines sur OFF, pour l'affichage), puis
         // consigne de la centrale poussée vers la limite, en rampe, tant que cœur, GV et condenseur suivent.
         let base_total = target_total;
-        let sign = event_sign(p, consumption);
+        let sign = self.total.history.judge(p, consumption, clock);
         self.total.observe(&sign, clock);
         let td_wanted = match s.total_demand {
             TotalDemandMode::Off => false,

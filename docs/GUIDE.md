@@ -495,9 +495,12 @@ the resistor banks (when diversion is automatic), and the city no longer penaliz
 - **Detection**: the API does not say whether the event is in progress. The pilot compares what the banks absorb
   (`RES_EFFECTIVELY_DERIVED_ENERGY_MW`) with what they should absorb without the event (on-grid output above
   demand + current of the generators off the grid). It takes at least 0.3 MW of surplus to decide, so output held
-  at the notch above demand is enough. The event is detected after 20 s, its end after 8 s. Without a generator
-  on the grid, without connected banks, or with diversion set by hand, the pilot cannot see it (the card says
-  why); if it sees nothing for 60 s, it goes back to demand.
+  at the notch above demand is enough. The game reports what the banks absorb 20 to 34 s late, so the pilot
+  compares it with the lowest output and the highest demand of the last 60 seconds. Without this, a rise in
+  demand was mistaken for the event and output surged (97 MW for a demand of 30, on December 27). The event is
+  detected 20 to 80 s after it starts, its end in less than a minute (game seconds). Without a generator on the
+  grid, without connected banks, or with diversion set by hand, the pilot cannot see it (the card says why); if
+  it sees nothing for 60 s, it goes back to demand.
 - **During the event**: the target rises by **0.25% per second** of the generators on the grid (1 MW/s for a 400
   MW generator, adjustable) up to the **limit** (100% of the installed power by default, from 10 to 150%), never
   beyond the transformer capacity set on their card (alert threshold included). Each generator goes at most to

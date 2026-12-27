@@ -49,7 +49,7 @@
 
 pub mod server;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::{Map, Value as Json, json};
 
@@ -300,6 +300,12 @@ impl SimValve {
     }
 }
 
+/// Le jeu annonce la puissance absorbée par les bancs (RES_EFFECTIVELY_DERIVED_ENERGY_MW) toutes les
+/// ≈ 8,5 s de jeu, avec la demande du moment mais une production vieille de 20 à 34 s (journaux du 18 au
+/// 27/12).
+const BANKS_REFRESH_S: f64 = 8.5;
+const BANKS_LAG_S: f64 = 26.0;
+
 /// Bancs de résistances du faux jeu, comme le jeu : l'interrupteur d'un banc ne le branche (ou ne
 /// le débranche) qu'au moment où on l'actionne, et seulement si le réseau interne est actif. Un banc
 /// construit alors que son interrupteur était déjà sur marche reste donc débranché.
@@ -322,6 +328,8 @@ pub struct SimBanks {
     pub network_active: bool,
     /// Puissance absorbée au dernier pas (MW).
     pub absorbed_mw: f64,
+    /// Puissance absorbée annoncée par l'API (MW) : en retard, voir [`BANKS_LAG_S`].
+    pub shown_mw: f64,
     /// Manœuvres des interrupteurs des bancs reçues.
     pub toggles: u32,
 }
@@ -340,6 +348,7 @@ impl SimBanks {
             temperature: [20.0; BANKS],
             network_active: true,
             absorbed_mw: 0.0,
+            shown_mw: 0.0,
             toggles: 0,
         }
     }
@@ -518,6 +527,9 @@ pub struct Sim {
     /// Événement « Demande totale » en cours : comme le jeu (dérivation automatique), le surplus au-delà
     /// de la demande ne part plus aux bancs de résistances, seul le courant des alternateurs découplés y va.
     pub total_demand_event: bool,
+    /// Instants récents (temps, production couplée, courant à vide, en MW), pour [`Sim::show_banks`].
+    banks_past: VecDeque<(f64, f64, f64)>,
+    banks_refresh_at: f64,
     /// Demande du réseau au fil du temps : (instant en s, MW), répétée toutes les heures.
     pub demand_profile: Vec<(f64, f64)>,
     pub scram: bool,
@@ -634,6 +646,8 @@ impl Sim {
             vacuum_breaker: SimValve::closed(),
             demand_mw: 800.0,
             total_demand_event: false,
+            banks_past: VecDeque::new(),
+            banks_refresh_at: 0.0,
             demand_profile: vec![(0.0, 800.0), (600.0, 950.0), (1500.0, 700.0), (2400.0, 850.0)],
             scram: false,
             bottom_worth: 0.012,
@@ -879,6 +893,25 @@ impl Sim {
         let surplus = if self.total_demand_event { 0.0 } else { (self.grid_mw() - self.demand_mw).max(0.0) };
         if let Some(banks) = &mut self.banks {
             banks.step(decoupled + surplus, dt);
+        }
+        self.show_banks(decoupled);
+    }
+
+    /// Puissance absorbée annoncée par l'API, comme dans le jeu : relue toutes les [`BANKS_REFRESH_S`],
+    /// avec la demande du moment mais la production d'il y a [`BANKS_LAG_S`].
+    fn show_banks(&mut self, decoupled: f64) {
+        self.banks_past.push_back((self.time, self.grid_mw(), decoupled));
+        while self.banks_past.get(1).is_some_and(|(at, ..)| self.time - at >= BANKS_LAG_S) {
+            self.banks_past.pop_front();
+        }
+        if self.time < self.banks_refresh_at {
+            return;
+        }
+        self.banks_refresh_at = self.time + BANKS_REFRESH_S;
+        let Some(&(_, grid, decoupled)) = self.banks_past.front() else { return };
+        let surplus = if self.total_demand_event { 0.0 } else { (grid - self.demand_mw).max(0.0) };
+        if let Some(banks) = &mut self.banks {
+            banks.shown_mw = (decoupled + surplus).clamp(0.0, banks.capacity());
         }
     }
 
@@ -1144,7 +1177,7 @@ impl Sim {
         n("CORE_TEMP", self.core_temp);
         if let Some(banks) = &self.banks {
             n("RES_ABSORPTION_CAPACITY_MW", self.resistor_capacity_mw.unwrap_or_else(|| banks.capacity()));
-            n("RES_EFFECTIVELY_DERIVED_ENERGY_MW", banks.absorbed_mw);
+            n("RES_EFFECTIVELY_DERIVED_ENERGY_MW", banks.shown_mw);
             n("RES_DIVERT_SURPLUS_FROM_MW", self.demand_mw);
         } else if let Some(c) = self.resistor_capacity_mw {
             n("RES_ABSORPTION_CAPACITY_MW", c);

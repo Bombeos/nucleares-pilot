@@ -539,9 +539,13 @@ automatique), et la ville ne pénalise plus l'excès.
   absorbent (`RES_EFFECTIVELY_DERIVED_ENERGY_MW`) à ce qu'ils devraient absorber sans l'événement
   (production couplée au-dessus de la demande + courant des alternateurs découplés). Il faut au moins
   0,3 MW de surplus pour trancher, donc la production tenue au cran au-dessus de la demande suffit.
-  Événement repéré après 20 s, fin repérée après 8 s. Sans alternateur couplé, sans bancs branchés ou
-  en dérivation réglée à la main, le pilote ne peut pas le voir (la carte dit pourquoi) ; s'il ne voit
-  plus rien pendant 60 s, il revient à la demande.
+  Le jeu annonce ce que les bancs absorbent avec 20 à 34 s de retard : le pilote le compare donc à la
+  plus basse production et à la plus forte demande des 60 dernières secondes. Sans cela, une hausse
+  de la demande passait pour l'événement et la production s'emballait (97 MW pour 30 demandés, le
+  27/12). Événement repéré 20 à 80 s après son début, fin repérée en moins d'une minute (secondes de
+  jeu). Sans alternateur couplé, sans bancs branchés ou en dérivation réglée à la main, le pilote ne
+  peut pas le voir (la carte dit pourquoi) ; s'il ne voit plus rien pendant 60 s, il revient à la
+  demande.
 - **Pendant l'événement** : la visée monte de **0,25 % par seconde** des alternateurs couplés
   (1 MW/s pour un alternateur de 400 MW, réglable) jusqu'à
   la **limite** (100 % de la puissance installée par défaut, de 10 à 150 %), jamais au-delà de la

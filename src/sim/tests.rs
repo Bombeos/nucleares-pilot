@@ -3905,7 +3905,8 @@ fn demande_totale_reperee_production_au_maximum_puis_retour_a_la_demande() {
         turb_line(&pilot, "Turbine 1")
     );
     let seen_at = seen_at.expect("événement jamais repéré");
-    assert!(seen_at <= 40, "repéré après {seen_at} s");
+    // Le jeu annonce la puissance dérivée avec ≈ 35 s de retard, puis il faut 20 s pour en être sûr.
+    assert!(seen_at <= 70, "repéré après {seen_at} s");
     assert!(mw >= 0.9 * ALTERNATOR_MW, "production {mw:.0} MW pendant l'événement");
     assert!(max_torque <= 101.0, "couple jusqu'à {max_torque:.1} %");
     assert!(max_temp < settings.safety.alarm_temp - 10.0, "cœur jusqu'à {max_temp:.1} °C");
@@ -3940,9 +3941,38 @@ fn demande_totale_reperee_production_au_maximum_puis_retour_a_la_demande() {
         sim.mscv[0],
         turb_line(&pilot, "Demande totale")
     );
-    assert!(gone_at.expect("fin jamais repérée") <= 15, "fin repérée après {gone_at:?} s");
+    assert!(gone_at.expect("fin jamais repérée") <= 25, "fin repérée après {gone_at:?} s");
     assert!(mw >= 20.0 + consumption && mw - per_notch < 20.0 + consumption + 0.5, "{mw:.1} MW après l'événement");
     assert!(pilot.total_demand().1.is_none());
+    assert_eq!(sim.stalls, 0);
+}
+
+#[test]
+fn hausse_de_la_demande_sans_emballement_de_la_production() {
+    // Parties de l'auteur du 18 au 27/12 : la demande monte (24 → 30 MW), la turbine prend le cran
+    // juste au-dessus, mais le jeu annonce encore 0 MW aux bancs de résistances (≈ 30 s de retard). Le
+    // pilote y voyait l'événement « Demande totale » et montait à 97 MW avant de redescendre.
+    let (mut sim, settings, mut pilot) = game_like_coupled(20.0, 1200.0);
+    let consumption = sim.consumption_kw / 1000.0;
+    let per_notch = sim.gen_kw[0] / 1000.0 / sim.mscv[0];
+    let mut from = 20.0;
+    // Demandes au ras des crans, là où la production passe un moment sous la demande.
+    for step in 0..24 {
+        let notch = 3.0 + (step * 5 % 7) as f64;
+        let to = notch * per_notch - consumption - [0.5, 1.0, 2.0, 4.0][step % 4];
+        sim.demand_profile = vec![(0.0, to)];
+        let start = sim.gen_kw[0] / 1000.0;
+        let mut worst: f64 = 0.0;
+        for _ in 0..200 {
+            run(&mut sim, &mut pilot, &settings, 1.0, 0.5, |_, _| {});
+            worst = worst.max(sim.gen_kw[0] / 1000.0);
+            assert!(!pilot.total_demand().0, "{from:.1} → {to:.1} MW, événement vu à tort : {}", turb_line(&pilot, "Demande totale"));
+        }
+        let top = start.max(to + consumption + 2.0 * per_notch);
+        eprintln!("{from:.1} → {to:.1} MW : {worst:.1} MW au plus, fin {:.1} MW", sim.gen_kw[0] / 1000.0);
+        assert!(worst <= top + 0.5, "{from:.1} → {to:.1} MW : production jusqu'à {worst:.1} MW");
+        from = to;
+    }
     assert_eq!(sim.stalls, 0);
 }
 
