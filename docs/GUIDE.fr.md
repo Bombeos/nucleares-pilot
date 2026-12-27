@@ -2,7 +2,7 @@
 
 This guide is also available [in English](GUIDE.md).
 
-Pour installer et lancer le pilote : voir la [page d'accueil](../README.md).
+Pour installer et lancer le pilote : voir la [page d'accueil](../README.fr.md).
 
 Tableau de bord et pilote automatique pour le jeu **Nucleares** (mode chimique : bore + xénon),
 écrit en Rust (`eframe`/`egui`). Il dialogue avec le serveur web intégré au jeu (`http://localhost:8785`).

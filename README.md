@@ -1,5 +1,7 @@
 # Nucleares Pilot
 
+**English** | [Français](README.fr.md)
+
 An unofficial dashboard and autopilot for the game **Nucleares**, written in Rust (`eframe`/`egui`).
 It reads the plant through the game's built-in web server and can take over the tedious jobs, one system
 at a time. It is designed for the chemistry mode (boron and xenon).
