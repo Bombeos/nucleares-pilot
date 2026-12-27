@@ -1,0 +1,9 @@
+# Fichiers de compilation
+/target
+
+# Données locales du pilote : journaux de partie, réglages, valeurs lues dans le jeu
+/data
+
+# Notes et outils de lecture des fichiers du jeu, gardés en local
+/docs/outils_lecture_jeu
+/docs/valeurs_composants_jeu.md

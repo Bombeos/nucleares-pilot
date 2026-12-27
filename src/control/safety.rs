@@ -1,0 +1,253 @@
+//! Sécurités anti-SCRAM, calculées avant les autres automatismes.
+//!
+//! - Alertes en permanence (même en MANUEL) : alarmes affichées par le jeu (ALARMS_ACTIVE), cœur
+//!   trop chaud ou qui chauffe trop vite, vapeur dans le cœur, pression du cœur ou du pressuriseur
+//!   trop haute, GV presque vide, barres abîmées.
+//! - Seuils du cœur (réglables en degrés, voulus par l'auteur le 2026-12-17) : alarme 390 °C,
+//!   insertion de sécurité 400 °C, SCRAM automatique 420 °C.
+//! - En AUTO, actions placées avant les seuils d'arrêt d'urgence du jeu :
+//!   - insertion des barres par paliers, jusqu'à les enfoncer à fond s'il le faut (bride
+//!     l'extraction maximale du régulateur des barres), aussi quand le jeu affiche une alarme de
+//!     température (elle précède le SCRAM du jeu) ;
+//!   - pompe secondaire forcée à 100 % si un GV se vide ;
+//!   - vanne de décharge du pressuriseur ouverte en surpression, puis refermée ;
+//!   - SCRAM automatique (option cochée par défaut) au seuil de SCRAM ou si le jeu annonce une
+//!     fusion imminente. Sécurités sur OFF ou ESSAI : rien n'est envoyé, une alerte le rappelle.
+
+use super::outbox::ValveAction;
+use super::plant::LOOPS;
+use super::{Ctx, Level, LoopState, Subsystem, SubsystemReport, show};
+
+pub const RELIEF_VALVE: &str = "Valvula_Pressurizer_Relief_Vent";
+pub const SCRAM_BUTTON: &str = "CORE_SCRAM_BUTTON";
+
+/// Ce que les sécurités imposent aux autres automatismes pendant ce cycle.
+#[derive(Debug, Clone, Default)]
+pub struct Overrides {
+    /// Extraction maximale imposée aux barres (%).
+    pub rods_max_extraction: Option<f64>,
+    /// Pompe secondaire forcée à 100 % (GV presque vide).
+    pub sg_pump_full: [bool; LOOPS],
+}
+
+#[derive(Debug, Default)]
+pub struct SafetyLoop {
+    cap: Option<f64>,
+    next_insert: f64,
+    relief_open: bool,
+    /// Le pilote a ouvert la vanne de décharge au moins une fois depuis le passage en AUTO.
+    relief_touched: bool,
+    scram_sent: bool,
+}
+
+/// Une alarme du jeu parle-t-elle de la température du cœur ? Les noms exacts ne sont pas
+/// documentés : on reconnaît « TEMP » sans mention d'un autre équipement.
+pub fn is_core_temp_alarm(alarm: &str) -> bool {
+    let a = alarm.to_uppercase();
+    let other = ["CONDENS", "TURBIN", "PRESSURI", "PRESURI", "GENERATOR", "GENERADOR", "TRANSFORM", "PUMP", "BOMBA", "SEC"];
+    a.contains("TEMP") && !other.iter().any(|o| a.contains(o))
+}
+
+impl SafetyLoop {
+    pub fn engage(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn disengage(&mut self, ctx: &mut Ctx) {
+        if self.relief_open {
+            ctx.out.valve(Subsystem::Safety, RELIEF_VALVE, ValveAction::Close, ctx.plant.valves.get(RELIEF_VALVE), ctx.clock);
+        }
+        *self = Self::default();
+    }
+
+    pub fn step(&mut self, ctx: &mut Ctx, active: bool) -> (Overrides, SubsystemReport) {
+        let p = ctx.plant;
+        let settings = ctx.settings;
+        let s = &settings.safety;
+        let mut rep = SubsystemReport::new(Subsystem::Safety);
+        let mut ov = Overrides::default();
+        let temp_max = p.core_temp_max.filter(|m| *m > 0.0).unwrap_or(550.0);
+        let rate = ctx.temp_rate.unwrap_or(0.0);
+        let operative = p.pressurizer_operative.unwrap_or(ctx.settings.pressurizer.default_operative);
+        let core_hot = p.core_temp.is_some_and(|t| t > 150.0);
+
+        rep.line(
+            "Température cœur",
+            format!(
+                "{} (alarme {:.0}, insertion {:.0}, SCRAM {:.0}, max du jeu {:.0} °C)",
+                show(p.core_temp, 1, "°C"),
+                s.alarm_temp,
+                s.action_temp,
+                s.scram_temp,
+                temp_max
+            ),
+        );
+        rep.line("Variation", format!("{} (action au-delà de {:.1} °C/s)", show(ctx.temp_rate, 2, "°C/s"), s.temp_rate_act));
+
+        // --- Alertes, toujours actives.
+        for alarm in &p.game_alarms {
+            ctx.alert(Level::Critical, Subsystem::Safety, format!("Alarme du jeu : {alarm}"));
+        }
+        let temp_alarm = p.game_alarms.iter().any(|a| is_core_temp_alarm(a));
+        if let Some(status) = &p.rods_status {
+            ctx.alert(Level::Warning, Subsystem::Safety, format!("Barres : {status}"));
+        }
+        if let Some(deformed) = &p.rods_deformed {
+            ctx.alert(Level::Warning, Subsystem::Safety, format!("Barres déformées : {deformed}"));
+        }
+        if p.rods_slowed_hot {
+            ctx.alert(Level::Warning, Subsystem::Safety, "Barres ralenties par la chaleur");
+        }
+        if let Some(integrity) = p.core_integrity
+            && integrity < 99.5
+        {
+            ctx.alert(Level::Warning, Subsystem::Safety, format!("Intégrité du cœur : {integrity:.1} %"));
+        }
+        if let Some(t) = p.core_temp {
+            if t >= s.scram_temp {
+                ctx.alert(Level::Critical, Subsystem::Safety, format!("Cœur à {t:.0} °C : seuil de SCRAM atteint ({:.0} °C)", s.scram_temp));
+            } else if t >= s.action_temp {
+                ctx.alert(
+                    Level::Critical,
+                    Subsystem::Safety,
+                    format!("Cœur trop chaud : {t:.0} °C (insertion de sécurité dès {:.0} °C, SCRAM à {:.0} °C)", s.action_temp, s.scram_temp),
+                );
+            } else if t >= s.alarm_temp {
+                ctx.alert(Level::Critical, Subsystem::Safety, format!("ALARME cœur chaud : {t:.0} °C (alarme à {:.0} °C)", s.alarm_temp));
+            }
+        }
+        if rate >= s.temp_rate_act {
+            ctx.alert(Level::Critical, Subsystem::Safety, format!("La température du cœur monte vite : +{rate:.1} °C/s"));
+        }
+        if p.core_imminent_fusion {
+            ctx.alert(Level::Critical, Subsystem::Safety, "FUSION IMMINENTE signalée par le jeu");
+        }
+        if p.core_high_steam {
+            ctx.alert(Level::Critical, Subsystem::Safety, "Beaucoup de vapeur dans le cœur");
+        } else if p.core_steam {
+            ctx.alert(Level::Warning, Subsystem::Safety, "Vapeur présente dans le cœur");
+        }
+        if let (Some(cp), Some(cmax)) = (p.core_pressure, p.core_pressure_max)
+            && cmax > 0.0
+            && cp >= s.core_pressure_alert.min(0.95 * cmax)
+        {
+            ctx.alert(Level::Critical, Subsystem::Safety, format!("Pression du cœur à {cp:.0} bar (maximum {cmax:.0} bar)"));
+        }
+        let pz_dev = p.pressurizer_pressure.map(|pp| pp - operative);
+        if let (Some(pp), Some(dev)) = (p.pressurizer_pressure, pz_dev)
+            && dev >= s.relief_open_above
+        {
+            ctx.alert(Level::Critical, Subsystem::Safety, format!("Surpression du pressuriseur : {pp:.1} bar (service {operative:.0} bar)"));
+        }
+        let sg_capacity = ctx.settings.steam_gen.capacity;
+        for i in 0..LOOPS {
+            // Seuls les circuits en service comptent : le GV d'un circuit dont les pompes sont
+            // arrêtées ne reçoit pas la chaleur du cœur.
+            if !p.loops[i].installed || !p.loops[i].in_service || !core_hot {
+                continue;
+            }
+            if let Some(level) = p.sg_level(i, sg_capacity)
+                && level < s.sg_low_level
+            {
+                let pump = if p.loops[i].pump_running() {
+                    String::new()
+                } else {
+                    format!(" et sa pompe secondaire est arrêtée ({})", p.loops[i].pump_off_reason())
+                };
+                ctx.alert(Level::Critical, Subsystem::Safety, format!("GV {} presque vide : {level:.0} %{pump}", i + 1));
+                ov.sg_pump_full[i] = active;
+            }
+        }
+
+        let scram_needed = p.core_imminent_fusion || p.core_temp.is_some_and(|t| t >= s.scram_temp);
+        if !active {
+            if scram_needed {
+                ctx.alert(
+                    Level::Critical,
+                    Subsystem::Safety,
+                    "Seuil de SCRAM atteint mais « Sécurités » est sur OFF : le pilote n'appuie pas sur le SCRAM, fais-le toi-même",
+                );
+            }
+            rep.state = LoopState::Manual;
+            rep.line("Actions automatiques", "aucune (OFF) : alertes seulement");
+            return (ov, rep);
+        }
+
+        // --- Insertion des barres par paliers.
+        let alarm_trigger = s.act_on_game_alarm && temp_alarm;
+        let trigger = p.core_temp.is_some_and(|t| t >= s.action_temp)
+            || rate >= s.temp_rate_act
+            || p.core_high_steam
+            || p.core_imminent_fusion
+            || alarm_trigger;
+        if trigger {
+            if let Some(ext) = p.rods_extraction
+                && ctx.clock >= self.next_insert
+            {
+                let base = self.cap.map_or(ext, |c| c.min(ext));
+                let cap = (base - s.insert_step).max(0.0);
+                self.cap = Some(cap);
+                self.next_insert = ctx.clock + s.insert_interval_s.max(1.0);
+                ctx.alert(Level::Critical, Subsystem::Safety, format!("Sécurité : insertion des barres jusqu'à {cap:.0} % d'extraction"));
+            }
+        } else if p.core_temp.is_some_and(|t| t < s.action_temp - 5.0) && rate < s.temp_rate_act / 2.0 && !temp_alarm {
+            self.cap = None;
+        }
+        ov.rods_max_extraction = self.cap;
+
+        // --- Décharge du pressuriseur.
+        if let Some(dev) = pz_dev {
+            if dev >= s.relief_open_above {
+                self.relief_open = true;
+            } else if dev <= s.relief_close_below {
+                self.relief_open = false;
+            }
+        }
+        // Tant que le pilote ne l'a jamais ouverte, il ne touche pas à la vanne.
+        self.relief_touched |= self.relief_open;
+        if self.relief_touched {
+            let state = p.valves.get(RELIEF_VALVE);
+            let action = if self.relief_open { ValveAction::Open } else { ValveAction::close_then_release(state) };
+            ctx.out.valve(Subsystem::Safety, RELIEF_VALVE, action, state, ctx.clock);
+        }
+
+        // --- SCRAM automatique (option, cochée par défaut). Envoyé une fois ; réarmé quand le cœur
+        // est redescendu nettement sous le seuil (un SCRAM manqué serait renvoyé au passage suivant).
+        if s.auto_scram && scram_needed && !self.scram_sent {
+            ctx.out.press(Subsystem::Safety, SCRAM_BUTTON, ctx.clock);
+            self.scram_sent = true;
+        }
+        if self.scram_sent {
+            ctx.alert(Level::Critical, Subsystem::Safety, format!("SCRAM automatique envoyé par le pilote (seuil {:.0} °C)", s.scram_temp));
+            if !p.core_imminent_fusion && p.core_temp.is_some_and(|t| t < s.alarm_temp - 10.0) {
+                self.scram_sent = false;
+            }
+        } else if scram_needed && !s.auto_scram {
+            ctx.alert(Level::Critical, Subsystem::Safety, "Seuil de SCRAM atteint, SCRAM automatique décoché : appuie sur le SCRAM toi-même");
+        }
+
+        rep.state = LoopState::Active;
+        rep.line(
+            "Bridage des barres",
+            self.cap.map_or("aucun".to_string(), |c| format!("extraction limitée à {c:.0} %")),
+        );
+        rep.line("Vanne de décharge", if self.relief_open { "ouverte par le pilote" } else { "fermée / laissée au jeu" });
+        rep.line(
+            "Alarmes du jeu",
+            if p.game_alarms.is_empty() {
+                "aucune".to_string()
+            } else if alarm_trigger {
+                format!("{} (température : insertion des barres)", p.game_alarms.join(", "))
+            } else {
+                p.game_alarms.join(", ")
+            },
+        );
+        let forced: Vec<String> = (0..LOOPS).filter(|&i| ov.sg_pump_full[i]).map(|i| format!("GV {}", i + 1)).collect();
+        rep.line("Pompes GV forcées", if forced.is_empty() { "aucune".to_string() } else { forced.join(", ") });
+        rep.line(
+            "SCRAM automatique",
+            if s.auto_scram { format!("armé (à {:.0} °C ou fusion imminente)", s.scram_temp) } else { "désactivé".into() },
+        );
+        (ov, rep)
+    }
+}

@@ -1,0 +1,1558 @@
+//! Faux jeu : un modèle très simplifié de centrale, qui parle comme l'API de Nucleares.
+//!
+//! Il sert à tester le pilote sans risque (tests automatiques et programme `faux_jeu`).
+//! Les ordres de grandeur sont plausibles mais ce n'est PAS la physique du jeu : les réglages
+//! trouvés ici sont un point de départ, à affiner sur le vrai jeu.
+//!
+//! Modèle :
+//! - cœur **comme le jeu** ([`GameCore`], par défaut) : relevé dans le code du jeu (lecture seule,
+//!   2026-12-17) et calé sur l'essai de l'auteur du même jour. Le combustible émet des particules,
+//!   les barres en absorbent une part proportionnelle à leur insertion, le reste est multiplié par
+//!   le bore (1 − ppm/3500) et le xénon, et chauffe le cœur (CORE_FACTOR). Pas de divergence : à
+//!   position fixe, la puissance est fixe. Le cœur « s'allume » vers 96,5 % d'insertion quel que
+//!   soit le bore ; le bore réduit seulement la puissance obtenue par % de barres sorties. L'ancien
+//!   modèle « cinétique » (réactivité, contre-réaction de température) reste disponible
+//!   ([`CoreKind::Kinetic`]) ;
+//! - le cœur chauffe l'eau primaire, qui cède sa chaleur aux 3 GV selon le débit des pompes primaires ;
+//! - chaque GV vaporise, la vapeur part vers la turbine (MSCV) ou le contournement, puis au condenseur ;
+//!   l'évent du GV la rejette à l'air libre (eau perdue), la purge vide le GV ;
+//! - turbines **comme le jeu** (code lu le 17/12/2026, réglé sur l'essai de l'auteur du même soir) :
+//!   la sortie de vapeur d'un GV est plafonnée et le **contournement se sert en premier**, la turbine
+//!   prend le reste (contournement grand ouvert : plus rien pour la turbine). Le couple
+//!   (STEAM_TURBINE_x_TORQUE, %) suit la vapeur admise, sans à-coups, et vaut 0 sous 30 bar. Une
+//!   turbine accélère à partir de 2 % de couple (TorqueMinimo de la scène du jeu, relu le 18/12 dans
+//!   les journaux ; 2 % de sa vitesse max par seconde à 100 %) ; en dessous elle ralentit vite
+//!   (≈ 60 tr/min par seconde). Découplée, sa vitesse plafonne
+//!   à 3 060 tr/min (+ le réglage de vitesse du joueur, [`Sim::rpm_offset`]) : elle ne s'emballe
+//!   qu'avec plus de 100 % de couple. Couplée (disjoncteur fermé), le réseau tient sa vitesse tant que
+//!   le couple dépasse 2 % ; sinon l'alternateur décroche. GENERATOR_x_KW = 400 MW × couple ×
+//!   vitesse / 3 060, **disjoncteur ouvert ou fermé**, comme le jeu, mais au plus ce que la vapeur
+//!   admise peut donner (admission fermée : 0 MW tout de suite). Les vannes d'admission ne prennent
+//!   que des % entiers (l'API du jeu arrondit MSCV_x_OPENING_ORDERED). La centrale consomme
+//!   [`Sim::consumption_kw`] (POWER_FROM_TURBINE_KW couplée, POWER_FROM_EXTERNAL_KW sinon). Le disjoncteur est en lecture
+//!   seule, comme dans le jeu : c'est le « joueur » simulé ([`Sim::auto_couple`]) ou le test qui le
+//!   manœuvre. Survitesse à 110 % (3 366 tr/min) ou STEAM_TURBINE_TRIP : déclenchement (admission
+//!   fermée d'un coup, disjoncteurs ouverts) ;
+//! - les pompes de circulation (primaires et secondaires) ont un interrupteur que seul le joueur peut
+//!   manœuvrer, comme dans le jeu (statut 0 quand il est sur arrêt) : l'API ne règle que leur vitesse ;
+//! - le condenseur est refroidi par la pompe de circulation ; la pompe à vide et les éjecteurs (SMSI :
+//!   vapeur des GV, OMSI : vapeur des turbines) retirent l'air qui entre par les fuites. Comme dans le
+//!   jeu, la pompe à vide tire son eau du réservoir de rétention et ne fait le vide qu'en le vidant
+//!   (2,5 L/s en STARTUP, 1,25 L/s en OPERATIONAL) ; seuls les éjecteurs le remplissent (jusqu'à
+//!   8 L/s par vanne grande ouverte, selon la vapeur) ; la vanne de retour le vide vers le condenseur ;
+//!   l'appoint remplit le condenseur ;
+//! - le pressuriseur réagit à la dilatation de l'eau ; le chauffage est automatique, l'aspersion,
+//!   l'évent et la décharge font baisser la pression ;
+//! - des composants peuvent être « améliorés » ([`Upgrades`]) : pompes plus puissantes, turbines plus
+//!   efficaces, dosage du bore plus rapide… comme les améliorations achetées dans le jeu. Les pompes
+//!   annoncent alors une capacité plus grande (COOLANT_*_CIRCULATION_PUMP_x_CAPACITY), comme le jeu.
+
+pub mod server;
+
+use std::collections::BTreeMap;
+
+use serde_json::{Map, Value as Json, json};
+
+use crate::telemetry::Value;
+
+pub const LOOPS: usize = 3;
+/// Bancs de résistances du poste électrique.
+pub const BANKS: usize = 4;
+/// Capacité d'un GV (L), comme dans le jeu.
+pub const SG_CAPACITY: f64 = 60_000.0;
+/// Capacité du condenseur (L), comme dans le jeu.
+pub const CONDENSER_CAPACITY: f64 = 360_000.0;
+pub const PRESSURIZER_OPERATIVE: f64 = 160.0;
+/// Capacité du réservoir de rétention du vide (L), comme dans le jeu.
+pub const RETENTION_CAPACITY: f64 = 2000.0;
+/// Eau tirée de la rétention par la pompe à vide (L/s) : STARTUP, OPERATIONAL (le jeu : 2,5 et 1,25 L par cycle).
+const VACUUM_PUMP_DRAW: [f64; 2] = [2.5, 1.25];
+/// Vapeur (kg/s) que prend une SMSI grande ouverte sur la ligne du contournement.
+const SMSI_STEAM: f64 = 10.0;
+/// Eau apportée à la rétention par une vanne motrice grande ouverte, vapeur à plein (L/s ; 8 dans le jeu).
+const EJECTOR_FILL: f64 = 8.0;
+
+// MW/°C par boucle à plein débit primaire (calé pour un équilibre avec les pompes à 50 %).
+const UA: f64 = 42.0 * 1.741_101_126_592_248;
+const CORE_HEAT_CAPACITY: f64 = 200.0; // MW·s/°C
+const AIR_MAX: f64 = 1.0; // bar d'air dans le condenseur pour un vide nul (pression atmosphérique)
+/// Débit de la pompe d'appoint (L/s) : dans le jeu, 200 contre 90 pour une pompe de GV (même rapport ici).
+const MAKEUP_FLOW: f64 = 2000.0;
+const H_FG: f64 = 1.6; // MJ/kg
+const K_OUT: f64 = 15.0; // kg/s par bar à vanne ouverte
+const SG_STEAM_CAPACITY: f64 = 20.0; // kg/s par (bar/s)
+const FEED_MAX: f64 = 900.0; // kg/s par pompe secondaire à 100 %
+const K_VENT: f64 = 0.5 * K_OUT; // évent d'un GV grand ouvert, kg/s par bar
+const DRAIN_MAX: f64 = 150.0; // kg/s par purge de GV grande ouverte
+const MW_PER_KGS: f64 = 0.53;
+/// Vitesse de synchronisation des turbines (tr/min), comme dans le jeu (51 Hz).
+pub const SYNC_RPM: f64 = 3060.0;
+/// Survitesse : déclenchement mécanique à 110 % (tr/min).
+pub const OVERSPEED_TRIP_RPM: f64 = 3366.0;
+/// Puissance max d'un alternateur (MW), classe A du jeu : GENERATOR_x_KW = 400 MW × couple × vitesse / 3 060.
+pub const ALTERNATOR_MW: f64 = 400.0;
+/// Couple minimal (%) pour qu'une turbine accélère ou tienne sa vitesse (TorqueMinimo de la scène du jeu :
+/// la turbine accélère encore à 2,1 % et chute de 60 tr/min par seconde à 1,9 %, journaux du 17/12).
+pub const TORQUE_MIN: f64 = 2.0;
+/// Le « joueur » simulé découple un alternateur que le pilote a déchargé sous ce couple (%) : le
+/// pilote tient 4 % au moins.
+const PLAYER_DECOUPLE_TORQUE: f64 = 5.5;
+/// GENERATOR_x_KW au plus ce multiple de la puissance de la vapeur admise (MW) : comme le jeu (travail
+/// de la vapeur qui traverse la turbine), admission fermée = 0 MW même si le couple tarde à retomber.
+const STEAM_KW_CAP: f64 = 1.5;
+/// Montée en vitesse : % de la vitesse max par seconde, à 100 % de couple (jeu : 0,4 % par cycle,
+/// 5 cycles par seconde ; mesuré le 17/12 : 24 tr/min par seconde à 38 % de couple).
+const SPIN_UP: f64 = 2.0;
+/// Sous le couple minimal : la vitesse baisse de (SPIN_DOWN − couple/100) % par seconde, au moins
+/// SPIN_DOWN_MIN (code du jeu ; mesuré le 17/12 : 60 tr/min par seconde).
+const SPIN_DOWN: f64 = 2.0;
+const SPIN_DOWN_MIN: f64 = 0.1;
+/// Alternateur couplé qui perd plus que ça (tr/min) sous le réseau : il décroche (disjoncteur ouvert).
+const STALL_RPM: f64 = 30.0;
+/// Sortie de vapeur max d'un GV (kg/s) : comme le jeu, le contournement se sert en premier.
+const SG_OUTLET_MAX: f64 = 750.0;
+/// Contournement grand ouvert (kg/s par bar) : vers 62 bar, il prend toute la sortie du GV, comme dans le jeu.
+const K_BYPASS: f64 = 12.0;
+const XENON_TAU: f64 = 1800.0;
+/// Iode et xénon du vrai jeu, par minute de jeu, calés sur les journaux de l'auteur du 17 au
+/// 22/12/2026 : production d'iode 0,92 × CORE_FACTOR, production de xénon selon l'iode, le bore et
+/// CORE_FACTOR (voir [`GameCore::xenon_generation`]) ; chacun gagne une part de sa production et perd
+/// une part de lui-même. À CORE_FACTOR 3,73 et 2 447 ppm, l'iode va vers 68 % et le xénon vers 58 %.
+const IODINE_GAIN: f64 = 0.0350;
+const IODINE_DECAY: f64 = 0.00175;
+const XENON_GAIN: f64 = 0.0056;
+const XENON_DECAY: f64 = 0.00128;
+/// Durée d'une minute de jeu du faux jeu (s).
+const GAME_MINUTE_S: f64 = 8.0;
+const NOMINAL_THERMAL: f64 = 3000.0;
+/// Capacités annoncées par le jeu pour les pompes d'origine (partie de l'auteur, 2026-12-17).
+pub const SEC_PUMP_CAPACITY: f64 = 90.0;
+pub const PRIMARY_PUMP_CAPACITY: f64 = 3000.0;
+
+/// Composants améliorés : chaque facteur multiplie l'effet du composant (1 = d'origine).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Upgrades {
+    /// Pompes secondaires (eau des GV) : débit à vitesse égale, et capacité annoncée.
+    pub sec_pumps: [f64; LOOPS],
+    /// Pompes primaires : débit à vitesse égale, et capacité annoncée.
+    pub primary_pumps: [f64; LOOPS],
+    /// Turbines : MW produits pour la même vapeur admise.
+    pub turbines: [f64; LOOPS],
+    /// Pompe de circulation du condenseur : refroidissement à vitesse égale.
+    pub circulation_pump: f64,
+    /// Pompe de dosage du bore : bore injecté pour le même débit commandé.
+    pub dosing_pump: f64,
+    /// Pompe de filtration (colonne à ions) : bore retiré pour la même vitesse commandée.
+    pub filter_pump: f64,
+}
+
+impl Default for Upgrades {
+    fn default() -> Self {
+        Self {
+            sec_pumps: [1.0; LOOPS],
+            primary_pumps: [1.0; LOOPS],
+            turbines: [1.0; LOOPS],
+            circulation_pump: 1.0,
+            dosing_pump: 1.0,
+            filter_pump: 1.0,
+        }
+    }
+}
+
+impl Upgrades {
+    /// Tout amélioré du même facteur.
+    pub fn all(factor: f64) -> Self {
+        Self {
+            sec_pumps: [factor; LOOPS],
+            primary_pumps: [factor; LOOPS],
+            turbines: [factor; LOOPS],
+            circulation_pump: factor,
+            dosing_pump: factor,
+            filter_pump: factor,
+        }
+    }
+}
+
+/// Modèle du cœur du faux jeu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreKind {
+    /// Comme le jeu : puissance fixée par la position des barres, le bore et le xénon.
+    Game,
+    /// Ancien modèle : réactivité, puissance qui diverge ou s'éteint, contre-réaction de température.
+    Kinetic,
+}
+
+/// Xénon du faux jeu à l'équilibre à la puissance nominale, en % comme CORE_XENON_CUMULATIVE.
+const XENON_PCT_NOMINAL: f64 = 20.0;
+
+/// Cœur « comme le jeu », d'après son code (lu le 2026-12-17, lecture seule) et l'essai de l'auteur
+/// du même jour (705 ppm, cœur froid) : CORE_FACTOR = pente × (1 − ppm/3500) × facteur xénon ×
+/// (seuil − insertion), nul au-dessus du seuil. Le jeu recalcule CORE_FACTOR à chaque cycle de
+/// fission (environ 0,8 s de jeu) ; une hausse de plus de 0,5 (0,2 en mode avancé) d'un cycle à
+/// l'autre est un « pic de puissance » qui fait produire plus d'iode, donc de xénon, pendant 5 min.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GameCore {
+    /// Insertion (%) sous laquelle le cœur chauffe : 96,46 % mesuré chez l'auteur (le code donne
+    /// 100 particules par bloc de combustible contre 8 barres × 13 à 100 % d'insertion, soit ~96 %).
+    pub onset: f64,
+    /// CORE_FACTOR par % d'insertion sous le seuil, sans bore ni xénon : 0,914 (0,73 mesuré à
+    /// 705 ppm, divisé par 1 − 705/3500).
+    pub slope_unit: f64,
+    /// Concentration qui absorberait tout (_BORO_ABSORCION_POR_UNIDAD du jeu), ppm.
+    pub boron_worth: f64,
+    /// Facteur xénon = 1 − poids × xénon % / 100 (1,25 en mode simplifié du jeu, 1,6 sinon).
+    pub xenon_weight: f64,
+    /// Iode (%, CORE_IODINE_CUMULATIVE), 0 sauf avec [`Sim::game_poison`] ; facteur 1 − 0,5 × iode / 100.
+    pub iodine_pct: f64,
+    /// MW thermiques par unité de CORE_FACTOR : calé sur l'essai (CORE_FACTOR 0,35 → 0,27 °C/s à froid).
+    pub mw_per_factor: f64,
+    /// Passage de la chaleur du combustible à l'eau (s).
+    pub fuel_lag_s: f64,
+    /// Durée d'un cycle de fission (s de jeu).
+    pub cycle_s: f64,
+    /// Hausse de CORE_FACTOR d'un cycle à l'autre comptée comme pic de puissance : 0,5 en
+    /// difficulté Normale (celle de l'auteur, GAME_DIFFICULTY 1), 0,2 au-delà.
+    pub peak_threshold: f64,
+    /// CORE_FACTOR du dernier cycle.
+    pub factor: f64,
+    cycle_left: f64,
+    /// Pics de puissance comptés.
+    pub peaks: u32,
+    /// Allumages et extinctions du cœur (CORE_STATE qui passe de 0 à 1 ou l'inverse).
+    pub flips: u32,
+}
+
+impl Default for GameCore {
+    fn default() -> Self {
+        Self {
+            onset: 96.46,
+            slope_unit: 0.914,
+            boron_worth: 3500.0,
+            xenon_weight: 1.25,
+            iodine_pct: 0.0,
+            mw_per_factor: 154.0,
+            fuel_lag_s: 3.0,
+            cycle_s: 0.8,
+            peak_threshold: 0.5,
+            factor: 0.0,
+            cycle_left: 0.0,
+            peaks: 0,
+            flips: 0,
+        }
+    }
+}
+
+impl GameCore {
+    /// Part des particules laissée par le bore, le xénon et l'iode (1 = rien n'absorbe).
+    pub fn chemistry(&self, ppm: f64, xenon_pct: f64) -> f64 {
+        (1.0 - ppm / self.boron_worth).clamp(0.0, 1.0)
+            * (1.0 - self.xenon_weight * xenon_pct / 100.0).clamp(0.0, 1.0)
+            * (1.0 - 0.5 * self.iodine_pct / 100.0).clamp(0.0, 1.0)
+    }
+
+    /// CORE_IODINE_GENERATION.
+    pub fn iodine_generation(&self) -> f64 {
+        0.92 * self.factor
+    }
+
+    /// CORE_XENON_GENERATION : l'iode qui se désintègre (un peu moins quand le bore monte), et une part
+    /// directe du cœur.
+    pub fn xenon_generation(&self, ppm: f64) -> f64 {
+        self.iodine_pct * (0.2522 - 0.02617 * ppm / 1000.0) + 0.0954 * self.factor
+    }
+
+    /// CORE_FACTOR pour une insertion, un bore et un xénon donnés.
+    pub fn factor_at(&self, insertion: f64, ppm: f64, xenon_pct: f64) -> f64 {
+        self.slope_unit * self.chemistry(ppm, xenon_pct) * (self.onset - insertion).max(0.0)
+    }
+
+    /// Bore qui donne `factor` à cette insertion (calage d'un état d'équilibre).
+    pub fn ppm_for(&self, factor: f64, insertion: f64, xenon_pct: f64) -> f64 {
+        let xe = self.chemistry(0.0, xenon_pct).max(0.01);
+        let k = factor / (self.slope_unit * xe * (self.onset - insertion).max(0.01));
+        (self.boron_worth * (1.0 - k)).clamp(0.0, self.boron_worth)
+    }
+}
+
+/// Vanne motorisée : l'actionneur la pousse vers l'ouverture ou la fermeture ; au repos (OFF),
+/// le « jeu » la referme doucement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SimValve {
+    pub position: f64,
+    pub actuator: &'static str,
+}
+
+impl SimValve {
+    fn closed() -> Self {
+        Self { position: 0.0, actuator: "OFF" }
+    }
+    fn opened() -> Self {
+        Self { position: 100.0, actuator: "OFF" }
+    }
+    /// OPEN ouvre, CLOSE ferme, OFF arrête le moteur : la vanne reste où elle est.
+    fn step(&mut self, dt: f64) {
+        let target = match self.actuator {
+            "OPEN" => 100.0,
+            "CLOSE" => 0.0,
+            _ => return,
+        };
+        self.position += (target - self.position).clamp(-20.0 * dt, 20.0 * dt);
+    }
+}
+
+/// Bancs de résistances du faux jeu, comme le jeu : l'interrupteur d'un banc ne le branche (ou ne
+/// le débranche) qu'au moment où on l'actionne, et seulement si le réseau interne est actif. Un banc
+/// construit alors que son interrupteur était déjà sur marche reste donc débranché.
+#[derive(Debug, Clone)]
+pub struct SimBanks {
+    /// RESISTOR_BANKS_MAIN_SWITCH.
+    pub main: bool,
+    /// RESISTOR_BANK_0x_SWITCH (position de l'interrupteur).
+    pub switch: [bool; BANKS],
+    /// Banc branché par son interrupteur (état interne du jeu, distinct de la position de l'interrupteur).
+    pub linked: [bool; BANKS],
+    pub built: [bool; BANKS],
+    pub destroyed: [bool; BANKS],
+    /// Banc en maintenance (ou porte ouverte, levier de dérivation…) : jamais branché.
+    pub blocked: [bool; BANKS],
+    /// Capacité de chaque banc (barres en place, MW).
+    pub capacity_mw: [f64; BANKS],
+    pub temperature: [f64; BANKS],
+    /// Réseau interne actif (sinon le jeu annonce 0 pour chaque banc).
+    pub network_active: bool,
+    /// Puissance absorbée au dernier pas (MW).
+    pub absorbed_mw: f64,
+    /// Manœuvres des interrupteurs des bancs reçues.
+    pub toggles: u32,
+}
+
+impl SimBanks {
+    /// Quatre bancs de classe C (250 MW) construits et branchés.
+    pub fn healthy() -> Self {
+        Self {
+            main: true,
+            switch: [true; BANKS],
+            linked: [true; BANKS],
+            built: [true; BANKS],
+            destroyed: [false; BANKS],
+            blocked: [false; BANKS],
+            capacity_mw: [250.0; BANKS],
+            temperature: [20.0; BANKS],
+            network_active: true,
+            absorbed_mw: 0.0,
+            toggles: 0,
+        }
+    }
+
+    pub fn connected(&self, i: usize) -> bool {
+        self.main && self.built[i] && !self.destroyed[i] && !self.blocked[i] && self.linked[i]
+    }
+
+    /// Situation renvoyée par le jeu dans RESISTOR_BANKS_JSON (« IsInstalled »).
+    pub fn situation(&self, i: usize) -> i64 {
+        if !self.built[i] {
+            0
+        } else if self.destroyed[i] {
+            2
+        } else if !self.network_active {
+            0
+        } else if self.connected(i) {
+            1
+        } else {
+            3
+        }
+    }
+
+    pub fn capacity(&self) -> f64 {
+        (0..BANKS).filter(|&i| self.connected(i)).map(|i| self.capacity_mw[i]).sum()
+    }
+
+    /// Le joueur (ou le pilote) actionne l'interrupteur d'un banc.
+    pub fn set_switch(&mut self, i: usize, on: bool) {
+        if self.switch[i] != on {
+            self.switch[i] = on;
+            self.toggles += 1;
+            if self.network_active {
+                self.linked[i] = on;
+            }
+        }
+    }
+
+    /// Réponse de RESISTOR_BANKS_JSON.
+    pub fn json(&self) -> String {
+        let mut banks = Map::new();
+        for i in 0..BANKS {
+            banks.insert(
+                format!("Resistor_Bank_0{}", i + 1),
+                json!({ "IsInstalled": self.situation(i), "Temperature": self.temperature[i] }),
+            );
+        }
+        json!({ "resistors": banks }).to_string()
+    }
+
+    /// Un pas de temps : le surplus se répartit sur les bancs branchés, qui chauffent avec leur charge.
+    fn step(&mut self, to_absorb_mw: f64, dt: f64) {
+        let capacity = self.capacity();
+        self.absorbed_mw = to_absorb_mw.clamp(0.0, capacity);
+        let load = if capacity > 0.0 { to_absorb_mw.max(0.0) / capacity } else { 0.0 };
+        for i in 0..BANKS {
+            let target = if self.connected(i) { 20.0 + 300.0 * load.min(2.0) } else { 20.0 };
+            self.temperature[i] += (target - self.temperature[i]) * (dt / 40.0).min(1.0);
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Sim {
+    pub time: f64,
+    pub speed: f64,
+    pub rods_pos: f64,
+    pub rods_ordered: f64,
+    pub power_th: f64,
+    pub core_temp: f64,
+    pub boron_ppm: f64,
+    pub dosage_rate: f64,
+    pub filter_speed: f64,
+    pub xenon: f64,
+    /// Iode et xénon qui évoluent comme dans le vrai jeu (voir [`IODINE_GAIN`]) au lieu du xénon
+    /// simplifié du faux jeu. Se règle avec [`Sim::with_game_poison`].
+    pub game_poison: bool,
+    pub prim_ordered: [f64; LOOPS],
+    pub prim_speed: [f64; LOOPS],
+    /// Interrupteurs des pompes de circulation, manœuvrés par le joueur seulement (comme le jeu).
+    pub prim_switch: [bool; LOOPS],
+    pub sec_switch: [bool; LOOPS],
+    pub pz_pressure: f64,
+    pub spray: SimValve,
+    pub vent: SimValve,
+    pub relief: SimValve,
+    pub sg_liquid: [f64; LOOPS],
+    pub sg_pressure: [f64; LOOPS],
+    pub sg_steam: [f64; LOOPS],
+    pub sec_ordered: [f64; LOOPS],
+    pub sec_speed: [f64; LOOPS],
+    /// Évents des GV (STEAM_GEN_x_VENT_SWITCH) : `true` = ouvert.
+    pub sg_vent: [bool; LOOPS],
+    /// Purges des GV (VALVULA_DRAIN_EVA01..03).
+    pub sg_drain: [SimValve; LOOPS],
+    /// Vapeur qui sort de chaque GV (turbine + contournement + évent) et eau qui y entre (kg/s).
+    pub sg_outlet: [f64; LOOPS],
+    pub sg_inlet: [f64; LOOPS],
+    pub mscv_ordered: [f64; LOOPS],
+    pub mscv: [f64; LOOPS],
+    pub bypass_ordered: [f64; LOOPS],
+    pub bypass: [f64; LOOPS],
+    pub gen_kw: [f64; LOOPS],
+    /// Vitesse des turbines (tr/min).
+    pub rpm: [f64; LOOPS],
+    /// Couple des turbines (% du couple max), STEAM_TURBINE_x_TORQUE.
+    pub torque: [f64; LOOPS],
+    /// Couple imposé (essais : turbine qui s'emballe avec plus de 100 % de couple).
+    pub torque_forced: [Option<f64>; LOOPS],
+    /// Réglage de vitesse du joueur (tr/min) : une turbine découplée plafonne à 3 060 + ce réglage.
+    pub rpm_offset: [f64; LOOPS],
+    /// Alternateurs couplés qui ont décroché (couple sous 2 %) : à éviter.
+    pub stalls: u32,
+    /// Sortie de vapeur max de chaque GV (kg/s). Plus basse que ce que le cœur lui fait produire : sa
+    /// pression monte et le contournement, servi en premier, peut prendre toute la vapeur de la turbine.
+    pub sg_outlet_max: [f64; LOOPS],
+    /// Débit d'un contournement grand ouvert (kg/s par bar). Le jeu : autant que la vanne d'admission
+    /// (sortie du GV = 0,5 × (contournement + admission), 50 au plus, journal du 18/12 à 12h13) ;
+    /// le faux jeu en donne moins par défaut ([`K_BYPASS`]).
+    pub bypass_k: [f64; LOOPS],
+    /// Débit d'une vanne d'admission grande ouverte (kg/s par bar) : [`K_OUT`] par défaut.
+    pub mscv_k: [f64; LOOPS],
+    /// Vitesse des vannes de contournement (% par seconde). Le jeu : ≈ 1,25 %/s.
+    pub bypass_rate: f64,
+    /// Capacité des bancs de résistances annoncée (RES_ABSORPTION_CAPACITY_MW, MW) ; `None` : variable
+    /// absente. Le jeu annonce 0 quand les barres de résistance ne sont pas activées.
+    pub resistor_capacity_mw: Option<f64>,
+    /// Bancs de résistances (interrupteurs, état de chaque banc). Si `resistor_capacity_mw` est donné,
+    /// il remplace la capacité calculée.
+    pub banks: Option<SimBanks>,
+    /// Consommation de la centrale (kW, unités de GENERATOR_x_KW) : ≈ 320 dans la partie du 17/12.
+    pub consumption_kw: f64,
+    /// Disjoncteurs des alternateurs : `true` = fermé (couplé). Le jeu renvoie l'inverse dans
+    /// GENERATOR_x_BREAKER (`true` = ouvert), et ne permet pas de le commander par l'API.
+    pub breaker_closed: [bool; LOOPS],
+    /// « Joueur » simulé : couple un alternateur resté 5 s à 3 060 ± 3 tr/min, et le découple quand le
+    /// pilote l'a déchargé (couplé depuis plus d'une minute, et sous 5,5 % de couple pendant 20 s : le
+    /// pilote tient 4 % au moins). Faux par défaut : les tests manœuvrent eux-mêmes.
+    pub auto_couple: bool,
+    sync_for: [f64; LOOPS],
+    low_load_for: [f64; LOOPS],
+    coupled_for: [f64; LOOPS],
+    /// Couplages faits loin de la vitesse de synchro (plus de 10 tr/min d'écart) : à éviter.
+    pub bad_syncs: u32,
+    /// Déclenchements des turbines (survitesse ou STEAM_TURBINE_TRIP).
+    pub trips: u32,
+    /// Événements à afficher par le programme du faux jeu (couplage, déclenchement…).
+    pub events: Vec<String>,
+    pub cond_temp: f64,
+    pub cond_air: f64,
+    pub cond_volume: f64,
+    pub circ_switch: bool,
+    pub circ_ordered: f64,
+    pub circ_speed: f64,
+    pub vacuum_pump: bool,
+    /// Pompe à vide en mode STARTUP (à fond) ; sinon OPERATIONAL (économe).
+    pub vacuum_startup: bool,
+    pub makeup: bool,
+    pub purge: SimValve,
+    /// Entrées d'air par les fuites (bar/s).
+    pub air_leak: f64,
+    /// Vannes motrices des éjecteurs (STEAM_EJECTOR_*_MOTIVE_VALVE, %) : démarrage (vapeur des GV)
+    /// et fonctionnement (vapeur des turbines).
+    pub ejector_startup: f64,
+    pub ejector_operational: f64,
+    /// Vapeur motrice arrivant aux éjecteurs (0-1 par vanne grande ouverte), STEAM_EJECTOR_MOTIVE en %.
+    pub ejector_motive: f64,
+    /// Vanne de retour de la rétention vers le condenseur (%), et volume de la rétention (L).
+    pub return_valve: f64,
+    pub retention: f64,
+    /// Vannes manuelles du train de vide : aspiration du condenseur, aspiration de la pompe, casse-vide.
+    pub cond_suction: SimValve,
+    pub pump_suction: SimValve,
+    pub vacuum_breaker: SimValve,
+    pub demand_mw: f64,
+    /// Événement « Demande totale » en cours : comme le jeu (dérivation automatique), le surplus au-delà
+    /// de la demande ne part plus aux bancs de résistances, seul le courant des alternateurs découplés y va.
+    pub total_demand_event: bool,
+    /// Demande du réseau au fil du temps : (instant en s, MW), répétée toutes les heures.
+    pub demand_profile: Vec<(f64, f64)>,
+    pub scram: bool,
+    /// Poids des derniers 10 % d'insertion (réactivité par % d'extraction en dessous de 10 %).
+    pub bottom_worth: f64,
+    /// Facteur appliqué à la contre-réaction de température (1 = modèle de base).
+    pub temp_feedback: f64,
+    /// Réactivité ajoutée (combustible neuf, etc.).
+    pub reactivity_bias: f64,
+    /// Température du cœur où le faux jeu affiche son alarme de température (vapeur dans le cœur
+    /// 8 °C plus bas, beaucoup de vapeur 15 °C plus haut). Calée pour un cœur vers 300 °C.
+    pub game_alarm_temp: f64,
+    /// Composants améliorés (tout à 1 = centrale d'origine).
+    pub upgrades: Upgrades,
+    prev_core_temp: f64,
+    /// Modèle du cœur (comme le jeu par défaut).
+    pub core: CoreKind,
+    /// Cœur comme le jeu : réglages et état.
+    pub gc: GameCore,
+    /// Vitesse de déplacement des barres (%/s).
+    pub rods_speed: f64,
+    /// Mouvements des barres : départs, et changements de sens (le « claquement » entendu en jeu).
+    pub rod_starts: u32,
+    pub rod_reversals: u32,
+    rod_dir: i8,
+    rod_moving: bool,
+    /// Vitesse de chauffe filtrée (pour CORE_STATE_CRITICALITY).
+    rate_filtered: f64,
+}
+
+impl Default for Sim {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sim {
+    /// Centrale chaude, en production à environ 800 MW, à peu près à l'équilibre.
+    pub fn new() -> Self {
+        let mut sim = Self {
+            time: 0.0,
+            speed: 1.0,
+            rods_pos: 46.6,
+            rods_ordered: 46.6,
+            power_th: 2415.0,
+            core_temp: 303.1,
+            boron_ppm: 500.0,
+            dosage_rate: 0.0,
+            filter_speed: 0.0,
+            xenon: 0.805,
+            game_poison: false,
+            prim_ordered: [50.0; LOOPS],
+            prim_speed: [50.0; LOOPS],
+            prim_switch: [true; LOOPS],
+            sec_switch: [true; LOOPS],
+            pz_pressure: PRESSURIZER_OPERATIVE,
+            spray: SimValve::closed(),
+            vent: SimValve::closed(),
+            relief: SimValve::closed(),
+            // 65 % : niveau visé par le jeu (bande normale 60-70 %).
+            sg_liquid: [39_000.0; LOOPS],
+            sg_pressure: [65.0; LOOPS],
+            sg_steam: [503.0; LOOPS],
+            sec_ordered: [55.9; LOOPS],
+            sec_speed: [55.9; LOOPS],
+            sg_vent: [false; LOOPS],
+            sg_drain: [SimValve::closed(); LOOPS],
+            sg_outlet: [503.0; LOOPS],
+            sg_inlet: [503.0; LOOPS],
+            mscv_ordered: [51.6; LOOPS],
+            mscv: [51.6; LOOPS],
+            bypass_ordered: [0.0; LOOPS],
+            bypass: [0.0; LOOPS],
+            gen_kw: [266_700.0; LOOPS],
+            rpm: [SYNC_RPM; LOOPS],
+            torque: [266.7 / ALTERNATOR_MW * 100.0; LOOPS],
+            torque_forced: [None; LOOPS],
+            rpm_offset: [0.0; LOOPS],
+            stalls: 0,
+            sg_outlet_max: [SG_OUTLET_MAX; LOOPS],
+            bypass_k: [K_BYPASS; LOOPS],
+            mscv_k: [K_OUT; LOOPS],
+            bypass_rate: 5.0,
+            resistor_capacity_mw: None,
+            banks: Some(SimBanks::healthy()),
+            consumption_kw: 320.0,
+            breaker_closed: [true; LOOPS],
+            auto_couple: false,
+            sync_for: [0.0; LOOPS],
+            low_load_for: [0.0; LOOPS],
+            coupled_for: [0.0; LOOPS],
+            bad_syncs: 0,
+            trips: 0,
+            events: Vec::new(),
+            cond_temp: 38.0,
+            cond_air: 0.0014,
+            cond_volume: 225_000.0,
+            circ_switch: true,
+            circ_ordered: 70.0,
+            circ_speed: 70.0,
+            vacuum_pump: true,
+            vacuum_startup: false,
+            makeup: false,
+            purge: SimValve::closed(),
+            air_leak: 0.0005,
+            ejector_startup: 0.0,
+            // Vapeur des turbines qui équilibre ce que tire la pompe économe.
+            ejector_operational: 16.0,
+            ejector_motive: 0.0,
+            return_valve: 0.0,
+            retention: 1000.0,
+            cond_suction: SimValve::opened(),
+            pump_suction: SimValve::opened(),
+            vacuum_breaker: SimValve::closed(),
+            demand_mw: 800.0,
+            total_demand_event: false,
+            demand_profile: vec![(0.0, 800.0), (600.0, 950.0), (1500.0, 700.0), (2400.0, 850.0)],
+            scram: false,
+            bottom_worth: 0.012,
+            temp_feedback: 1.0,
+            reactivity_bias: 0.0,
+            game_alarm_temp: 355.0,
+            upgrades: Upgrades::default(),
+            prev_core_temp: 303.1,
+            core: CoreKind::Game,
+            gc: GameCore::default(),
+            rods_speed: 1.0,
+            rod_starts: 0,
+            rod_reversals: 0,
+            rod_dir: 0,
+            rod_moving: false,
+            rate_filtered: 0.0,
+        };
+        sim.update_demand();
+        // Cœur comme le jeu : le bore est calé pour que la puissance d'équilibre sorte des barres à 46,6 %.
+        let factor = sim.power_th / sim.gc.mw_per_factor;
+        sim.boron_ppm = sim.gc.ppm_for(factor, sim.rods_pos, sim.xenon_pct());
+        sim.gc.factor = factor;
+        sim
+    }
+
+    /// Le même état, avec l'ancien modèle de cœur « cinétique » (500 ppm de bore).
+    pub fn kinetic(mut self) -> Self {
+        self.core = CoreKind::Kinetic;
+        if self.rods_pos < 99.0 {
+            self.boron_ppm = 500.0;
+        }
+        self
+    }
+
+    /// Iode et xénon comme dans le vrai jeu, à partir de ces valeurs (en %).
+    pub fn with_game_poison(mut self, iodine_pct: f64, xenon_pct: f64) -> Self {
+        self.game_poison = true;
+        self.gc.iodine_pct = iodine_pct;
+        self.xenon = xenon_pct / XENON_PCT_NOMINAL;
+        self
+    }
+
+    /// Xénon en %, comme CORE_XENON_CUMULATIVE (cœur comme le jeu) ; fraction de l'équilibre nominal
+    /// pour l'ancien modèle.
+    pub fn xenon_pct(&self) -> f64 {
+        match self.core {
+            CoreKind::Game => self.xenon * XENON_PCT_NOMINAL,
+            CoreKind::Kinetic => self.xenon,
+        }
+    }
+
+    /// CORE_FACTOR tel que le jeu l'affiche.
+    pub fn core_factor(&self) -> f64 {
+        match self.core {
+            CoreKind::Game => self.gc.factor,
+            CoreKind::Kinetic => self.power_th / NOMINAL_THERMAL,
+        }
+    }
+
+    /// Centrale à l'arrêt à froid : barres enfoncées à fond, cœur à 20 °C, presque pas de bore,
+    /// pas de xénon, turbines arrêtées.
+    pub fn cold_shutdown() -> Self {
+        let mut sim = Self::new();
+        sim.rods_pos = 100.0;
+        sim.rods_ordered = 100.0;
+        sim.power_th = 0.001;
+        sim.core_temp = 20.0;
+        sim.prev_core_temp = 20.0;
+        sim.boron_ppm = 7.0;
+        sim.xenon = 0.0;
+        sim.gc.factor = 0.0;
+        sim.sg_pressure = [1.0; LOOPS];
+        sim.sg_steam = [0.0; LOOPS];
+        sim.sec_ordered = [0.0; LOOPS];
+        sim.sec_speed = [0.0; LOOPS];
+        sim.sg_outlet = [0.0; LOOPS];
+        sim.sg_inlet = [0.0; LOOPS];
+        sim.turbines_stopped();
+        sim.cond_temp = 20.0;
+        sim.demand_profile = vec![(0.0, 0.0)];
+        sim.update_demand();
+        sim
+    }
+
+    /// Arrêt à froid comme dans la partie de l'auteur (instantané du 2026-12-17) : condenseur à l'air
+    /// (vide nul, 1 bar), pompes de circulation, à vide et d'appoint arrêtées, GV vides avec leurs
+    /// évents ouverts, 472 L dans le réservoir de rétention, et toutes les pompes primaires et
+    /// secondaires éteintes (interrupteurs du joueur sur arrêt).
+    pub fn cold_unprepared() -> Self {
+        let mut sim = Self::cold_shutdown();
+        sim.prim_switch = [false; LOOPS];
+        sim.sec_switch = [false; LOOPS];
+        sim.prim_speed = [0.0; LOOPS];
+        sim.ejector_operational = 0.0;
+        sim.sg_liquid = [0.0; LOOPS];
+        sim.sg_vent = [true; LOOPS];
+        sim.cond_air = AIR_MAX;
+        sim.cond_temp = 16.5;
+        sim.circ_switch = false;
+        sim.circ_ordered = 0.0;
+        sim.circ_speed = 0.0;
+        sim.vacuum_pump = false;
+        sim.vacuum_startup = true;
+        sim.makeup = false;
+        sim.retention = 472.0;
+        sim
+    }
+
+    /// Cœur comme dans la partie de l'auteur le 2026-12-17 : arrêt à froid, dose de 700 ppm prête,
+    /// pompes primaires à fond ; le cœur s'allume à 96,46 % d'insertion. (Avec l'ancien modèle
+    /// « cinétique », réglé pour diverger à froid vers 96 % d'insertion et rester sur-critique à
+    /// chaud à 94 %, voir [`Sim::kinetic`].)
+    pub fn cold_touchy_core() -> Self {
+        let mut sim = Self::cold_shutdown();
+        sim.boron_ppm = 700.0;
+        sim.bottom_worth = 0.004;
+        sim.temp_feedback = 0.1;
+        sim.reactivity_bias = 0.0488;
+        // Dans le jeu, rien d'affiché à 350 °C : alarme du faux jeu au-delà des seuils du pilote.
+        sim.game_alarm_temp = 440.0;
+        sim.prim_ordered = [100.0; LOOPS];
+        sim.prim_speed = [100.0; LOOPS];
+        sim
+    }
+
+    /// Le joueur allume les pompes primaire et secondaire d'un circuit (interrupteurs).
+    pub fn player_starts_loop(&mut self, i: usize) {
+        self.prim_switch[i] = true;
+        self.sec_switch[i] = true;
+    }
+
+    /// Statut d'une pompe de circulation, comme le jeu : 0 interrupteur sur arrêt, 1 en montée de
+    /// vitesse, 2 à la vitesse demandée.
+    fn pump_status(switch: bool, speed: f64, ordered: f64) -> f64 {
+        if !switch {
+            0.0
+        } else if (speed - ordered).abs() > 0.5 {
+            1.0
+        } else {
+            2.0
+        }
+    }
+
+    /// Une pompe secondaire tourne, comme dans le jeu (journal du 17/12) : interrupteur sur marche et
+    /// au moins 1 % demandé. À 0 %, le jeu l'affiche arrêtée (statut 0, « Active » et
+    /// « EnergySufficent » faux), et elle repart d'elle-même dès qu'on lui redemande 1 %.
+    pub fn sec_pump_on(&self, i: usize) -> bool {
+        self.sec_switch[i] && self.sec_ordered[i] >= 1.0
+    }
+
+    /// Change la température du cœur (essais).
+    pub fn set_core_temp(&mut self, temp: f64) {
+        self.core_temp = temp;
+        self.prev_core_temp = temp;
+    }
+
+    pub fn extraction(&self) -> f64 {
+        100.0 - self.rods_pos
+    }
+
+    /// Turbines à l'arrêt : admission fermée, alternateurs découplés, vitesse nulle.
+    pub fn turbines_stopped(&mut self) {
+        self.mscv_ordered = [0.0; LOOPS];
+        self.mscv = [0.0; LOOPS];
+        self.gen_kw = [0.0; LOOPS];
+        self.rpm = [0.0; LOOPS];
+        self.torque = [0.0; LOOPS];
+        self.breaker_closed = [false; LOOPS];
+    }
+
+    /// Puissance envoyée au réseau (MW) : alternateurs couplés seulement (comme le jeu, un alternateur
+    /// découplé qui tourne affiche aussi des kW).
+    pub fn grid_mw(&self) -> f64 {
+        (0..LOOPS).filter(|&i| self.breaker_closed[i]).map(|i| self.gen_kw[i]).sum::<f64>() / 1000.0
+    }
+
+    /// Le joueur ferme le disjoncteur d'un alternateur (couplage au réseau).
+    pub fn close_breaker(&mut self, i: usize) {
+        if self.breaker_closed[i] {
+            return;
+        }
+        if (self.rpm[i] - SYNC_RPM).abs() > 10.0 {
+            self.bad_syncs += 1;
+            self.events.push(format!("Alternateur {} couplé HORS SYNCHRO à {:.0} tr/min !", i + 1, self.rpm[i]));
+        } else {
+            self.events.push(format!("Alternateur {} couplé au réseau à {:.0} tr/min", i + 1, self.rpm[i]));
+        }
+        self.breaker_closed[i] = true;
+        self.rpm[i] = SYNC_RPM;
+    }
+
+    /// Le joueur ouvre le disjoncteur d'un alternateur (découplage, ou perte de charge s'il produit).
+    pub fn open_breaker(&mut self, i: usize) {
+        if self.breaker_closed[i] {
+            self.events.push(format!("Alternateur {} découplé ({:.0} MW)", i + 1, self.gen_kw[i] / 1000.0));
+        }
+        self.breaker_closed[i] = false;
+        self.gen_kw[i] = 0.0;
+    }
+
+    /// Déclenchement des turbines : admission fermée d'un coup, alternateurs découplés.
+    pub fn trip(&mut self) {
+        self.trips += 1;
+        self.events.push(format!("DÉCLENCHEMENT des turbines (vitesses {:?} tr/min)", self.rpm.map(|r| r.round())));
+        for i in 0..LOOPS {
+            self.mscv_ordered[i] = 0.0;
+            self.mscv[i] = 0.0;
+            self.breaker_closed[i] = false;
+            self.gen_kw[i] = 0.0;
+            self.torque_forced[i] = None;
+        }
+    }
+
+    fn update_demand(&mut self) {
+        let t = self.time % 3600.0;
+        if let Some((_, mw)) = self.demand_profile.iter().rev().find(|(at, _)| *at <= t) {
+            self.demand_mw = *mw;
+        }
+    }
+
+    pub fn reactivity(&self) -> f64 {
+        // Les derniers 10 % d'insertion (barres d'arrêt) pèsent lourd ; la contre-réaction de
+        // température est plus faible à froid qu'en fonctionnement.
+        let shutdown_banks = -self.bottom_worth * (10.0 - self.extraction()).max(0.0);
+        let temperature = self.temp_feedback
+            * if self.core_temp >= 250.0 { -0.0003 * (self.core_temp - 300.0) } else { 0.015 + 0.0001 * (250.0 - self.core_temp) };
+        0.0006 * (self.extraction() - 50.0) + shutdown_banks - 1e-4 * self.boron_ppm - 0.025 * self.xenon
+            + temperature
+            + 0.069
+            + self.reactivity_bias
+    }
+
+    /// Avance le modèle de `dt` secondes (découpé en petits pas pour rester stable).
+    pub fn step(&mut self, dt: f64) {
+        let mut left = dt;
+        while left > 1e-9 {
+            let h = left.min(0.1);
+            self.substep(h);
+            left -= h;
+        }
+        // Bancs de résistances : courant des alternateurs découplés et surplus au-delà de la demande.
+        let decoupled: f64 = (0..LOOPS).filter(|&i| !self.breaker_closed[i]).map(|i| self.gen_kw[i].max(0.0)).sum::<f64>() / 1000.0;
+        let surplus = if self.total_demand_event { 0.0 } else { (self.grid_mw() - self.demand_mw).max(0.0) };
+        if let Some(banks) = &mut self.banks {
+            banks.step(decoupled + surplus, dt);
+        }
+    }
+
+    fn substep(&mut self, dt: f64) {
+        self.time += dt;
+        self.update_demand();
+        let approach = |value: &mut f64, target: f64, rate: f64| {
+            *value += (target - *value).clamp(-rate * dt, rate * dt);
+        };
+
+        // Actionneurs.
+        if self.scram {
+            self.rods_ordered = 100.0;
+        }
+        let before = self.rods_pos;
+        approach(&mut self.rods_pos, self.rods_ordered, if self.scram { 10.0 } else { self.rods_speed });
+        // Mouvements des barres : chaque départ, et chaque changement de sens, s'entend dans le jeu.
+        let dir = if self.rods_pos > before + 1e-9 {
+            1
+        } else if self.rods_pos < before - 1e-9 {
+            -1
+        } else {
+            0
+        };
+        if dir != 0 {
+            if !self.rod_moving {
+                self.rod_starts += 1;
+            }
+            if self.rod_dir == -dir {
+                self.rod_reversals += 1;
+            }
+            self.rod_dir = dir;
+        }
+        self.rod_moving = dir != 0;
+        for i in 0..LOOPS {
+            // Interrupteur du joueur sur arrêt : la pompe s'arrête, quelle que soit sa consigne.
+            let prim_target = if self.prim_switch[i] { self.prim_ordered[i] } else { 0.0 };
+            let sec_target = if self.sec_pump_on(i) { self.sec_ordered[i] } else { 0.0 };
+            approach(&mut self.prim_speed[i], prim_target, 5.0);
+            approach(&mut self.sec_speed[i], sec_target, 10.0);
+            // Les vannes d'admission se ferment vite (comme les servomoteurs des vraies turbines).
+            let mscv_rate = if self.mscv_ordered[i] < self.mscv[i] { 25.0 } else { 5.0 };
+            approach(&mut self.mscv[i], self.mscv_ordered[i], mscv_rate);
+            approach(&mut self.bypass[i], self.bypass_ordered[i], self.bypass_rate);
+        }
+        let circ_target = if self.circ_switch { self.circ_ordered } else { 0.0 };
+        approach(&mut self.circ_speed, circ_target, 5.0);
+        self.spray.step(dt);
+        self.vent.step(dt);
+        self.relief.step(dt);
+        for drain in &mut self.sg_drain {
+            drain.step(dt);
+        }
+
+        // Chimie et xénon.
+        let up = self.upgrades;
+        self.boron_ppm += (self.dosage_rate / 100.0 * 4.0 * up.dosing_pump
+            - self.filter_speed / 100.0 * 0.01 * up.filter_pump * self.boron_ppm)
+            * dt;
+        self.boron_ppm = self.boron_ppm.max(0.0);
+        if self.game_poison {
+            let minutes = dt / GAME_MINUTE_S;
+            let iodine = self.gc.iodine_pct;
+            let xenon = self.xenon_pct();
+            let xenon_generation = self.gc.xenon_generation(self.boron_ppm);
+            self.gc.iodine_pct += (IODINE_GAIN * self.gc.iodine_generation() - IODINE_DECAY * iodine) * minutes;
+            self.xenon += (XENON_GAIN * xenon_generation - XENON_DECAY * xenon) * minutes / XENON_PCT_NOMINAL;
+        } else {
+            let xe_eq = self.power_th / NOMINAL_THERMAL;
+            self.xenon += (xe_eq - self.xenon) / XENON_TAU * dt;
+        }
+
+        // Neutronique.
+        match self.core {
+            CoreKind::Game => {
+                // CORE_FACTOR recalculé à chaque cycle de fission ; la chaleur gagne l'eau avec un petit retard.
+                self.gc.cycle_left -= dt;
+                if self.gc.cycle_left <= 0.0 {
+                    self.gc.cycle_left += self.gc.cycle_s;
+                    let new = self.gc.factor_at(self.rods_pos, self.boron_ppm, self.xenon_pct());
+                    if new > self.gc.factor + self.gc.peak_threshold {
+                        self.gc.peaks += 1;
+                    }
+                    if (new > 0.0) != (self.gc.factor > 0.0) {
+                        self.gc.flips += 1;
+                    }
+                    self.gc.factor = new;
+                }
+                let heat = self.gc.factor * self.gc.mw_per_factor;
+                self.power_th = (self.power_th + (heat - self.power_th) * dt / (self.gc.fuel_lag_s + dt)).max(0.0);
+            }
+            CoreKind::Kinetic => {
+                let rho = self.reactivity();
+                self.power_th = (self.power_th * (rho * dt / 0.1).exp() + 0.01 * dt).clamp(0.001, 6000.0);
+            }
+        }
+
+        // Échange cœur → GV.
+        let mut q_total = 0.0;
+        let mut q = [0.0; LOOPS];
+        for i in 0..LOOPS {
+            let flow = (self.prim_speed[i] / 100.0 * up.primary_pumps[i]).max(0.0);
+            let tsat = 100.0 * self.sg_pressure[i].max(1.0).powf(0.25);
+            let wet = (self.sg_liquid[i] / 5000.0).min(1.0);
+            q[i] = UA * flow.powf(0.8) * (self.core_temp - tsat).max(0.0) * wet;
+            q_total += q[i];
+        }
+        let loss = 0.01 * (self.core_temp - 20.0);
+        self.prev_core_temp = self.core_temp;
+        self.core_temp += (self.power_th - q_total - loss) / CORE_HEAT_CAPACITY * dt;
+        let core_rate = (self.core_temp - self.prev_core_temp) / dt;
+        self.rate_filtered += (core_rate - self.rate_filtered) * dt / (6.0 + dt);
+
+        // GV, turbines, condenseur.
+        let mut steam_in = 0.0;
+        let mut turbine_steam = 0.0;
+        let mut bypass_steam = 0.0;
+        let mut feed_total = 0.0;
+        for i in 0..LOOPS {
+            let steam = q[i] / H_FG;
+            self.sg_steam[i] = steam;
+            let p = self.sg_pressure[i];
+            // Comme le jeu : sortie du GV plafonnée, le contournement se sert en premier, la turbine
+            // prend le reste.
+            let outlet_max = self.sg_outlet_max[i];
+            let out_bypass = (self.bypass_k[i] * self.bypass[i] / 100.0 * p).min(outlet_max);
+            let out_turbine = (self.mscv_k[i] * self.mscv[i] / 100.0 * p).min(outlet_max - out_bypass);
+            let out_vent = if self.sg_vent[i] { K_VENT * (p - 1.0).max(0.0) } else { 0.0 };
+            self.sg_pressure[i] = (p + (steam - out_turbine - out_bypass - out_vent) / SG_STEAM_CAPACITY * dt).max(1.0);
+            let feed = if self.cond_volume > 1000.0 { self.sec_speed[i] / 100.0 * FEED_MAX * up.sec_pumps[i] } else { 0.0 };
+            let drain = self.sg_drain[i].position / 100.0 * DRAIN_MAX;
+            self.sg_liquid[i] = (self.sg_liquid[i] + (feed - steam - drain) * dt).clamp(0.0, SG_CAPACITY);
+            self.sg_outlet[i] = out_turbine + out_bypass + out_vent;
+            self.sg_inlet[i] = feed;
+            let mechanical = out_turbine * MW_PER_KGS * up.turbines[i];
+            let pmax = ALTERNATOR_MW * up.turbines[i];
+            // Couple : suit la vapeur admise (rien sous 30 bar), sans à-coups (jeu : 0,2 à 5 % par cycle).
+            let target = self.torque_forced[i].unwrap_or(if p > 30.0 { mechanical / pmax * 100.0 } else { 0.0 });
+            let gap = target - self.torque[i];
+            let step = (gap.abs() * 0.5).clamp(1.0, 25.0) * dt;
+            self.torque[i] = (self.torque[i] + gap.clamp(-step, step)).max(0.0);
+            let t = self.torque[i];
+            // Vitesse en % de la vitesse max : monte à partir de 2 % de couple, baisse vite en dessous.
+            let accel = if t >= TORQUE_MIN { SPIN_UP * t / 100.0 } else { -(SPIN_DOWN - t / 100.0).max(SPIN_DOWN_MIN) };
+            if self.breaker_closed[i] {
+                // Couplée : le réseau tient la vitesse tant que le couple suffit, sinon elle décroche.
+                let spin = (self.rpm[i] / SYNC_RPM * 100.0 + accel * dt).clamp(0.0, 100.0);
+                self.rpm[i] = SYNC_RPM * spin / 100.0;
+                if self.rpm[i] < SYNC_RPM - STALL_RPM {
+                    self.stalls += 1;
+                    self.events.push(format!("Alternateur {} DÉCROCHÉ du réseau (couple {t:.1} %)", i + 1));
+                    self.open_breaker(i);
+                }
+            } else {
+                // Découplée : plafonne à sa vitesse max (3 060 + réglage du joueur), sauf au-delà de 100 % de couple.
+                let cap = SYNC_RPM + self.rpm_offset[i];
+                let top = t.max(100.0);
+                let spin = (self.rpm[i] / cap * 100.0 + accel * dt).clamp(0.0, top);
+                self.rpm[i] = cap * spin / 100.0;
+            }
+            // Comme le jeu : des kW dès que la turbine tourne avec du couple, disjoncteur ouvert ou fermé,
+            // au plus ce que donne la vapeur admise.
+            self.gen_kw[i] = (pmax * t / 100.0 * self.rpm[i] / SYNC_RPM).min(STEAM_KW_CAP * mechanical) * 1000.0;
+            steam_in += out_turbine + out_bypass;
+            turbine_steam += out_turbine;
+            bypass_steam += out_bypass;
+            feed_total += feed;
+        }
+        if self.rpm.iter().any(|&r| r > OVERSPEED_TRIP_RPM) {
+            self.trip();
+        }
+        if self.auto_couple {
+            self.simulated_player(dt);
+        }
+        let cooling = 2.0 * self.circ_speed / 100.0 * up.circulation_pump * (self.cond_temp - 15.0);
+        self.cond_temp += (0.0184 * steam_in - cooling - 0.02 * (self.cond_temp - 20.0)) / 50.0 * dt;
+        // Air dans le condenseur : entrées par les fuites (et le casse-vide), sorties par la pompe à
+        // vide et les éjecteurs, à travers l'aspiration du condenseur.
+        for valve in [&mut self.cond_suction, &mut self.pump_suction, &mut self.vacuum_breaker] {
+            valve.step(dt);
+        }
+        let suction = self.cond_suction.position / 100.0;
+        let pump_path = suction * self.pump_suction.position / 100.0;
+        // Pompe à vide : comme le jeu, elle tire l'eau du réservoir de rétention et ne fait le vide
+        // qu'à proportion de ce qu'elle en retire (rétention vide : elle tourne à sec, sans effet).
+        let (pump_k, draw_max) = match (self.vacuum_pump, self.vacuum_startup) {
+            (false, _) => (0.0, 0.0),
+            (true, true) => (0.004, VACUUM_PUMP_DRAW[0]),
+            (true, false) => (0.0012, VACUUM_PUMP_DRAW[1]),
+        };
+        let wanted = draw_max * pump_path;
+        let extracted = wanted.min(self.retention / dt.max(1e-9));
+        let water_frac = if wanted > 0.0 { extracted / wanted } else { 0.0 };
+        let draw = self.cond_air / (self.cond_air + 0.002);
+        let pump = pump_k * pump_path * draw * water_frac;
+        // Comme le jeu : la SMSI prend sa vapeur sur la ligne du contournement (Tubo.Propulsar,
+        // dérivation SMSI). Contournement fermé : pas de vapeur motrice, même GV sous pression.
+        let motive_startup = (self.ejector_startup / 100.0 * SMSI_STEAM).min(bypass_steam) / SMSI_STEAM;
+        let motive_operational = self.ejector_operational / 100.0 * (turbine_steam / 1500.0).clamp(0.0, 1.0);
+        self.ejector_motive = motive_startup + motive_operational;
+        // Rétention pleine : le refoulement des éjecteurs est bloqué.
+        let free = if self.retention >= RETENTION_CAPACITY - 1.0 { 0.0 } else { 1.0 };
+        let ejector = (0.004 * motive_startup + 0.003 * motive_operational) * suction * free * draw;
+        let leak = self.air_leak + self.vacuum_breaker.position / 100.0 * 0.05;
+        self.cond_air = (self.cond_air + (leak - pump - ejector) * dt).clamp(0.0, AIR_MAX);
+        // Rétention : remplie par la vapeur motrice des éjecteurs, vidée par la pompe à vide et la
+        // vanne de retour (toutes deux vers le condenseur).
+        let fill = EJECTOR_FILL * (motive_startup + motive_operational) * free;
+        let returned = (self.return_valve / 100.0 * 20.0).min((self.retention / dt.max(1e-9) - extracted).max(0.0) + fill);
+        self.retention = (self.retention + (fill - extracted - returned) * dt).clamp(0.0, RETENTION_CAPACITY);
+        let returned = returned + extracted;
+        let makeup = if self.makeup { MAKEUP_FLOW } else { 0.0 };
+        self.purge.step(dt);
+        let purge = self.purge.position / 100.0 * 150.0;
+        self.cond_volume = (self.cond_volume + (steam_in - feed_total + makeup + returned - purge - 10.0) * dt)
+            .clamp(0.0, CONDENSER_CAPACITY);
+
+        // Pressuriseur : dilatation, chauffage automatique, aspersion, évent, décharge.
+        let heaters = if self.pz_pressure < PRESSURIZER_OPERATIVE - 1.0 { 0.2 } else { 0.0 };
+        let dp = 0.8 * core_rate + heaters
+            - self.spray.position / 100.0 * 0.8
+            - self.vent.position / 100.0 * 1.5
+            - self.relief.position / 100.0 * 4.0
+            + 0.02 * (0.3 * self.time).cos();
+        self.pz_pressure = (self.pz_pressure + dp * dt).max(1.0);
+    }
+
+    /// Le « joueur » du faux jeu : couple un alternateur tenu à la vitesse de synchro, et découple
+    /// celui que le pilote a déchargé.
+    fn simulated_player(&mut self, dt: f64) {
+        for i in 0..LOOPS {
+            if !self.breaker_closed[i] && (self.rpm[i] - SYNC_RPM).abs() <= 3.0 {
+                self.sync_for[i] += dt;
+                if self.sync_for[i] >= 5.0 {
+                    self.close_breaker(i);
+                }
+            } else {
+                self.sync_for[i] = 0.0;
+            }
+            self.coupled_for[i] = if self.breaker_closed[i] { self.coupled_for[i] + dt } else { 0.0 };
+            if self.breaker_closed[i] && self.coupled_for[i] > 60.0 && self.torque[i] < PLAYER_DECOUPLE_TORQUE {
+                self.low_load_for[i] += dt;
+                if self.low_load_for[i] >= 20.0 {
+                    self.open_breaker(i);
+                }
+            } else {
+                self.low_load_for[i] = 0.0;
+            }
+        }
+    }
+
+    /// Vide du condenseur en % (le jeu l'envoie en rapport 0-1).
+    pub fn vacuum(&self) -> f64 {
+        ((1.0 - self.cond_air / AIR_MAX) * 100.0).clamp(0.0, 100.0)
+    }
+
+    /// Toutes les variables, avec les noms et le format du vrai jeu.
+    pub fn values(&self) -> BTreeMap<String, Value> {
+        let mut v: BTreeMap<String, Value> = BTreeMap::new();
+        let mut n = |name: &str, x: f64| {
+            v.insert(name.to_string(), Value::Number(x));
+        };
+        n("CORE_TEMP", self.core_temp);
+        if let Some(banks) = &self.banks {
+            n("RES_ABSORPTION_CAPACITY_MW", self.resistor_capacity_mw.unwrap_or_else(|| banks.capacity()));
+            n("RES_EFFECTIVELY_DERIVED_ENERGY_MW", banks.absorbed_mw);
+            n("RES_DIVERT_SURPLUS_FROM_MW", self.demand_mw);
+        } else if let Some(c) = self.resistor_capacity_mw {
+            n("RES_ABSORPTION_CAPACITY_MW", c);
+        }
+        let coupled = self.breaker_closed.iter().any(|&b| b);
+        n("POWER_FROM_TURBINE_KW", if coupled { self.consumption_kw } else { 0.0 });
+        n("POWER_FROM_EXTERNAL_KW", if coupled { 0.0 } else { self.consumption_kw });
+        n("CORE_TEMP_MAX", 550.0);
+        n("CORE_TEMP_MIN", 55.0);
+        n("CORE_PRESSURE", self.pz_pressure);
+        n("CORE_PRESSURE_MAX", 320.0);
+        n("COOLANT_CORE_VESSEL_TEMPERATURE", self.core_temp);
+        n("RODS_POS_ACTUAL", self.rods_pos);
+        n("ROD_BANK_POS_0_ACTUAL", self.rods_pos);
+        n("ROD_BANK_POS_0_ORDERED", self.rods_ordered);
+        n("CHEM_BORON_PPM", self.boron_ppm);
+        n("CHEM_BORON_DOSAGE_ORDERED", self.dosage_rate);
+        n("CHEM_BORON_FILTER_ORDERED", self.filter_speed);
+        n("CHEMICAL_DOSING_PUMP_DRY_STATUS", 4.0);
+        n("CHEMICAL_FILTER_PUMP_STATUS", if self.filter_speed > 0.0 { 2.0 } else { 0.0 });
+        n("CHEMICAL_DOSING_PUMP_STATUS", if self.dosage_rate > 0.0 { 2.0 } else { 0.0 });
+        n("CORE_FACTOR", self.core_factor());
+        n("CORE_XENON_CUMULATIVE", self.xenon_pct());
+        n("CORE_IODINE_CUMULATIVE", self.gc.iodine_pct);
+        if self.game_poison {
+            n("CORE_IODINE_GENERATION", self.gc.iodine_generation());
+            n("CORE_XENON_GENERATION", self.gc.xenon_generation(self.boron_ppm));
+        }
+        n("GAME_DIFFICULTY", 1.0);
+        match self.core {
+            CoreKind::Game => {
+                // Comme le jeu : variation moyenne de la température, −5 tant que le combustible est sous 55 °C.
+                n("CORE_STATE", if self.gc.factor > 0.0 { 1.0 } else { 0.0 });
+                let below = if self.core_temp < 55.0 { 5.0 } else { 0.0 };
+                n("CORE_STATE_CRITICALITY", (0.3 * self.rate_filtered - below).clamp(-5.0, 5.0));
+            }
+            CoreKind::Kinetic => {
+                n("CORE_STATE", if self.power_th > 1.0 { 1.0 } else { 0.0 });
+                n("CORE_STATE_CRITICALITY", self.reactivity() * 1000.0);
+            }
+        }
+        n("PRESSURIZER_PRESSURE", self.pz_pressure);
+        n("PRESSURIZER_PRESSURE_OPERATIVE", PRESSURIZER_OPERATIVE);
+        n("PRESSURIZER_FILL_LEVEL", 60.0);
+        n("PRESSURIZER_TEMPERATURE", 345.0 + (self.pz_pressure - PRESSURIZER_OPERATIVE) * 0.5);
+        n("POWER_DEMAND_MW", self.demand_mw);
+        n("POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW", 1200.0);
+        n("GAME_SIM_SPEED", self.speed);
+        // Comme dans le jeu : environ 8 s réelles par minute de jeu.
+        n("TIME_STAMP", (self.time / GAME_MINUTE_S).floor());
+        n("CONDENSER_VACUUM", self.vacuum() / 100.0);
+        n("CONDENSER_PRESSURE", psat_bar(self.cond_temp) + self.cond_air);
+        n("CONDENSER_TEMPERATURE", self.cond_temp);
+        n("CONDENSER_VOLUME", self.cond_volume);
+        n("CONDENSER_CIRCULATION_PUMP_ORDERED_SPEED", self.circ_ordered);
+        n("CONDENSER_CIRCULATION_PUMP_SPEED", self.circ_speed);
+        n("STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE_ORDERED", self.ejector_operational);
+        n("STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE_ACTUAL", self.ejector_operational);
+        n("STEAM_EJECTOR_STARTUP_MOTIVE_VALVE_ORDERED", self.ejector_startup);
+        n("STEAM_EJECTOR_STARTUP_MOTIVE_VALVE_ACTUAL", self.ejector_startup);
+        n("STEAM_EJECTOR_CONDENSER_RETURN_VALVE_ORDERED", self.return_valve);
+        n("STEAM_EJECTOR_CONDENSER_RETURN_VALVE_ACTUAL", self.return_valve);
+        // Le jeu l'affiche en % du débit optimal de l'éjecteur.
+        n("STEAM_EJECTOR_MOTIVE", self.ejector_motive * 100.0);
+        n("VACUUM_RETENTION_TANK_VOLUME", self.retention);
+        n("VACUUM_RETENTION_TANK_PRESSURE", 1.0);
+        n("CONDENSER_VACUUM_RELIEF_VALVE_OPENING", self.vacuum_breaker.position);
+        n("CONDENSER_VACUUM_PUMP_POWER", if self.vacuum_startup { 100.0 } else { 30.0 });
+        for i in 0..LOOPS {
+            n(
+                &format!("COOLANT_CORE_CIRCULATION_PUMP_{i}_STATUS"),
+                Self::pump_status(self.prim_switch[i], self.prim_speed[i], self.prim_ordered[i]),
+            );
+            n(&format!("COOLANT_CORE_CIRCULATION_PUMP_{i}_DRY_STATUS"), 4.0);
+            n(&format!("COOLANT_CORE_CIRCULATION_PUMP_{i}_OVERLOAD_STATUS"), 4.0);
+            n(&format!("COOLANT_CORE_CIRCULATION_PUMP_{i}_ORDERED_SPEED"), self.prim_ordered[i]);
+            n(&format!("COOLANT_CORE_CIRCULATION_PUMP_{i}_SPEED"), self.prim_speed[i]);
+            n(
+                &format!("COOLANT_SEC_CIRCULATION_PUMP_{i}_STATUS"),
+                Self::pump_status(self.sec_pump_on(i), self.sec_speed[i], self.sec_ordered[i]),
+            );
+            n(&format!("STEAM_GEN_{i}_STATUS"), 2.0);
+            n(&format!("COOLANT_SEC_CIRCULATION_PUMP_{i}_DRY_STATUS"), 4.0);
+            n(&format!("COOLANT_SEC_CIRCULATION_PUMP_{i}_OVERLOAD_STATUS"), 4.0);
+            n(&format!("COOLANT_SEC_CIRCULATION_PUMP_{i}_ORDERED_SPEED"), self.sec_ordered[i]);
+            n(&format!("COOLANT_SEC_CIRCULATION_PUMP_{i}_SPEED"), self.sec_speed[i]);
+            n(&format!("COOLANT_SEC_CIRCULATION_PUMP_{i}_CAPACITY"), SEC_PUMP_CAPACITY * self.upgrades.sec_pumps[i]);
+            n(&format!("COOLANT_CORE_CIRCULATION_PUMP_{i}_CAPACITY"), PRIMARY_PUMP_CAPACITY * self.upgrades.primary_pumps[i]);
+            n(&format!("COOLANT_SEC_{i}_LIQUID_VOLUME"), self.sg_liquid[i]);
+            n(&format!("COOLANT_SEC_{i}_VOLUME"), self.sg_liquid[i] + 2000.0);
+            n(&format!("COOLANT_SEC_{i}_PRESSURE"), self.sg_pressure[i]);
+            n(&format!("COOLANT_SEC_{i}_TEMPERATURE"), 100.0 * self.sg_pressure[i].max(1.0).powf(0.25));
+            n(&format!("STEAM_GEN_{i}_EVAPORATED"), self.sg_steam[i]);
+            n(&format!("STEAM_GEN_{i}_OUTLET"), self.sg_outlet[i]);
+            n(&format!("STEAM_GEN_{i}_INLET"), self.sg_inlet[i]);
+            n(&format!("STEAM_GEN_{i}_BOILING_POINT"), 100.0 * self.sg_pressure[i].max(1.0).powf(0.25));
+            n(&format!("MSCV_{i}_OPENING_ACTUAL"), self.mscv[i]);
+            n(&format!("STEAM_TURBINE_{i}_BYPASS_ACTUAL"), self.bypass[i]);
+            n(&format!("STEAM_TURBINE_{i}_RPM"), self.rpm[i]);
+            n(&format!("STEAM_TURBINE_{i}_TORQUE"), self.torque[i]);
+            n(&format!("STEAM_TURBINE_{i}_PRESSURE"), self.sg_pressure[i] * self.mscv[i] / 100.0);
+            n(&format!("GENERATOR_{i}_KW"), self.gen_kw[i]);
+            n(&format!("GENERATOR_{i}_HERTZ"), self.rpm[i] / 60.0);
+        }
+        let mut b = |name: &str, x: bool| {
+            v.insert(name.to_string(), Value::Bool(x));
+        };
+        b("CORE_IMMINENT_FUSION", self.core_temp > 540.0);
+        b("CORE_STEAM_PRESENT", self.core_temp > self.game_alarm_temp - 8.0);
+        b("CORE_HIGH_STEAM_PRESENT", self.core_temp > self.game_alarm_temp + 15.0);
+        b("CONDENSER_CIRCULATION_PUMP_SWITCH", self.circ_switch);
+        b("CONDENSER_CIRCULATION_PUMP_OVERLOAD_STATUS", false);
+        b("CONDENSER_VACUUM_PUMP_ACTIVE", self.vacuum_pump);
+        b("CONDENSER_CIRCULATION_PUMP_ACTIVE", self.circ_switch);
+        b("FREIGHT_PUMP_CONDENSER_SWITCH", self.makeup);
+        b("FREIGHT_PUMP_CONDENSER_ACTIVE", self.makeup);
+        for i in 0..LOOPS {
+            b(&format!("STEAM_TURBINE_{i}_INSTALLED"), true);
+            b(&format!("GENERATOR_{i}_BREAKER"), !self.breaker_closed[i]);
+            b(&format!("STEAM_GEN_{i}_VENT_SWITCH"), self.sg_vent[i]);
+        }
+        if let Some(banks) = &self.banks {
+            b("RESISTOR_BANKS_MAIN_SWITCH", banks.main);
+            for i in 0..BANKS {
+                b(&format!("RESISTOR_BANK_0{}_SWITCH", i + 1), banks.switch[i]);
+            }
+        }
+        let mode = if self.vacuum_startup { "STARTUP" } else { "OPERACIONAL" };
+        v.insert("CONDENSER_VACUUM_PUMP_MODE".into(), Value::Text(mode.into()));
+        let alarms = if self.core_temp > self.game_alarm_temp { "CORE_TEMPERATURE_CRITICAL" } else { "" };
+        v.insert("ALARMS_ACTIVE".into(), Value::Text(alarms.into()));
+        v.insert("RODS_STATUS".into(), Value::Text(String::new()));
+        v.insert("RODS_DEFORMED".into(), Value::Text(String::new()));
+        v.insert("GAME_VERSION".into(), Value::Text("FAUX JEU (simulateur du pilote)".into()));
+        v.insert("RODS_POS_ORDERED".into(), Value::Null);
+        v
+    }
+
+    /// Réponse JSON de WEBSERVER_BATCH_GET.
+    pub fn batch_json(&self) -> String {
+        let mut values = Map::new();
+        for (name, value) in self.values() {
+            let json = match value {
+                Value::Number(x) => json!(x),
+                Value::Bool(b) => json!(b),
+                Value::Text(t) | Value::Json(t) => json!(t),
+                Value::Null => Json::Null,
+            };
+            values.insert(name, json);
+        }
+        json!({ "values": values, "errors": {} }).to_string()
+    }
+
+    fn valves(&self) -> [(&'static str, SimValve); 13] {
+        // Vannes d'entrée des éjecteurs et de retour : le faux jeu suppose que ce sont les mêmes que
+        // les vannes STEAM_EJECTOR_* (le tableau montre leur position).
+        let shown = |position: f64| SimValve { position, actuator: "OFF" };
+        [
+            ("Valvula_Pressurizer_Spray", self.spray),
+            ("Valvula_Pressurizer_Vent", self.vent),
+            ("Valvula_Pressurizer_Relief_Vent", self.relief),
+            ("VALVULA_PURGA_C2_01", self.purge),
+            ("VALVULA_DRAIN_EVA01", self.sg_drain[0]),
+            ("VALVULA_DRAIN_EVA02", self.sg_drain[1]),
+            ("VALVULA_DRAIN_EVA03", self.sg_drain[2]),
+            ("VALVULA_VACIO_CONDENSADOR", self.cond_suction),
+            ("VALVULA_ENTRADA_BOMBA_VACIO", self.pump_suction),
+            ("VALVULA_CON_VACIO_RELIEF", self.vacuum_breaker),
+            ("VALVULA_ENTRADA_EJECTOR_EVA", shown(self.ejector_startup)),
+            ("VALVULA_ENTRADA_EJECTOR_TUR", shown(self.ejector_operational)),
+            ("VALVULA_RETORNO_CONDENSADOR", shown(self.return_valve)),
+        ]
+    }
+
+    /// Réponse JSON de VALVE_PANEL_JSON (seulement les vannes, pompes et cuves que le pilote suit).
+    pub fn valve_panel_json(&self) -> String {
+        let mut valves = Map::new();
+        for (name, valve) in self.valves() {
+            let state = json!({ "IsOpened": valve.position >= 99.5, "IsClosed": valve.position <= 0.5, "Stuck": false });
+            valves.insert(name.to_string(), json!({ "Actuator": valve.actuator, "Value": valve.position, "State": state }));
+        }
+        // Pompes de circulation, comme le jeu : clé = nom interne, « ID » = nom du tableau.
+        let mut pumps = Map::new();
+        for i in 0..LOOPS {
+            // Comme le jeu : « EnergySufficent » est faux dès que la pompe ne tourne pas.
+            for (key, id, on) in [
+                (format!("BC_{i}_REFRIGERANTE_CIRCULACION"), format!("PumpNuc_{}", i + 1), self.prim_switch[i]),
+                (format!("BC_{i}_GENERADOR_CIRCULACION"), format!("PumpCon_{}", i + 1), self.sec_pump_on(i)),
+            ] {
+                let state = json!({ "Active": on, "Dry": false, "Overload": false, "SetSpeedReached": true,
+                    "EnergySufficent": on, "MaintenanceRequired": false, "UnderConstruction": false,
+                    "Destroyed": false, "Flooded": false });
+                pumps.insert(key, json!({ "Type": "Bomba", "ID": id, "Sector": "", "Flow": [0.0, 0.0], "State": state }));
+            }
+        }
+        // Cuves, avec les noms du jeu en français : le pilote y lit leur volume maximal.
+        let mut vessels = Map::new();
+        let vessel = |now: f64, max: f64| json!({ "Internal": { "PressureReliefValveOpen": false, "PurgeValveOpen": false },
+            "Pressure": 1.0, "Temperature": 20.0, "Volume": [now, max] });
+        for i in 0..LOOPS {
+            vessels.insert(format!("SteamGenerators_{}", i + 1), vessel(self.sg_liquid[i], SG_CAPACITY));
+        }
+        vessels.insert("Condenseur".into(), vessel(self.cond_volume, CONDENSER_CAPACITY));
+        vessels.insert("Réservoir de rétention du condenseur".into(), vessel(self.retention, RETENTION_CAPACITY));
+        vessels.insert("PRÉSSURISEUR".into(), vessel(720.0, 1200.0));
+        json!({ "pipes": {}, "pumps": pumps, "valves": valves, "vessels": vessels }).to_string()
+    }
+
+    /// Tableau lu par le thread « vannes » du pilote : VALVE_PANEL_JSON et RESISTOR_BANKS_JSON.
+    pub fn panel(&self) -> crate::control::ValvePanel {
+        let mut panel = crate::control::plant::parse_valve_panel(&self.valve_panel_json()).unwrap_or_default();
+        panel.resistor_banks = crate::control::plant::parse_resistor_banks(&self.resistor_banks_json());
+        panel
+    }
+
+    /// Réponse de RESISTOR_BANKS_JSON (bancs absents si le faux jeu n'en a pas).
+    pub fn resistor_banks_json(&self) -> String {
+        match &self.banks {
+            Some(banks) => banks.json(),
+            None => SimBanks { built: [false; BANKS], ..SimBanks::healthy() }.json(),
+        }
+    }
+
+    /// Réponse de WEBSERVER_LIST_VARIABLES.
+    pub fn list_variables(&self) -> String {
+        let get: Vec<String> = self.values().into_keys().collect();
+        format!("GET:WEBSERVER_BATCH_GET,{}\nPOST:{}", get.join(","), POSTABLE.join(","))
+    }
+
+    /// Applique une commande POST, comme le jeu. Accepte le point ou la virgule décimale.
+    pub fn post(&mut self, variable: &str, value: &str) -> Result<(), String> {
+        let number = || -> Result<f64, String> {
+            value.trim().replace(',', ".").parse::<f64>().map_err(|_| format!("nombre attendu pour {variable}, reçu « {value} »"))
+        };
+        let boolean = || -> Result<bool, String> {
+            match value.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" => Ok(true),
+                "false" | "0" => Ok(false),
+                _ => Err(format!("booléen attendu pour {variable}, reçu « {value} »")),
+            }
+        };
+        let pct = || number().map(|x| x.clamp(0.0, 100.0));
+        let indexed = |prefix: &str, suffix: &str| -> Option<usize> {
+            variable.strip_prefix(prefix)?.strip_suffix(suffix)?.parse::<usize>().ok().filter(|i| *i < LOOPS)
+        };
+
+        if variable.starts_with("FUN_") {
+            return Err(format!("{variable} : commande gag refusée par le faux jeu"));
+        }
+        match variable {
+            "RODS_ALL_POS_ORDERED" => self.rods_ordered = pct()?,
+            v if v.starts_with("ROD_BANK_POS_") => self.rods_ordered = pct()?,
+            "CHEM_BORON_DOSAGE_ORDERED_RATE" => self.dosage_rate = pct()?,
+            "CHEM_BORON_FILTER_ORDERED_SPEED" => self.filter_speed = pct()?,
+            "CONDENSER_CIRCULATION_PUMP_ORDERED_SPEED" => self.circ_ordered = pct()?,
+            "CONDENSER_CIRCULATION_PUMP_SWITCH" => self.circ_switch = boolean()?,
+            "CONDENSER_VACUUM_PUMP_START_STOP" => {
+                self.vacuum_pump = match value.trim().to_ascii_uppercase().as_str() {
+                    "START" | "TRUE" | "1" => true,
+                    "STOP" | "FALSE" | "0" => false,
+                    _ => return Err(format!("START ou STOP attendu pour {variable}, reçu « {value} »")),
+                }
+            }
+            "CONDENSER_VACUUM_PUMP_MODE" => {
+                self.vacuum_startup = match value.trim().to_ascii_uppercase().as_str() {
+                    "STARTUP" => true,
+                    "OPERATIONAL" => false,
+                    _ => return Err(format!("STARTUP ou OPERATIONAL attendu pour {variable}, reçu « {value} »")),
+                }
+            }
+            "FREIGHT_PUMP_CONDENSER_SWITCH" => self.makeup = boolean()?,
+            "STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE" => self.ejector_operational = pct()?,
+            "STEAM_EJECTOR_STARTUP_MOTIVE_VALVE" => self.ejector_startup = pct()?,
+            "STEAM_EJECTOR_CONDENSER_RETURN_VALVE" => self.return_valve = pct()?,
+            "CORE_SCRAM_BUTTON" => self.scram = boolean()?,
+            "RESISTOR_BANKS_MAIN_SWITCH" => {
+                let on = boolean()?;
+                if let Some(banks) = &mut self.banks {
+                    banks.main = on;
+                }
+            }
+            v if v.starts_with("RESISTOR_BANK_0") && v.ends_with("_SWITCH") => {
+                let on = boolean()?;
+                let i = v["RESISTOR_BANK_0".len()..v.len() - "_SWITCH".len()]
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=BANKS).contains(n))
+                    .ok_or_else(|| format!("banc inconnu : {v}"))?;
+                if let Some(banks) = &mut self.banks {
+                    banks.set_switch(i - 1, on);
+                }
+            }
+            "STEAM_TURBINE_TRIP" => {
+                if boolean()? {
+                    self.trip();
+                }
+            }
+            "VALVE_OPEN" | "VALVE_CLOSE" | "VALVE_OFF" => {
+                let actuator = match variable {
+                    "VALVE_OPEN" => "OPEN",
+                    "VALVE_CLOSE" => "CLOSE",
+                    _ => "OFF",
+                };
+                let valve = match value.trim() {
+                    "Valvula_Pressurizer_Spray" => &mut self.spray,
+                    "Valvula_Pressurizer_Vent" => &mut self.vent,
+                    "Valvula_Pressurizer_Relief_Vent" => &mut self.relief,
+                    "VALVULA_PURGA_C2_01" => &mut self.purge,
+                    "VALVULA_DRAIN_EVA01" => &mut self.sg_drain[0],
+                    "VALVULA_DRAIN_EVA02" => &mut self.sg_drain[1],
+                    "VALVULA_DRAIN_EVA03" => &mut self.sg_drain[2],
+                    "VALVULA_VACIO_CONDENSADOR" => &mut self.cond_suction,
+                    "VALVULA_ENTRADA_BOMBA_VACIO" => &mut self.pump_suction,
+                    "VALVULA_CON_VACIO_RELIEF" => &mut self.vacuum_breaker,
+                    other => return Err(format!("vanne inconnue du faux jeu : {other}")),
+                };
+                valve.actuator = actuator;
+            }
+            _ => {
+                if let Some(i) = indexed("COOLANT_CORE_CIRCULATION_PUMP_", "_ORDERED_SPEED") {
+                    self.prim_ordered[i] = pct()?;
+                } else if let Some(i) = indexed("COOLANT_SEC_CIRCULATION_PUMP_", "_ORDERED_SPEED") {
+                    // Le jeu ne garde que la partie entière (1,53 → 1 ; 0,75 → 0).
+                    self.sec_ordered[i] = pct()?.trunc();
+                } else if let Some(i) = indexed("STEAM_GEN_", "_VENT_SWITCH") {
+                    self.sg_vent[i] = boolean()?;
+                } else if let Some(i) = indexed("MSCV_", "_OPENING_ORDERED") {
+                    // Le jeu arrondit au % entier (Math.Round : 2,5 → 2, 3,5 → 4).
+                    self.mscv_ordered[i] = pct()?.round_ties_even();
+                } else if let Some(i) = indexed("STEAM_TURBINE_", "_BYPASS_ORDERED") {
+                    self.bypass_ordered[i] = pct()?;
+                } else if POSTABLE.contains(&variable) {
+                    // Commande connue du jeu mais pas modélisée ici : acceptée sans effet.
+                } else {
+                    return Err(format!("variable inconnue : {variable}"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Pression de vapeur saturante de l'eau (bar), formule de Tetens.
+pub fn psat_bar(t: f64) -> f64 {
+    0.61078 * (17.27 * t / (t + 237.3)).exp() / 100.0
+}
+
+/// Commandes acceptées par le vrai jeu (V 2.2.26.227), hors commandes gags.
+pub const POSTABLE: &[&str] = &[
+    "CONDENSER_VACUUM_PUMP_START_STOP",
+    "CONDENSER_VACUUM_PUMP_MODE",
+    "STEAM_EJECTOR_STARTUP_MOTIVE_VALVE",
+    "STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE",
+    "STEAM_EJECTOR_CONDENSER_RETURN_VALVE",
+    "VALVE_CLOSE",
+    "VALVE_OFF",
+    "VALVE_OPEN",
+    "RESISTOR_BANK_01_SWITCH",
+    "RESISTOR_BANK_02_SWITCH",
+    "RESISTOR_BANK_03_SWITCH",
+    "RESISTOR_BANK_04_SWITCH",
+    "RESISTOR_BANKS_MAIN_SWITCH",
+    "EMERGENCY_GENERATOR_1_MODE",
+    "EMERGENCY_GENERATOR_1_START_STOP",
+    "EMERGENCY_GENERATOR_2_MODE",
+    "EMERGENCY_GENERATOR_2_START_STOP",
+    "EMERGENCY_BATTERIES_MODE",
+    "CHEM_BORON_DOSAGE_ORDERED_RATE",
+    "CHEM_BORON_FILTER_ORDERED_SPEED",
+    "MSCV_0_OPENING_ORDERED",
+    "MSCV_1_OPENING_ORDERED",
+    "MSCV_2_OPENING_ORDERED",
+    "STEAM_TURBINE_0_BYPASS_ORDERED",
+    "STEAM_TURBINE_1_BYPASS_ORDERED",
+    "STEAM_TURBINE_2_BYPASS_ORDERED",
+    "RODS_ALL_POS_ORDERED",
+    "CORE_SCRAM_BUTTON",
+    "CORE_EMERGENCY_STOP",
+    "CORE_END_EMERGENCY_STOP",
+    "STEAM_TURBINE_TRIP",
+    "RESET_AO",
+    "COOLANT_SEC_CIRCULATION_PUMP_0_ORDERED_SPEED",
+    "COOLANT_SEC_CIRCULATION_PUMP_1_ORDERED_SPEED",
+    "COOLANT_SEC_CIRCULATION_PUMP_2_ORDERED_SPEED",
+    "CONDENSER_CIRCULATION_PUMP_ORDERED_SPEED",
+    "FREIGHT_PUMP_CONDENSER_SWITCH",
+    "FREIGHT_PUMP_INTERNAL_SWITCH",
+    "FREIGHT_PUMP_EXTERNAL_SWITCH",
+    "CONDENSER_CIRCULATION_PUMP_SWITCH",
+    "FREIGHT_PUMP_FEEDWATER_SWITCH",
+    "STEAM_GEN_0_VENT_SWITCH",
+    "STEAM_GEN_1_VENT_SWITCH",
+    "STEAM_GEN_2_VENT_SWITCH",
+    "CORE_POOL_PUMP",
+    "CORE_OPERATION_MODE",
+    "COOLANT_CORE_CIRCULATION_PUMP_0_ORDERED_SPEED",
+    "COOLANT_CORE_CIRCULATION_PUMP_1_ORDERED_SPEED",
+    "COOLANT_CORE_CIRCULATION_PUMP_2_ORDERED_SPEED",
+    "ROD_BANK_POS_0_ORDERED",
+    "ROD_BANK_POS_1_ORDERED",
+    "ROD_BANK_POS_2_ORDERED",
+    "ROD_BANK_POS_3_ORDERED",
+    "ROD_BANK_POS_4_ORDERED",
+    "ROD_BANK_POS_5_ORDERED",
+    "ROD_BANK_POS_6_ORDERED",
+    "ROD_BANK_POS_7_ORDERED",
+    "ROD_BANK_POS_8_ORDERED",
+];
+
+#[cfg(test)]
+mod tests;

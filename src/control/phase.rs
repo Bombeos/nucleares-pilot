@@ -1,0 +1,168 @@
+//! Phase de conduite de la centrale, déduite des mesures comme le ferait un opérateur de REP.
+//!
+//! - **Arrêt** : barres enfoncées à fond (après un arrêt normal ou un SCRAM).
+//! - **Démarrage** : barres en cours de retrait, cœur pas encore à sa température de
+//!   fonctionnement (approche de la criticité, puis montée en température).
+//! - **Puissance** : cœur à sa température de fonctionnement ; « stable » après un délai.
+//! - **Baisse** : on vient de la puissance et le cœur refroidit avec les barres qui rentrent
+//!   (mise à l'arrêt, ou forte baisse de charge).
+//!
+//! La phase est calculée à chaque lecture, même quand tout est sur OFF : elle est affichée en haut
+//! du tableau de bord et sert aux automatismes qui suivent une procédure par phases (le bore pour
+//! l'instant). Positions des barres en % d'extraction (0 = enfoncées à fond).
+
+use super::plant::Plant;
+use super::settings::Settings;
+use super::{DriftWatch, show};
+
+/// Extraction (%) sous laquelle les barres sont considérées enfoncées à fond (insertion ≥ 99,5 %).
+/// Avant : 5 %. Dans le jeu (2026-12-17), avec 700 ppm de bore, le cœur diverge dès 90 %
+/// d'insertion : toute la régulation se joue dans les derniers %, il faut pouvoir y aller.
+pub const SHUTDOWN_EXTRACTION: f64 = 0.5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Phase {
+    /// Mesures illisibles.
+    #[default]
+    Unknown,
+    Shutdown,
+    Startup,
+    Power,
+    Lowering,
+}
+
+impl Phase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Phase::Unknown => "Inconnue",
+            Phase::Shutdown => "Arrêt",
+            Phase::Startup => "Démarrage",
+            Phase::Power => "Puissance",
+            Phase::Lowering => "Baisse / mise à l'arrêt",
+        }
+    }
+}
+
+/// Ce que les automatismes et l'affichage savent de la phase en cours.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PhaseInfo {
+    pub phase: Phase,
+    /// Phase précédente (pour distinguer une préborication d'une reborication, par exemple).
+    pub previous: Phase,
+    /// En puissance depuis au moins le délai réglé.
+    pub stable: bool,
+    /// Le cœur chauffe plus vite que le seuil « chauffe » réglé.
+    pub heating: bool,
+    /// Temps passé dans la phase (s de jeu).
+    pub elapsed_s: f64,
+    /// Précision affichée sous le nom de la phase.
+    pub detail: String,
+}
+
+#[derive(Debug, Default)]
+pub struct PhaseTracker {
+    phase: Phase,
+    previous: Phase,
+    entered: f64,
+    stable: DriftWatch,
+}
+
+impl PhaseTracker {
+    /// Suite d'un pilote qui était en puissance (ou en baisse) : barres qui rentrent, c'est une baisse.
+    pub fn from_power() -> Self {
+        Self { phase: Phase::Power, ..Self::default() }
+    }
+
+    pub fn update(&mut self, plant: &Plant, settings: &Settings, clock: f64, temp_rate: Option<f64>) -> PhaseInfo {
+        let ps = &settings.phase;
+        let target = settings.rods.target_temp;
+        let threshold = target - ps.power_margin;
+        let heating = temp_rate.is_some_and(|r| r > ps.heating_rate);
+
+        let next = match (plant.core_temp, plant.rods_extraction) {
+            (Some(temp), Some(ext)) => {
+                let hot = if self.phase == Phase::Power { temp >= threshold - ps.power_hysteresis } else { temp >= threshold };
+                if ext <= SHUTDOWN_EXTRACTION {
+                    Phase::Shutdown
+                } else if hot {
+                    Phase::Power
+                } else if matches!(self.phase, Phase::Power | Phase::Lowering) && ext < settings.boron.too_withdrawn {
+                    // On vient de la puissance et les barres rentrent : c'est une baisse, pas un démarrage.
+                    Phase::Lowering
+                } else {
+                    Phase::Startup
+                }
+            }
+            _ => Phase::Unknown,
+        };
+        if next != self.phase {
+            self.previous = self.phase;
+            self.phase = next;
+            self.entered = clock;
+            self.stable.reset();
+        }
+        let stable = self.stable.check(self.phase == Phase::Power, clock, ps.stable_delay_s);
+        let elapsed = clock - self.entered;
+        let rate = temp_rate.map_or(String::new(), |r| format!(" ({r:+.2} °C/s)"));
+        let detail = match self.phase {
+            Phase::Unknown => "température du cœur ou position des barres illisible".to_string(),
+            Phase::Shutdown => format!("barres enfoncées à fond, cœur à {}", show(plant.core_temp, 0, "°C")),
+            Phase::Startup if heating => format!("montée en température{rate}, puissance à {threshold:.0} °C"),
+            Phase::Startup if plant.rods_extraction.is_some_and(|e| e > settings.boron.too_withdrawn) => {
+                format!("barres hautes, le cœur ne chauffe pas encore{rate}")
+            }
+            Phase::Startup => format!("retrait des barres, cœur à {}{rate}", show(plant.core_temp, 0, "°C")),
+            Phase::Power if stable => "stable".to_string(),
+            Phase::Power => format!("stabilisation ({elapsed:.0} s sur {:.0} s)", ps.stable_delay_s),
+            Phase::Lowering => format!("le cœur refroidit{rate}, barres qui rentrent"),
+        };
+        PhaseInfo { phase: self.phase, previous: self.previous, stable, heating, elapsed_s: elapsed, detail }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plant(temp: f64, extraction: f64) -> Plant {
+        Plant { core_temp: Some(temp), rods_extraction: Some(extraction), ..Plant::default() }
+    }
+
+    #[test]
+    fn suit_les_phases_d_un_cycle_complet() {
+        let settings = Settings::default(); // cœur visé 350 °C : puissance à partir de 330 °C
+        let mut t = PhaseTracker::default();
+        let at = |t: &mut PhaseTracker, clock: f64, temp: f64, ext: f64, rate: f64| {
+            t.update(&plant(temp, ext), &settings, clock, Some(rate))
+        };
+        assert_eq!(at(&mut t, 0.0, 20.0, 0.0, 0.0).phase, Phase::Shutdown);
+        let info = at(&mut t, 1.0, 20.0, 90.0, 0.0);
+        assert_eq!(info.phase, Phase::Startup);
+        assert_eq!(info.previous, Phase::Shutdown);
+        assert!(!info.heating);
+        assert!(at(&mut t, 2.0, 150.0, 90.0, 0.3).heating);
+        let info = at(&mut t, 3.0, 335.0, 70.0, 0.1);
+        assert_eq!(info.phase, Phase::Power);
+        assert!(!info.stable);
+        assert!(at(&mut t, 70.0, 349.0, 65.0, 0.0).stable);
+        // Petite baisse : on reste en puissance (hystérésis de 10 °C).
+        assert_eq!(at(&mut t, 71.0, 325.0, 60.0, -0.2).phase, Phase::Power);
+        // Le cœur refroidit, barres qui rentrent : baisse, pas démarrage.
+        assert_eq!(at(&mut t, 72.0, 300.0, 40.0, -0.5).phase, Phase::Lowering);
+        let info = at(&mut t, 80.0, 250.0, 0.0, -1.0);
+        assert_eq!(info.phase, Phase::Shutdown);
+        assert_eq!(info.previous, Phase::Lowering);
+        // Mesure illisible.
+        let info = t.update(&Plant::default(), &settings, 81.0, None);
+        assert_eq!(info.phase, Phase::Unknown);
+    }
+
+    #[test]
+    fn barres_hautes_et_coeur_qui_refroidit_c_est_un_redemarrage() {
+        // Xénon : à la puissance, les barres sortent à fond et le cœur refroidit quand même.
+        let settings = Settings::default();
+        let mut t = PhaseTracker::default();
+        t.update(&plant(350.0, 70.0), &settings, 0.0, Some(0.0));
+        assert_eq!(t.update(&plant(300.0, 95.0), &settings, 10.0, Some(-0.2)).phase, Phase::Startup);
+    }
+}

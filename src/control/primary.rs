@@ -1,0 +1,199 @@
+//! Circuit primaire : pompes primaires et pressuriseur.
+//!
+//! - Pompes : amenées à la vitesse voulue en rampe douce (COOLANT_CORE_CIRCULATION_PUMP_x_ORDERED_SPEED).
+//!   Pompe améliorée (capacité annoncée plus grande) : au choix du joueur, vitesse visée divisée par
+//!   le facteur pour garder le débit d'origine (voir [`super::components`]).
+//! - Pressuriseur : le chauffage n'est pas commandable (le jeu le gère). Le pilote ne peut donc
+//!   que faire baisser la pression : aspersion (spray) puis évent quand elle dépasse la pression de
+//!   service, avec hystérésis ; ensuite les vannes sont rendues au jeu (VALVE_OFF).
+
+use super::outbox::ValveAction;
+use super::plant::{LOOPS, Plant};
+use super::{Ctx, Level, LoopState, Subsystem, SubsystemReport, show};
+use crate::pid::ramp;
+
+pub const SPRAY_VALVE: &str = "Valvula_Pressurizer_Spray";
+pub const VENT_VALVE: &str = "Valvula_Pressurizer_Vent";
+
+fn pump_var(i: usize) -> String {
+    format!("COOLANT_CORE_CIRCULATION_PUMP_{i}_ORDERED_SPEED")
+}
+
+#[derive(Debug, Default)]
+pub struct PrimaryLoop {
+    sp_eff: [Option<f64>; LOOPS],
+}
+
+impl PrimaryLoop {
+    pub fn engage(&mut self, plant: &Plant) {
+        self.sp_eff = std::array::from_fn(|i| plant.primary[i].ordered);
+    }
+
+    pub fn step(&mut self, ctx: &mut Ctx, active: bool) -> SubsystemReport {
+        let settings = ctx.settings;
+        let s = &settings.primary;
+        let p = ctx.plant;
+        let mut rep = SubsystemReport::new(Subsystem::Primary);
+        let installed: Vec<usize> = (0..LOOPS).filter(|&i| p.primary[i].installed).collect();
+        // Pompes commandées : celles qui tournent, et celles des circuits en service (leur vitesse est
+        // prête quand le joueur les allume). L'API ne peut pas allumer une pompe primaire.
+        let managed: Vec<usize> = installed.iter().copied().filter(|&i| p.primary[i].running() || p.loops[i].in_service).collect();
+        for &i in &installed {
+            let pump = &p.primary[i];
+            let state = if pump.running() {
+                String::new()
+            } else if p.loops[i].in_service {
+                format!(" · ARRÊTÉE : {}", pump.off_reason())
+            } else {
+                " · arrêtée (circuit pas en service)".to_string()
+            };
+            rep.line(
+                format!("Pompe primaire {}", i + 1),
+                format!("{} (ordre {}){state}", show(pump.speed, 0, "%"), show(pump.ordered, 0, "%")),
+            );
+            if pump.dry {
+                ctx.alert(Level::Critical, Subsystem::Primary, format!("Pompe primaire {} : tourne à sec", i + 1));
+            }
+            if pump.overload {
+                ctx.alert(Level::Warning, Subsystem::Primary, format!("Pompe primaire {} : surcharge", i + 1));
+            }
+        }
+        if !active {
+            rep.state = LoopState::Manual;
+            return rep;
+        }
+        if installed.is_empty() {
+            rep.state = LoopState::Waiting("aucune pompe primaire installée ou lisible".into());
+            return rep;
+        }
+        if managed.is_empty() {
+            rep.state = LoopState::Waiting(
+                "aucune pompe primaire allumée : allume celle du circuit à démarrer (le pilote ne peut pas l'allumer)".into(),
+            );
+            return rep;
+        }
+        let keep_flow = settings.components.keep_primary_flow;
+        let mut adapted = Vec::new();
+        for &i in &managed {
+            let factor = ctx.factors.primary_pumps[i];
+            let target = if keep_flow { (s.speed / factor).clamp(0.0, 100.0) } else { s.speed };
+            if (target - s.speed).abs() > 0.05 {
+                adapted.push(format!("pompe {} à {target:.0} % (×{factor:.2})", i + 1));
+            }
+            let current = self.sp_eff[i].or(p.primary[i].ordered).unwrap_or(target);
+            let next = ramp(current, target, s.ramp, ctx.dt);
+            self.sp_eff[i] = Some(next);
+            ctx.out.number(Subsystem::Primary, &pump_var(i), next, 0.5, ctx.clock);
+        }
+        rep.line("Consigne", format!("{:.0} % (rampe {:.1} %/s)", s.speed, s.ramp));
+        if !adapted.is_empty() {
+            rep.line("Pompes améliorées", format!("débit d'origine gardé : {}", adapted.join(", ")));
+        }
+        rep.state = LoopState::Active;
+        rep
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct PressurizerLoop {
+    spray: bool,
+    vent: bool,
+    /// Vannes que le pilote a ouvertes au moins une fois depuis le passage en AUTO.
+    spray_touched: bool,
+    vent_touched: bool,
+}
+
+impl PressurizerLoop {
+    pub fn engage(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Passage en MANUEL : on referme les vannes que le pilote a ouvertes.
+    pub fn disengage(&mut self, ctx: &mut Ctx) {
+        for (open, valve) in [(self.spray, SPRAY_VALVE), (self.vent, VENT_VALVE)] {
+            if open {
+                ctx.out.valve(Subsystem::Pressurizer, valve, ValveAction::Close, ctx.plant.valves.get(valve), ctx.clock);
+            }
+        }
+        *self = Self::default();
+    }
+
+    pub fn step(&mut self, ctx: &mut Ctx, active: bool) -> SubsystemReport {
+        let settings = ctx.settings;
+        let s = &settings.pressurizer;
+        let p = ctx.plant;
+        let operative = p.pressurizer_operative.unwrap_or(s.default_operative);
+        let dev = p.pressurizer_pressure.map(|pp| pp - operative);
+        let mut rep = SubsystemReport::new(Subsystem::Pressurizer);
+        rep.line(
+            "Pression",
+            format!(
+                "{} (service {operative:.0} bar, écart {})",
+                show(p.pressurizer_pressure, 1, "bar"),
+                dev.map_or("—".into(), |d| format!("{d:+.1} bar"))
+            ),
+        );
+        rep.line("Niveau", show(p.pressurizer_level, 1, "%"));
+        for (label, valve) in [("Aspersion (spray)", SPRAY_VALVE), ("Évent", VENT_VALVE)] {
+            let state = p.valves.get(valve).map_or("état inconnu".to_string(), |v| format!("{:.0} % ({})", v.position, v.actuator));
+            rep.line(label, state);
+        }
+        if let Some(d) = dev
+            && d < -s.low_alert
+            && p.core_temp.is_some_and(|t| t > 150.0)
+        {
+            ctx.alert(
+                Level::Warning,
+                Subsystem::Pressurizer,
+                format!("Pression du pressuriseur basse ({d:+.0} bar) : le chauffage est géré par le jeu"),
+            );
+        }
+        if let Some(d) = dev
+            && d > s.high_alert
+            && d < settings.safety.relief_open_above
+        {
+            ctx.alert(Level::Warning, Subsystem::Pressurizer, format!("Pression du pressuriseur haute ({d:+.0} bar)"));
+        }
+        if !active {
+            rep.state = LoopState::Manual;
+            return rep;
+        }
+        let Some(dev) = dev else {
+            rep.state = LoopState::Waiting("pression du pressuriseur illisible".into());
+            return rep;
+        };
+        if dev >= s.spray_open_above {
+            self.spray = true;
+        } else if dev <= s.spray_close_below {
+            self.spray = false;
+        }
+        if dev >= s.vent_open_above {
+            self.vent = true;
+        } else if dev <= s.vent_close_below {
+            self.vent = false;
+        }
+        self.spray_touched |= self.spray;
+        self.vent_touched |= self.vent;
+        // Une vanne que le pilote n'a jamais ouverte n'est pas touchée ; sinon il la referme ensuite.
+        for (open, touched, valve) in [(self.spray, self.spray_touched, SPRAY_VALVE), (self.vent, self.vent_touched, VENT_VALVE)] {
+            if touched {
+                let state = p.valves.get(valve);
+                let action = if open { ValveAction::Open } else { ValveAction::close_then_release(state) };
+                ctx.out.valve(Subsystem::Pressurizer, valve, action, state, ctx.clock);
+            }
+        }
+        let describe = |open: bool| if open { "ouverte par le pilote" } else { "fermée" };
+        rep.line(
+            "Pilote",
+            format!(
+                "aspersion {} (ouvre à +{:.0} bar), évent {} (ouvre à +{:.0} bar)",
+                describe(self.spray),
+                s.spray_open_above,
+                describe(self.vent),
+                s.vent_open_above
+            ),
+        );
+        rep.state = LoopState::Active;
+        rep
+    }
+}

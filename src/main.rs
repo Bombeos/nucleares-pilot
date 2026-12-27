@@ -1,0 +1,302 @@
+//! Nucleares Pilot : tableau de bord et pilote automatique pour le jeu Nucleares.
+//!
+//! Le code est dans la bibliothèque (`src/lib.rs`) ; ce fichier ne fait que lancer la fenêtre
+//! ou le mode console `--dump`.
+//!
+//! En version optimisée (`--release`, celle de `lancer.bat`), le programme est une application
+//! fenêtrée Windows : aucune fenêtre console ne s'ouvre avec le tableau de bord. Les erreurs de
+//! démarrage et les plantages sont écrits dans `data/erreurs.txt` et signalés par une boîte de
+//! message. Les modes `--dump`, `--mesure` et `--help` écrivent dans la console qui les a lancés.
+
+// Pas de fenêtre console en version optimisée ; la version de développement garde la sienne.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+
+use nucleares_pilot::config::{self, Config, RunMode};
+use nucleares_pilot::telemetry::journal::local_now;
+use nucleares_pilot::telemetry::{self, GameClient, Value, group_of};
+use nucleares_pilot::ui;
+use nucleares_pilot::update::{self, WindowPlace};
+
+/// Fichier (dans le dossier de données) où sont notées les erreurs qui n'ont plus de console où s'afficher.
+const ERROR_FILE: &str = "erreurs.txt";
+/// Un même plantage rattrapé n'est réécrit dans `erreurs.txt` qu'à cet intervalle.
+const CAUGHT_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+fn main() -> ExitCode {
+    let (config, mode) = match Config::from_env_and_args() {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let console = attach_parent_console();
+            report_fatal(&Config::default().data_dir, &format!("Erreur : {error}"), !console);
+            return ExitCode::FAILURE;
+        }
+    };
+    install_panic_log(config.data_dir.clone(), mode == RunMode::Gui);
+    if mode != RunMode::Gui {
+        // Modes console : leurs messages vont dans la console qui a lancé le programme.
+        attach_parent_console();
+    }
+    match mode {
+        RunMode::Help => {
+            println!("{}", config::HELP);
+            ExitCode::SUCCESS
+        }
+        RunMode::Fingerprint => {
+            println!("{}", update::BUILT_FROM);
+            ExitCode::SUCCESS
+        }
+        RunMode::Dump => dump(&config),
+        RunMode::Measure => measure(&config),
+        RunMode::Gui => gui(config),
+    }
+}
+
+fn gui(config: Config) -> ExitCode {
+    let data_dir = config.data_dir.clone();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Nucleares Pilot")
+        .with_inner_size([1280.0, 900.0])
+        .with_min_inner_size([700.0, 400.0]);
+    if let Some(WindowPlace { x, y, width, height, scale, .. }) = config.resume.as_ref().and_then(|r| r.window) {
+        // Relancé par une mise à jour : au même endroit (la fenêtre finit de se placer elle-même).
+        viewport = viewport.with_position([x / scale, y / scale]).with_inner_size([width / scale, height / scale]);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    // Rempli par la fenêtre quand elle se ferme pour une mise à jour.
+    let relaunch = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&relaunch);
+    let result = eframe::run_native(
+        "Nucleares Pilot",
+        options,
+        Box::new(move |cc| Ok(Box::new(ui::PilotApp::new(cc, config, slot)?))),
+    );
+    let relaunch = relaunch.lock().unwrap_or_else(|e| e.into_inner()).take();
+    match result {
+        Ok(()) => match relaunch.map(|r| r.run(|message| drop(log_error(&data_dir, message)))) {
+            None | Some(Ok(())) => ExitCode::SUCCESS,
+            Some(Err(error)) => {
+                report_fatal(&data_dir, &format!("Le pilote ne s'est pas relancé après la mise à jour : {error}"), true);
+                ExitCode::FAILURE
+            }
+        },
+        Err(error) => {
+            report_fatal(&data_dir, &format!("Impossible d'ouvrir la fenêtre : {error}"), true);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Erreur qui arrête le programme : console (s'il y en a une), `data/erreurs.txt` et, si
+/// `show_box`, boîte de message pour qu'elle ne passe pas inaperçue sans console.
+fn report_fatal(data_dir: &Path, message: &str, show_box: bool) {
+    eprintln!("{message}");
+    let saved = log_error(data_dir, message);
+    if show_box {
+        show_error_box(&with_file_hint(message, saved.as_deref()));
+    }
+}
+
+/// Plantage (panic) : en plus du message habituel dans la console, il est noté dans
+/// `data/erreurs.txt` ; avec la fenêtre (`show_box`), une boîte de message le signale.
+///
+/// Un plantage rattrapé par le thread de lecture (voir `telemetry/poller.rs`) est seulement noté,
+/// au plus une fois par minute pour le même message : le programme continue et la fenêtre affiche
+/// une alerte.
+fn install_panic_log(data_dir: PathBuf, show_box: bool) {
+    let default_hook = std::panic::take_hook();
+    let last_caught: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("sans nom");
+        if telemetry::poller::panic_is_caught() {
+            let key = info.to_string();
+            let mut last = last_caught.lock().unwrap_or_else(|e| e.into_inner());
+            let repeated = last.as_ref().is_some_and(|(k, at)| *k == key && at.elapsed() < CAUGHT_LOG_INTERVAL);
+            if !repeated {
+                let message = format!(
+                    "Erreur rattrapée (thread « {name} ») : {info}\nLe pilote continue : automatismes relancés depuis les valeurs du jeu."
+                );
+                log_error(&data_dir, &message);
+                *last = Some((key, Instant::now()));
+            }
+            return;
+        }
+        let message = format!("Plantage du programme (thread « {name} ») : {info}");
+        let saved = log_error(&data_dir, &message);
+        if !show_box {
+            return;
+        }
+        let text = with_file_hint(&message, saved.as_deref());
+        if name == "main" {
+            // La fenêtre se ferme juste après : on attend que le message soit lu.
+            show_error_box(&text);
+        } else {
+            // Ne pas bloquer le thread qui plante (il peut tenir un verrou dont la fenêtre a besoin).
+            std::thread::spawn(move || show_error_box(&text));
+        }
+    }));
+}
+
+/// Ajoute le message, daté (heure du PC), à la fin de `data/erreurs.txt`. Rend le chemin du
+/// fichier s'il a pu être écrit.
+fn log_error(data_dir: &Path, message: &str) -> Option<PathBuf> {
+    let path = data_dir.join(ERROR_FILE);
+    let line = format!("[{}] {message}\n", local_now().display());
+    std::fs::create_dir_all(data_dir).ok()?;
+    let mut file = OpenOptions::new().create(true).append(true).open(&path).ok()?;
+    file.write_all(line.as_bytes()).ok()?;
+    Some(std::path::absolute(&path).unwrap_or(path))
+}
+
+fn with_file_hint(message: &str, saved: Option<&Path>) -> String {
+    match saved {
+        Some(path) => format!("{message}\n\nMessage noté dans {}", path.display()),
+        None => message.to_string(),
+    }
+}
+
+/// Boîte de message d'erreur Windows (seul moyen de prévenir quand il n'y a pas de console).
+#[cfg(windows)]
+fn show_error_box(text: &str) {
+    use std::ffi::c_void;
+    const MB_ICONERROR: u32 = 0x0000_0010;
+    const MB_SETFOREGROUND: u32 = 0x0001_0000;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(owner: *mut c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    }
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (text, caption) = (wide(text), wide("Nucleares Pilot"));
+    // SAFETY : deux chaînes UTF-16 terminées par 0, vivantes pendant l'appel ; pas de fenêtre parente.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_ICONERROR | MB_SETFOREGROUND) };
+}
+
+#[cfg(not(windows))]
+fn show_error_box(_text: &str) {}
+
+/// Version fenêtrée : le programme n'a pas de console à lui. Pour les modes console, il écrit dans
+/// celle qui l'a lancé (invite de commandes, PowerShell, `cargo run`, fichier .bat) ; une sortie
+/// redirigée vers un fichier (`> rapport.txt`) est gardée telle quelle. Rend `true` s'il y a une
+/// console où écrire.
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_parent_console() -> bool {
+    use std::ffi::c_void;
+    type Handle = *mut c_void;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    const STD_OUTPUT_HANDLE: u32 = -11_i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12_i32 as u32;
+    const FILE_TYPE_DISK: u32 = 1;
+    const FILE_TYPE_PIPE: u32 = 3;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+        fn GetStdHandle(id: u32) -> Handle;
+        fn SetStdHandle(id: u32, handle: Handle) -> i32;
+        fn GetFileType(handle: Handle) -> u32;
+    }
+    // SAFETY : appels Windows sans pointeur vers notre mémoire ; les poignées viennent de GetStdHandle.
+    unsafe {
+        let redirected: Vec<(u32, Handle)> = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+            .into_iter()
+            .map(|id| (id, GetStdHandle(id)))
+            .filter(|&(_, handle)| {
+                !handle.is_null()
+                    && handle as isize != -1
+                    && matches!(GetFileType(handle), FILE_TYPE_DISK | FILE_TYPE_PIPE)
+            })
+            .collect();
+        let attached = AttachConsole(ATTACH_PARENT_PROCESS) != 0;
+        for (id, handle) in &redirected {
+            SetStdHandle(*id, *handle);
+        }
+        attached || redirected.len() == 2
+    }
+}
+
+/// Version de développement (ou hors Windows) : la console est déjà là.
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn attach_parent_console() -> bool {
+    true
+}
+
+/// Mode `--dump` : une seule interrogation du jeu, résultats dans la console et dans `data/`.
+fn dump(config: &Config) -> ExitCode {
+    println!("Interrogation du jeu sur {} …", config.base_url);
+    let client = match GameClient::new(&config.base_url, Duration::from_secs(5)) {
+        Ok(client) => client,
+        Err(error) => {
+            eprintln!("Erreur : {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match telemetry::export::export_all(&client, &config.data_dir) {
+        Ok(report) => {
+            print_grouped(&report.batch.values);
+            println!();
+            println!("{}", report.summary());
+            for (section, count) in &report.sections {
+                println!("  Liste {section} : {count} variable(s)");
+            }
+            if !report.extras_saved.is_empty() {
+                println!("  Fichiers annexes : {}", report.extras_saved.join(", "));
+            }
+            if !report.extras_missing.is_empty() {
+                println!("  Non disponibles : {}", report.extras_missing.join(", "));
+            }
+            if !report.batch.errors.is_empty() {
+                println!("  Erreurs signalées par le jeu : {}", report.batch.errors.len());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Échec : {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Mode `--mesure` : temps de réponse du jeu et rythme de ses valeurs, en lecture seule.
+fn measure(config: &Config) -> ExitCode {
+    println!("Mesure de la liaison avec le jeu sur {} (lectures seulement)…", config.base_url);
+    let result = telemetry::bench::measure(&config.base_url, Duration::from_secs(10), &mut |step| println!("  {step}"));
+    match result {
+        Ok((report, _)) => {
+            println!("\n{report}");
+            let path = config.data_dir.join("mesure_liaison.txt");
+            match std::fs::create_dir_all(&config.data_dir).and_then(|()| std::fs::write(&path, &report)) {
+                Ok(()) => println!("Rapport enregistré dans {}", path.display()),
+                Err(error) => eprintln!("Rapport non enregistré ({}) : {error}", path.display()),
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Échec : {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_grouped(values: &BTreeMap<String, Value>) {
+    let mut groups: BTreeMap<&str, Vec<(&String, &Value)>> = BTreeMap::new();
+    for (name, value) in values {
+        groups.entry(group_of(name)).or_default().push((name, value));
+    }
+    let width = values.keys().map(String::len).max().unwrap_or(0);
+    for (group, items) in groups {
+        println!("\n[{group}] {} variable(s)", items.len());
+        for (name, value) in items {
+            println!("  {name:<width$} = {value}");
+        }
+    }
+}
