@@ -5,7 +5,7 @@ use crate::control::{CommandValue, Handover, Level, LoopState, Mode, Outcome, Pi
 
 /// Fait tourner pilote + faux jeu pendant `seconds` secondes de jeu, avec une lecture toutes les `dt` s.
 /// `watch` est appelé après chaque cycle. Renvoie le nombre de commandes réellement envoyées.
-fn run(sim: &mut Sim, pilot: &mut Pilot, settings: &Settings, seconds: f64, dt: f64, mut watch: impl FnMut(&Sim, f64)) -> usize {
+pub(super) fn run(sim: &mut Sim, pilot: &mut Pilot, settings: &Settings, seconds: f64, dt: f64, mut watch: impl FnMut(&Sim, f64)) -> usize {
     let mut sent = 0;
     let steps = (seconds / dt).round() as usize;
     for _ in 0..steps {
@@ -36,7 +36,7 @@ fn at_extraction(sim: &mut Sim, extraction: f64) {
     sim.boron_ppm = sim.gc.ppm_for(sim.gc.factor, sim.rods_pos, sim.xenon_pct());
 }
 
-fn all_auto() -> Settings {
+pub(super) fn all_auto() -> Settings {
     let mut settings = Settings::default();
     // Le faux jeu est calé autour de 300-310 °C (le vrai vise plutôt 350 °C).
     settings.rods.target_temp = 310.0;
@@ -4050,7 +4050,7 @@ fn demande_totale_pas_reperee_sans_bancs_ni_en_derivation_manuelle() {
 
 /// Relance comme le fait une mise à jour : le relais passe en texte, les réglages par le fichier (sans
 /// les modes ni les ordres), et le nouveau pilote ne sait rien d'autre de l'ancien.
-fn relaunched(old: &mut Pilot, sim: &mut Sim, settings: &Settings) -> (Pilot, Settings) {
+pub(super) fn relaunched(old: &mut Pilot, sim: &mut Sim, settings: &Settings) -> (Pilot, Settings) {
     let text = serde_json::to_string(&Handover::capture(settings.modes, Some(&old.report()), false)).unwrap();
     for command in old.shutdown(settings) {
         sim.post(&command.variable, &command.value.format(&settings.commands)).unwrap();

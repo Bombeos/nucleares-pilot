@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use serde_json::Value as Json;
 
+use super::wear::WearReport;
 use crate::lang::{Joined, Text, text};
 use crate::telemetry::Value;
 
@@ -249,6 +250,11 @@ pub struct SteamLoop {
     /// Alternateur couplé au réseau : disjoncteur fermé. La production mesurée ne sert que si le jeu
     /// ne donne pas l'état du disjoncteur.
     pub coupled: bool,
+    /// Mode maintenance : la turbine de ce circuit se décharge pour être découplée, les autres prennent
+    /// le relais (voir [`super::maintenance`]).
+    pub retiring: bool,
+    /// Mode maintenance : la pompe primaire de ce circuit est conduite par lui.
+    pub held: bool,
 }
 
 impl SteamLoop {
@@ -334,6 +340,8 @@ pub struct ValvePanel {
     pub resistor_banks: Option<[BankState; BANKS]>,
     /// Volumes maximaux des cuves (partie `vessels`), quand le jeu les donne.
     pub vessels: VesselVolumes,
+    /// Usure des composants (MAINTENANCE_REPORT_HTML, relu avec le tableau des vannes).
+    pub wear: Option<WearReport>,
 }
 
 /// Volume maximal des cuves que le pilote conduit, lu dans la partie `vessels` de VALVE_PANEL_JSON
@@ -454,7 +462,7 @@ impl Deref for ValvePanel {
 
 impl FromIterator<(String, ValveState)> for ValvePanel {
     fn from_iter<I: IntoIterator<Item = (String, ValveState)>>(iter: I) -> Self {
-        Self { valves: iter.into_iter().collect(), pumps: BTreeMap::new(), resistor_banks: None, vessels: VesselVolumes::default() }
+        Self { valves: iter.into_iter().collect(), ..Self::default() }
     }
 }
 
@@ -495,7 +503,7 @@ pub fn parse_valve_panel(body: &str) -> Option<ValvePanel> {
         })
         .unwrap_or_default();
     let vessels = root.get("vessels").and_then(Json::as_object).map(VesselVolumes::parse).unwrap_or_default();
-    Some(ValvePanel { valves, pumps, resistor_banks: None, vessels })
+    Some(ValvePanel { valves, pumps, vessels, ..ValvePanel::default() })
 }
 
 /// Un circuit reste « en service » ce temps (s de jeu) après que plus rien ne le montre (pompe
@@ -585,6 +593,64 @@ impl InternalSupply {
     }
 }
 
+/// Emplacements de combustible du cœur.
+pub const FUEL_BAYS: usize = 9;
+
+/// Un emplacement de combustible du cœur (CORE_BAY_1 à 9).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FuelBay {
+    pub state: Option<i64>,
+    pub hatch_open: Option<bool>,
+}
+
+impl FuelBay {
+    /// Valeurs de CORE_BAY_x_STATE (0 : vide).
+    const LOWERED: i64 = 1;
+    const RAISED: i64 = 2;
+
+    pub fn lowered(&self) -> bool {
+        self.state == Some(Self::LOWERED)
+    }
+    pub fn raised(&self) -> bool {
+        self.state == Some(Self::RAISED)
+    }
+}
+
+/// Ce que le jeu regarde avant de laisser réparer un composant (voir [`super::maintenance`]).
+#[derive(Debug, Clone, Default)]
+pub struct ServiceReadings {
+    /// CORE_OPERATION_MODE sur SHUTDOWN (le jeu l'envoie en texte, ou 0 dans la lecture groupée).
+    pub mode_shutdown: Option<bool>,
+    /// CORE_STATE : le combustible réagit.
+    pub core_lit: Option<bool>,
+    pub bays: [FuelBay; FUEL_BAYS],
+    /// PRESSURIZER_HEATERS_ON : en lecture seule, le joueur les coupe lui-même.
+    pub heaters_on: Option<bool>,
+    /// Groupes diesel en marche.
+    pub diesels_running: [Option<bool>; 2],
+}
+
+impl ServiceReadings {
+    fn read(values: &Values) -> Self {
+        let mode_shutdown = match string(values, "CORE_OPERATION_MODE") {
+            Some(mode) if mode.trim().parse::<f64>().is_err() => Some(mode.trim().eq_ignore_ascii_case("SHUTDOWN")),
+            _ => num(values, "CORE_OPERATION_MODE").map(|mode| mode == 0.0),
+        };
+        Self {
+            mode_shutdown,
+            core_lit: num(values, "CORE_STATE").map(|state| state != 0.0),
+            bays: std::array::from_fn(|i| FuelBay {
+                state: status(values, &format!("CORE_BAY_{}_STATE", i + 1)),
+                hatch_open: flag(values, &format!("CORE_BAY_{}_HATCH_OPEN", i + 1)),
+            }),
+            heaters_on: flag(values, "PRESSURIZER_HEATERS_ON"),
+            diesels_running: std::array::from_fn(|i| {
+                string(values, &format!("EMERGENCY_GENERATOR_{}_STATUS", i + 1)).map(|s| !s.trim().eq_ignore_ascii_case("INACTIVO"))
+            }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Plant {
     /// Vitesse du jeu (GAME_SIM_SPEED) : 1 en vitesse normale, 0 en pause, 3 à ×3 ; `None` si absente.
@@ -662,6 +728,7 @@ pub struct Plant {
     /// D'où vient ce courant, source par source.
     pub supply: InternalSupply,
     pub condenser: CondenserState,
+    pub service: ServiceReadings,
     /// Dernier tableau des vannes lu (partagé, pas recopié à chaque lecture).
     pub valves: Arc<ValvePanel>,
     /// Nombre de tableaux des vannes reçus depuis le lancement (celui-ci compris) : l'état des bancs
@@ -733,6 +800,8 @@ impl Plant {
                     Some(open) => !open,
                     None => generator_kw.is_some_and(|kw| kw > 1.0),
                 },
+                retiring: false,
+                held: false,
             }
         });
 
@@ -817,6 +886,7 @@ impl Plant {
                 ejector_startup_ordered: num(values, "STEAM_EJECTOR_STARTUP_MOTIVE_VALVE_ORDERED"),
                 return_ordered: num(values, "STEAM_EJECTOR_CONDENSER_RETURN_VALVE_ORDERED"),
             },
+            service: ServiceReadings::read(values),
             valves: Arc::clone(valves),
             valves_reads: 0,
         };

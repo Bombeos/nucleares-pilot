@@ -17,7 +17,7 @@ use crate::pid::ramp;
 pub const SPRAY_VALVE: &str = "Valvula_Pressurizer_Spray";
 pub const VENT_VALVE: &str = "Valvula_Pressurizer_Vent";
 
-fn pump_var(i: usize) -> String {
+pub fn pump_var(i: usize) -> String {
     format!("COOLANT_CORE_CIRCULATION_PUMP_{i}_ORDERED_SPEED")
 }
 
@@ -39,11 +39,19 @@ impl PrimaryLoop {
         let installed: Vec<usize> = (0..LOOPS).filter(|&i| p.primary[i].installed).collect();
         // Pompes commandées : celles qui tournent, et celles des circuits en service (leur vitesse est
         // prête quand le joueur les allume). L'API ne peut pas allumer une pompe primaire.
-        let managed: Vec<usize> = installed.iter().copied().filter(|&i| p.primary[i].running() || p.loops[i].in_service).collect();
+        // Celle d'un circuit en maintenance est conduite par le mode maintenance ; rendue, elle repart de
+        // sa vitesse du moment.
+        let managed: Vec<usize> =
+            installed.iter().copied().filter(|&i| !p.loops[i].held && (p.primary[i].running() || p.loops[i].in_service)).collect();
+        for i in (0..LOOPS).filter(|&i| p.loops[i].held) {
+            self.sp_eff[i] = None;
+        }
         for &i in &installed {
             let pump = &p.primary[i];
             let state = if pump.running() {
                 Text::default()
+            } else if p.loops[i].held {
+                text!(" · arrêtée (circuit en maintenance)")
             } else if p.loops[i].in_service {
                 text!(" · ARRÊTÉE : {}", pump.off_reason())
             } else {

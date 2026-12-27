@@ -1,5 +1,5 @@
 //! Fenêtre principale : menu à gauche, barre du haut (phase, modes, « Tout sur OFF »), et la page
-//! choisie : vue d'ensemble, un élément de la centrale, commandes, variables ou réglages.
+//! choisie : vue d'ensemble, un élément de la centrale, maintenance, commandes, variables ou réglages.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use eframe::egui::{self, Color32, Rect, RichText, Sense, pos2, vec2};
 
 use super::overview::{self, Notice};
 use super::trend::Trend;
-use super::{element_view, icons, pilot_view, theme, update_view, widgets};
+use super::{element_view, icons, maintenance_view, pilot_view, theme, update_view, widgets};
 use crate::config::{Config, normalize_url};
 use crate::control::{Handover, Level, Mode, Modes, Phase, PilotReport, Settings, Subsystem};
 use crate::lang::{self, Lang, tr};
@@ -57,6 +57,7 @@ const PAGE_MARGIN: i8 = 20;
 enum Page {
     Overview,
     Element(Subsystem),
+    Maintenance,
     Commands,
     Variables,
     Tools,
@@ -329,6 +330,8 @@ impl PilotApp {
                             self.entry(ui, full, Page::Element(sub), icons::of(sub), overview::name(sub), Some(mode), alert);
                         }
                         menu_section(ui, full, tr!("Pilote"));
+                        let waiting = maintenance_view::menu_alert(self.report.as_ref());
+                        self.entry(ui, full, Page::Maintenance, icons::WRENCH, tr!("Maintenance"), None, waiting);
                         self.entry(ui, full, Page::Commands, icons::LIST_DASHES, tr!("Commandes"), None, None);
                         self.entry(ui, full, Page::Variables, icons::TABLE, tr!("Variables"), None, None);
                         self.entry(ui, full, Page::Tools, icons::GEAR_SIX, tr!("Réglages"), None, None);
@@ -356,7 +359,12 @@ impl PilotApp {
         }
         let ink = if on { theme::GOLD } else if response.hovered() { theme::IVORY } else { theme::SOFT };
         let icon_x = if full { pill.left() + 20.0 } else { rect.center().x };
-        ui.painter().text(pos2(icon_x, rect.center().y), egui::Align2::CENTER_CENTER, glyph, egui::FontId::new(19.0, theme::icons()), ink);
+        let icon_at = pos2(icon_x, rect.center().y);
+        if glyph == icons::WRENCH {
+            widgets::wrench(ui.painter(), icon_at, 19.0, ink);
+        } else {
+            ui.painter().text(icon_at, egui::Align2::CENTER_CENTER, glyph, egui::FontId::new(19.0, theme::icons()), ink);
+        }
         if full {
             let text = if on { theme::IVORY } else { ink };
             ui.painter().text(pos2(pill.left() + 40.0, rect.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::new(13.5, theme::medium()), text);
@@ -860,6 +868,7 @@ impl eframe::App for PilotApp {
                 }
             }
             Page::Element(sub) => element_view::show(ui, sub, &mut self.settings, self.report.as_ref(), &notices),
+            Page::Maintenance => maintenance_view::show(ui, &mut self.settings, self.report.as_ref()),
             Page::Commands => pilot_view::journal(ui, self.report.as_ref()),
             Page::Variables => self.variables(ui),
             Page::Tools => self.tools(ui),

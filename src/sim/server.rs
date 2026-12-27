@@ -3,6 +3,7 @@
 //! - `GET  /?variable=WEBSERVER_BATCH_GET`      → JSON `{"values": {...}, "errors": {}}`
 //! - `GET  /?variable=WEBSERVER_LIST_VARIABLES` → texte `GET:...` / `POST:...`
 //! - `GET  /?variable=VALVE_PANEL_JSON`         → JSON des vannes
+//! - `GET  /?variable=MAINTENANCE_REPORT_HTML`  → rapport d'entretien (usure des composants)
 //! - `GET  /?variable=RESISTOR_BANKS_JSON`      → JSON des bancs de résistances
 //! - `GET  /?variable=NOM`                      → valeur en texte, ou `NOT FOUND`
 //! - `POST /?variable=NOM&value=VALEUR`         → applique la commande, HTTP 200 ou 400
@@ -55,6 +56,7 @@ fn handle(mut stream: TcpStream, sim: &Mutex<Sim>, log_commands: bool) -> io::Re
                 "WEBSERVER_BATCH_GET" => (200, "application/json", sim.batch_json()),
                 "WEBSERVER_LIST_VARIABLES" => (200, "text/plain", sim.list_variables()),
                 "VALVE_PANEL_JSON" => (200, "application/json", sim.valve_panel_json()),
+                "MAINTENANCE_REPORT_HTML" => (200, "text/html", sim.maintenance_report()),
                 "RESISTOR_BANKS_JSON" => (200, "application/json", sim.resistor_banks_json()),
                 name => match sim.values().get(name) {
                     Some(value) => (200, "text/plain", value.to_string()),

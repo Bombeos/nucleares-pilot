@@ -1,0 +1,473 @@
+//! Page « Maintenance » : mettre la centrale ou un seul circuit en maintenance, suivre les étapes, voir
+//! quels composants le jeu accepte de réparer, puis tout remettre en service.
+
+use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke, vec2};
+
+use super::element_view::section;
+use super::steady::steady;
+use super::widgets::{self, GAP, number};
+use super::{icons, overview, theme};
+use crate::control::maintenance::{ServiceRow, Step};
+use crate::control::plant::LOOPS;
+use crate::control::wear::SERVICEABLE_WEAR;
+use crate::control::{Level, MaintenanceReport, MaintenanceTarget, Mode, PilotReport, Settings, Stage, StepState};
+use crate::lang::tr;
+
+/// Usure (%) à partir de laquelle un composant est signalé en orange.
+const WORN: f64 = 50.0;
+/// Colonnes du tableau des composants (px) ; la dernière prend le reste.
+const NAME_WIDTH: f32 = 180.0;
+const WEAR_WIDTH: f32 = 58.0;
+
+/// Repère du menu : la maintenance attend un geste du joueur.
+pub fn menu_alert(report: Option<&PilotReport>) -> Option<Level> {
+    let waits = report?.maintenance.steps.iter().any(|s| matches!(s.state, StepState::Player(_)));
+    waits.then_some(Level::Warning)
+}
+
+pub fn show(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&PilotReport>) {
+    egui::ScrollArea::vertical().id_salt("page_maintenance").auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        widgets::card(ui, |ui| state_card(ui, settings, report));
+        ui.add_space(GAP);
+        let zones = widgets::two_columns(ui);
+        let left = widgets::column(ui, "maintenance_gauche", zones.left(), |ui| {
+            let steps = report.map_or(&[][..], |r| &r.maintenance.steps);
+            if !steps.is_empty() {
+                widgets::card(ui, |ui| steady(ui, "etapes_maintenance", |ui| steps_card(ui, steps)));
+                ui.add_space(GAP);
+            }
+            widgets::card(ui, |ui| options_card(ui, settings, report));
+            ui.add_space(GAP);
+            widgets::card(ui, by_hand_card);
+        });
+        let right = widgets::column(ui, "maintenance_droite", zones.right(left), |ui| {
+            widgets::card(ui, |ui| components_card(ui, report.map_or(&[][..], |r| &r.maintenance.rows)));
+        });
+        zones.finish(ui, left, right);
+        ui.add_space(GAP);
+    });
+}
+
+fn paragraph(ui: &mut egui::Ui, text: impl Into<String>, size: f32, color: Color32) {
+    ui.add(egui::Label::new(RichText::new(text).size(size).color(color)).wrap());
+}
+
+fn target_name(target: MaintenanceTarget) -> String {
+    match target {
+        MaintenanceTarget::Plant => tr!("Toute la centrale").into(),
+        MaintenanceTarget::Loop(i) => tr!("Circuit {}", i + 1),
+    }
+}
+
+/// Où en est la maintenance, en une phrase.
+fn headline(m: &MaintenanceReport) -> (String, Color32) {
+    let Some(job) = &m.job else {
+        return if m.leftover {
+            (tr!("La centrale est restée arrêtée comme après une maintenance").into(), theme::AMBER)
+        } else {
+            (tr!("Aucune maintenance en cours").into(), theme::SOFT)
+        };
+    };
+    let name = target_name(job.target);
+    match (job.stage, job.target) {
+        (Stage::Restoring, _) => (tr!("{name} : remise en service en cours"), theme::BLUE),
+        _ if m.ready => (tr!("{name} : prêt, tu peux réparer et remplacer"), theme::GREEN),
+        (Stage::Securing, _) => (tr!("{name} : arrêt des équipements, dans l'ordre"), theme::BLUE),
+        (Stage::Stopping, MaintenanceTarget::Plant) => (tr!("{name} : arrêt et refroidissement du cœur"), theme::BLUE),
+        (Stage::Stopping, MaintenanceTarget::Loop(_)) => (tr!("{name} : la turbine se décharge"), theme::BLUE),
+    }
+}
+
+/// État, et les boutons utiles du moment.
+fn state_card(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&PilotReport>) {
+    let Some(report) = report else {
+        ui.label(theme::title(tr!("Maintenance"), 20.0));
+        paragraph(ui, tr!("En attente des premières mesures du jeu…"), 13.0, theme::MUTED);
+        return;
+    };
+    let m = &report.maintenance;
+    ui.label(theme::title(tr!("Maintenance"), 20.0));
+    let (text, color) = headline(m);
+    paragraph(ui, text, 14.0, color);
+    if let Some(why) = &m.notice {
+        paragraph(ui, tr!("Demande refusée : {}", why.shown()), 13.0, theme::AMBER);
+    }
+    if let Some(job) = &m.job {
+        if job.target == MaintenanceTarget::Plant
+            && let Some(idle) = m.idle_minutes.filter(|x| *x >= 60.0)
+        {
+            paragraph(
+                ui,
+                tr!("{:.0} h de jeu sans fournir d'énergie. À 12 h, le jeu retire une licence, sauf arrêt de maintenance demandé à la ville.", (idle / 60.0).floor()),
+                13.0,
+                theme::SOFT,
+            );
+        }
+        ui.add_space(4.0);
+        running_buttons(ui, settings, job.stage, job.target);
+        return;
+    }
+    if m.leftover {
+        ui.add_space(4.0);
+        let button = widgets::tinted_button(tr!("Remettre en service"), theme::AUTO_FILL, theme::GREEN);
+        let hint = tr!(
+            "Rouvre les vannes des GV, remet le cœur en mode NOMINAL et relance les pompes primaires. Passe en AUTO le cœur, les pompes \
+             primaires et les générateurs de vapeur"
+        );
+        if ui.add(button).on_hover_text(hint).clicked() {
+            settings.recover_from_maintenance();
+        }
+        return;
+    }
+    let asked = egui::Id::unique("maintenance_cible");
+    match ui.data(|d| d.get_temp::<Option<MaintenanceTarget>>(asked)).flatten() {
+        Some(target) => {
+            if let Some(confirmed) = confirmation(ui, settings, target) {
+                if confirmed {
+                    settings.enter_maintenance(target);
+                }
+                ui.data_mut(|d| d.insert_temp(asked, None::<MaintenanceTarget>));
+            }
+        }
+        None => {
+            if let Some(target) = choice(ui, report) {
+                ui.data_mut(|d| d.insert_temp(asked, Some(target)));
+            }
+        }
+    }
+}
+
+fn running_buttons(ui: &mut egui::Ui, settings: &mut Settings, stage: Stage, target: MaintenanceTarget) {
+    let back = match stage {
+        Stage::Stopping => {
+            let hint = match target {
+                MaintenanceTarget::Plant => {
+                    tr!("Rien n'est encore coupé. Le cœur finit de s'arrêter : relance la production depuis sa page si tu le veux")
+                }
+                MaintenanceTarget::Loop(_) => tr!("La turbine reprend sa charge"),
+            };
+            Some((tr!("Annuler la maintenance"), theme::FIELD, theme::IVORY, hint))
+        }
+        Stage::Securing => {
+            let hint = match target {
+                MaintenanceTarget::Plant => {
+                    tr!("Quand tes réparations sont finies : remet les vannes et les pompes comme avant. Le cœur reste à l'arrêt, tu le démarres \
+                         ensuite depuis sa page")
+                }
+                MaintenanceTarget::Loop(_) => {
+                    tr!("Quand tes réparations sont finies : le GV se remplit, sa pompe primaire repart doucement, puis la turbine remonte et tu la couples")
+                }
+            };
+            Some((tr!("Remettre en service"), theme::AUTO_FILL, theme::GREEN, hint))
+        }
+        Stage::Restoring => None,
+    };
+    match back {
+        Some((text, fill, ink, hint)) => {
+            if ui.add(widgets::tinted_button(text, fill, ink)).on_hover_text(hint).clicked() {
+                settings.maintenance.leave();
+            }
+        }
+        None => {
+            let button = widgets::tinted_button(tr!("Revenir en maintenance"), theme::FIELD, theme::IVORY);
+            if ui.add(button).on_hover_text(tr!("Arrête de nouveau ce qui vient d'être relancé")).clicked() {
+                settings.enter_maintenance(target);
+            }
+        }
+    }
+}
+
+/// Que mettre en maintenance ? Rend le choix cliqué.
+fn choice(ui: &mut egui::Ui, report: &PilotReport) -> Option<MaintenanceTarget> {
+    let m = &report.maintenance;
+    let mut chosen = None;
+    paragraph(
+        ui,
+        tr!("Le pilote amène les équipements dans l'état que le jeu exige pour les réparer, et les y tient jusqu'à ce que tu les remettes \
+             en service."),
+        13.0,
+        theme::TEXT,
+    );
+    ui.add_space(4.0);
+    let built: Vec<usize> = (0..LOOPS).filter(|&i| report.key.gauges.loops[i].installed).collect();
+    ui.horizontal_wrapped(|ui| {
+        if ui.add(widgets::tinted_button(tr!("Toute la centrale"), theme::GOLD_FILL, theme::GOLD)).clicked() {
+            chosen = Some(MaintenanceTarget::Plant);
+        }
+        for &i in &built {
+            let name = target_name(MaintenanceTarget::Loop(i));
+            let button = widgets::tinted_button(&name, theme::FIELD, theme::IVORY);
+            if ui.add_enabled(m.loops[i].is_none(), button).clicked() {
+                chosen = Some(MaintenanceTarget::Loop(i));
+            }
+        }
+    });
+    for &i in &built {
+        if let Some(why) = &m.loops[i] {
+            paragraph(ui, tr!("Circuit {} seul : pas possible, {}", i + 1, why.shown()), 12.5, theme::MUTED);
+        }
+    }
+    chosen
+}
+
+/// Ce qui va se passer. `Some(true)` : confirmé, `Some(false)` : annulé.
+fn confirmation(ui: &mut egui::Ui, settings: &Settings, target: MaintenanceTarget) -> Option<bool> {
+    let mut answer = None;
+    ui.add_space(4.0);
+    match target {
+        MaintenanceTarget::Plant => {
+            ui.label(RichText::new(tr!("Mettre toute la centrale en maintenance ?")).family(theme::semibold()).size(14.0).color(theme::IVORY));
+            paragraph(
+                ui,
+                tr!("La production s'arrête : tu découples les turbines une fois déchargées, les barres s'enfoncent et le cœur refroidit (environ \
+                     un quart d'heure depuis la pleine puissance). Le pilote arrête ensuite tout le reste, les pompes primaires en dernier."),
+                13.0,
+                theme::TEXT,
+            );
+            paragraph(
+                ui,
+                tr!("Avant de confirmer : branche l'alimentation externe et demande un arrêt de maintenance à la ville."),
+                13.0,
+                theme::AMBER,
+            );
+        }
+        MaintenanceTarget::Loop(i) => {
+            let n = i + 1;
+            ui.label(RichText::new(tr!("Mettre le circuit {n} en maintenance ?")).family(theme::semibold()).size(14.0).color(theme::IVORY));
+            paragraph(
+                ui,
+                tr!("La turbine {n} se décharge pendant que les autres prennent le relais, puis tu ouvres son disjoncteur. Le pilote arrête \
+                     ensuite les pompes de ce circuit et isole son GV. Les autres circuits continuent de produire, moins si la demande dépasse \
+                     ce qu'ils peuvent donner."),
+                13.0,
+                theme::TEXT,
+            );
+        }
+    }
+    let switched: Vec<&str> = target.elements().iter().filter(|s| settings.modes.get(**s) != Mode::Auto).map(|s| overview::name(*s)).collect();
+    if !switched.is_empty() {
+        paragraph(ui, tr!("Passent en AUTO : {}", switched.join(", ")), 13.0, theme::SOFT);
+    }
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.add(widgets::tinted_button(tr!("Confirmer"), theme::STOP_FILL, theme::IVORY)).clicked() {
+            answer = Some(true);
+        }
+        if ui.add(widgets::tinted_button(tr!("Ne rien changer"), theme::FIELD, theme::IVORY)).clicked() {
+            answer = Some(false);
+        }
+    });
+    answer
+}
+
+/// Étapes : ce qui est fait, ce qui est en cours, ce que le joueur doit faire.
+fn steps_card(ui: &mut egui::Ui, steps: &[Step]) {
+    let done = steps.iter().filter(|s| s.state == StepState::Done).count();
+    section(ui, &tr!("Étapes ({done} sur {})", steps.len()));
+    for step in steps {
+        let (glyph, color, detail) = match &step.state {
+            StepState::Done => (icons::CHECK_CIRCLE, theme::GREEN, None),
+            StepState::Doing(text) => (icons::ARROWS_CLOCKWISE, theme::BLUE, Some(text.shown().to_string())),
+            StepState::Player(gesture) => (icons::WARNING, theme::AMBER, Some(tr!("À toi : {}", gesture.shown()))),
+            StepState::Waiting => (icons::PAUSE, theme::MUTED, None),
+        };
+        let ink = if step.state == StepState::Waiting { theme::MUTED } else { theme::IVORY };
+        ui.horizontal_top(|ui| {
+            ui.label(theme::icon(glyph, 16.0, color));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                paragraph(ui, step.label.shown(), 13.5, ink);
+                if let Some(detail) = detail {
+                    paragraph(ui, detail, 12.5, color);
+                }
+            });
+        });
+    }
+}
+
+/// Ce que le jeu n'exige pas pour réparer : au choix du joueur, avant que l'arrêt ne commence.
+fn options_card(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&PilotReport>) {
+    section(ui, tr!("Options"));
+    paragraph(
+        ui,
+        tr!("Le jeu n'en exige aucune pour réparer. À choisir avant l'arrêt des équipements."),
+        12.5,
+        theme::MUTED,
+    );
+    let open = report.and_then(|r| r.maintenance.job.as_ref()).is_none_or(|j| j.stage == Stage::Stopping);
+    let m = &mut settings.maintenance;
+    let options = [
+        (
+            &mut m.depressurize,
+            tr!("Faire tomber la pression du circuit primaire"),
+            tr!("Toute la centrale seulement. Tu coupes le chauffage du pressuriseur, le pilote ouvre l'aspersion et l'évent"),
+        ),
+        (
+            &mut m.drain,
+            tr!("Vider les générateurs de vapeur"),
+            tr!("Par leurs purges. Ils se remplissent à la remise en service, ce qui la rend plus longue"),
+        ),
+        (
+            &mut m.lift_fuel,
+            tr!("Remonter le combustible"),
+            tr!("Toute la centrale seulement. Le pilote ne touche pas aux trappes : tu sors le combustible toi-même avec la grue"),
+        ),
+    ];
+    ui.add_enabled_ui(open, |ui| {
+        for (value, name, detail) in options {
+            ui.add_space(2.0);
+            ui.horizontal_top(|ui| {
+                ui.add(egui::Checkbox::without_text(value));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    if ui.add(egui::Label::new(RichText::new(name).size(13.5).color(theme::IVORY)).wrap().sense(egui::Sense::click())).clicked() {
+                        *value = !*value;
+                    }
+                    paragraph(ui, detail, 12.5, theme::SOFT);
+                });
+            });
+        }
+    });
+}
+
+/// Ce que l'API du jeu ne permet pas de commander.
+fn by_hand_card(ui: &mut egui::Ui) {
+    section(ui, tr!("À faire toi-même"));
+    paragraph(ui, tr!("Le jeu ne laisse pas le pilote commander ces gestes."), 12.5, theme::MUTED);
+    let gestures = [
+        tr!("Brancher l'alimentation externe avant l'arrêt : sans turbine, elle seule fait tourner les pompes."),
+        tr!("Demander un arrêt de maintenance à la ville (centre de communications) : au bout de 12 h de jeu sans fournir d'énergie, le \
+             jeu retire une licence."),
+        tr!("Ouvrir les disjoncteurs des turbines, puis les refermer au retour."),
+        tr!("Couper le chauffage et le thermostat du pressuriseur, si tu répares le chauffage ou fais tomber la pression."),
+        tr!("Débrancher un transformateur ou arrêter un groupe diesel avant de le réparer."),
+        tr!("Lancer et payer chaque réparation ou remplacement sur la tablette du jeu."),
+    ];
+    for gesture in gestures {
+        ui.horizontal_top(|ui| {
+            ui.label(RichText::new("•").size(13.0).color(theme::GOLD));
+            paragraph(ui, gesture, 13.0, theme::TEXT);
+        });
+    }
+}
+
+/// Usure de chaque composant, et ce qui manque pour que le jeu accepte de le réparer.
+fn components_card(ui: &mut egui::Ui, rows: &[ServiceRow]) {
+    section(ui, tr!("Composants"));
+    if rows.is_empty() {
+        paragraph(ui, tr!("En attente des premières mesures du jeu…"), 13.0, theme::MUTED);
+        return;
+    }
+    paragraph(
+        ui,
+        tr!("Usure, puis ce qui manque pour que le jeu accepte la réparation. Il propose l'entretien à partir de {SERVICEABLE_WEAR:.0} % d'usure."),
+        12.5,
+        theme::MUTED,
+    );
+    let width = ui.available_width();
+    let name_width = NAME_WIDTH.min(width * 0.42);
+    let rest = (width - name_width - WEAR_WIDTH - 2.0 * 12.0).max(80.0);
+    ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
+    for (i, row) in rows.iter().enumerate() {
+        if i > 0 {
+            let left = ui.cursor().left();
+            ui.painter().hline(left..=(left + width), ui.cursor().top(), Stroke::new(1.0, theme::LINE));
+        }
+        ui.add_space(5.0);
+        ui.horizontal_top(|ui| {
+            let cell = |ui: &mut egui::Ui, width: f32, text: String, color: Color32| {
+                ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(width);
+                    paragraph(ui, text, 13.0, color);
+                });
+            };
+            let wear = row.wear.and_then(|w| w.wear);
+            let wear_color = match wear {
+                Some(x) if x >= WORN => theme::AMBER,
+                Some(x) if x >= SERVICEABLE_WEAR => theme::IVORY,
+                _ => theme::MUTED,
+            };
+            cell(ui, name_width, row.name.shown().to_string(), theme::TEXT);
+            cell(ui, WEAR_WIDTH, wear.map_or("—".into(), |x| format!("{} %", number(Some(x), 0))), wear_color);
+            match &row.missing {
+                Some(why) => cell(ui, rest, why.shown().to_string(), theme::SOFT),
+                None => cell(ui, rest, tr!("prêt").to_string(), theme::GREEN),
+            }
+        });
+        ui.add_space(5.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::Pilot;
+    use crate::lang::{self, Lang};
+    use crate::sim::Sim;
+
+    /// Rapports du faux jeu à chaque moment : avant, à l'arrêt, prêt, remise en service, demande refusée.
+    fn reports(settings: &mut Settings) -> Vec<PilotReport> {
+        let (mut sim, mut pilot) = (Sim::cold_shutdown(), Pilot::new());
+        let mut run = |settings: &Settings, cycles: usize| {
+            for _ in 0..cycles {
+                let values = sim.values();
+                pilot.set_valves(sim.panel());
+                for command in pilot.step(&values, settings, 0.5) {
+                    let text = command.value.format(&settings.commands);
+                    sim.post(&command.variable, &text).unwrap();
+                }
+                sim.step(0.5);
+            }
+            pilot.report()
+        };
+        settings.maintenance.depressurize = true;
+        let mut all = vec![run(settings, 4)];
+        settings.enter_maintenance(MaintenanceTarget::Plant);
+        all.push(run(settings, 4));
+        all.push(run(settings, 1200));
+        settings.maintenance.leave();
+        all.push(run(settings, 4));
+        assert_eq!(all[0].maintenance.job, None);
+        assert!(all[1].maintenance.job.is_some() && !all[2].maintenance.rows.is_empty());
+        assert_eq!(all[3].maintenance.job.as_ref().map(|j| j.stage), Some(Stage::Restoring));
+        all
+    }
+
+    #[test]
+    fn la_page_tient_dans_ses_colonnes() {
+        let narrowest = ((widgets::TWO_COLUMNS_MIN_WIDTH - GAP) / 2.0).floor() - 2.0 * widgets::CARD_MARGIN;
+        let mut settings = Settings::default();
+        let reports = reports(&mut settings);
+        for lang in Lang::offered() {
+            lang::set(lang);
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            for _ in 0..3 {
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let mut width = |name: String, add: &mut dyn FnMut(&mut egui::Ui)| {
+                        let zone = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), vec2(narrowest, f32::INFINITY));
+                        let layout = Layout::top_down(Align::LEFT);
+                        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(&name).max_rect(zone).layout(layout));
+                        add(&mut child);
+                        let width = child.min_rect().width();
+                        assert!(width <= narrowest + 0.5, "{name} ({lang:?}) : {width:.1} px pour {narrowest:.1}");
+                    };
+                    for (n, report) in reports.iter().enumerate() {
+                        width(format!("état {n}"), &mut |ui| state_card(ui, &mut settings, Some(report)));
+                        width(format!("étapes {n}"), &mut |ui| steps_card(ui, &report.maintenance.steps));
+                        width(format!("options {n}"), &mut |ui| options_card(ui, &mut settings, Some(report)));
+                        width(format!("composants {n}"), &mut |ui| components_card(ui, &report.maintenance.rows));
+                    }
+                    for target in [MaintenanceTarget::Plant, MaintenanceTarget::Loop(2)] {
+                        width(format!("confirmation {target:?}"), &mut |ui| {
+                            let _ = confirmation(ui, &Settings::default(), target);
+                        });
+                    }
+                    width("gestes".into(), &mut by_hand_card);
+                })
+                .drop_without_applying_deltas();
+            }
+        }
+    }
+}

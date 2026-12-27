@@ -174,7 +174,7 @@ fn rien_ne_reste_en_francais_quand_l_ecran_est_en_anglais() {
             let report = pilot.report();
             report.alerts.iter().for_each(|alert| check(&alert.message));
             for sub in &report.subsystems {
-                if let LoopState::Waiting(why) | LoopState::Forced(why) = &sub.state {
+                if let LoopState::Waiting(why) | LoopState::Forced(why) | LoopState::Held(why) = &sub.state {
                     check(why);
                 }
                 sub.lines.iter().for_each(|(label, value)| {

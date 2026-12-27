@@ -15,6 +15,8 @@ pénibles, élément par élément. Il est prévu pour le mode chimique (bore et
   sécurités. Tout est sur OFF à chaque lancement.
 - **Mode ESSAI** : le pilote calcule et montre ce qu'il ferait, sans rien envoyer au jeu.
 - **Démarrage et arrêt du réacteur** sur ton ordre, par étapes, comme dans une vraie centrale.
+- **Mode maintenance** : la centrale entière, ou un seul circuit pendant que les autres produisent, amenée et
+  tenue dans l'état que le jeu exige pour réparer, puis remise en service.
 - **Prévision du xénon** : jusqu'où il montera, et si les barres suffiront.
 - **Un journal** de chaque partie, enregistré sur ton PC dans `data/journaux/`.
 - **En 15 langues** : le pilote démarre en anglais, la langue se change en haut de la page Réglages

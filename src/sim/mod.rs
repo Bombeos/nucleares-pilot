@@ -62,6 +62,9 @@ use serde_json::{Map, Value as Json, json};
 use crate::telemetry::Value;
 
 pub const LOOPS: usize = 3;
+/// Emplacements de combustible, et durée d'un déplacement (s).
+pub const FUEL_BAYS: usize = 9;
+const BAY_MOVE_S: f64 = 12.0;
 /// Bancs de résistances du poste électrique.
 pub const BANKS: usize = 4;
 /// Capacité d'un GV (L), comme dans le jeu.
@@ -594,6 +597,19 @@ pub struct Sim {
     pub blackout_lit_s: f64,
     /// Les pompes repartent lentement après une coupure.
     pumps_recovering: bool,
+    /// CORE_OPERATION_MODE sur SHUTDOWN : barres bloquées au fond, comme dans le jeu.
+    pub mode_shutdown: bool,
+    /// Combustible de chaque emplacement (CORE_BAY_x_STATE : 1 descendu, 2 remonté), et déplacement en
+    /// cours (état visé, secondes restantes).
+    pub bays: [i64; FUEL_BAYS],
+    bay_moves: [Option<(i64, f64)>; FUEL_BAYS],
+    /// Vannes d'isolement des GV : eau du condenseur, et eau chaude du cœur.
+    pub sg_feed: [SimValve; LOOPS],
+    pub core_outlet: [SimValve; LOOPS],
+    /// Interrupteur du chauffage du pressuriseur, manœuvré par le joueur seulement.
+    pub heaters_switch: bool,
+    /// Usure (%) du cœur, des turbines et de la pompe à vide dans le rapport d'entretien.
+    pub wear: [f64; 3],
 }
 
 impl Default for Sim {
@@ -706,6 +722,13 @@ impl Sim {
             blackout_s: 0.0,
             blackout_lit_s: 0.0,
             pumps_recovering: false,
+            mode_shutdown: false,
+            bays: [1; FUEL_BAYS],
+            bay_moves: [None; FUEL_BAYS],
+            sg_feed: [SimValve::opened(); LOOPS],
+            core_outlet: [SimValve::opened(); LOOPS],
+            heaters_switch: true,
+            wear: [9.0, 26.5, 41.0],
         };
         sim.update_demand();
         // Cœur comme le jeu : le bore est calé pour que la puissance d'équilibre sorte des barres à 46,6 %.
@@ -981,7 +1004,7 @@ impl Sim {
         };
 
         // Actionneurs.
-        if self.scram {
+        if self.scram || self.mode_shutdown {
             self.rods_ordered = 100.0;
         }
         let before = self.rods_pos;
@@ -1042,8 +1065,17 @@ impl Sim {
         self.spray.step(dt);
         self.vent.step(dt);
         self.relief.step(dt);
-        for drain in &mut self.sg_drain {
-            drain.step(dt);
+        for valve in self.sg_drain.iter_mut().chain(&mut self.sg_feed).chain(&mut self.core_outlet) {
+            valve.step(dt);
+        }
+        for (bay, step) in self.bays.iter_mut().zip(&mut self.bay_moves) {
+            if let Some((target, left)) = step {
+                *left -= dt;
+                if *left <= 0.0 {
+                    *bay = *target;
+                    *step = None;
+                }
+            }
         }
 
         // Chimie et xénon.
@@ -1101,7 +1133,8 @@ impl Sim {
                     let gap = self.core_temp - water[i];
                     (if gap > 0.0 { UA } else { UA_BACK }) * flow.powf(0.8) * gap * wet
                 }
-            };
+            } * self.core_outlet[i].position
+                / 100.0;
             q_total += q[i];
         }
         let loss = match self.game_cooling {
@@ -1142,7 +1175,8 @@ impl Sim {
                 }
             };
             self.sg_steam[i] = steam;
-            let feed = if self.cond_volume > 1000.0 { self.sec_speed[i] / 100.0 * FEED_MAX * up.sec_pumps[i] } else { 0.0 };
+            let feed_path = self.sg_feed[i].position / 100.0;
+            let feed = if self.cond_volume > 1000.0 { self.sec_speed[i] / 100.0 * FEED_MAX * up.sec_pumps[i] * feed_path } else { 0.0 };
             let drain = self.sg_drain[i].position / 100.0 * DRAIN_MAX;
             self.sg_liquid[i] = (self.sg_liquid[i] + (feed - steam - drain) * dt).clamp(0.0, SG_CAPACITY);
             self.sg_outlet[i] = out_turbine + out_bypass + out_vent;
@@ -1231,7 +1265,7 @@ impl Sim {
             .clamp(0.0, CONDENSER_CAPACITY);
 
         // Pressuriseur : dilatation, chauffage automatique, aspersion, évent, décharge.
-        let heaters = if self.pz_pressure < PRESSURIZER_OPERATIVE - 1.0 { 0.2 } else { 0.0 };
+        let heaters = if self.heaters_on() { 0.2 } else { 0.0 };
         let dp = 0.8 * core_rate + heaters
             - self.spray.position / 100.0 * 0.8
             - self.vent.position / 100.0 * 1.5
@@ -1268,6 +1302,11 @@ impl Sim {
                 self.low_load_for[i] = 0.0;
             }
         }
+    }
+
+    /// Chauffage du pressuriseur en marche (PRESSURIZER_HEATERS_ON).
+    pub fn heaters_on(&self) -> bool {
+        self.heaters_switch && self.pz_pressure < PRESSURIZER_OPERATIVE - 1.0
     }
 
     /// Vide du condenseur en % (le jeu l'envoie en rapport 0-1).
@@ -1316,6 +1355,10 @@ impl Sim {
             n("CORE_XENON_GENERATION", self.gc.xenon_generation(self.boron_ppm));
         }
         n("GAME_DIFFICULTY", 1.0);
+        n("CORE_OPERATION_MODE", if self.mode_shutdown { 0.0 } else { 1.0 });
+        for (i, state) in self.bays.iter().enumerate() {
+            n(&format!("CORE_BAY_{}_STATE", i + 1), *state as f64);
+        }
         match self.core {
             CoreKind::Game => {
                 // Comme le jeu : variation moyenne de la température, −5 tant que le combustible est sous 55 °C.
@@ -1395,6 +1438,10 @@ impl Sim {
         let mut b = |name: &str, x: bool| {
             v.insert(name.to_string(), Value::Bool(x));
         };
+        b("PRESSURIZER_HEATERS_ON", self.heaters_on());
+        for i in 0..FUEL_BAYS {
+            b(&format!("CORE_BAY_{}_HATCH_OPEN", i + 1), false);
+        }
         b("CORE_IMMINENT_FUSION", self.core_temp > 540.0);
         // Comme le jeu : vrai quand le combustible est froid (54,2 °C au dernier relevé du 27/12).
         b("CORE_TEMP_RESIDUAL", self.core_temp < 55.0);
@@ -1443,7 +1490,7 @@ impl Sim {
         json!({ "values": values, "errors": {} }).to_string()
     }
 
-    fn valves(&self) -> [(&'static str, SimValve); 13] {
+    fn valves(&self) -> [(&'static str, SimValve); 19] {
         // Vannes d'entrée des éjecteurs et de retour : le faux jeu suppose que ce sont les mêmes que
         // les vannes STEAM_EJECTOR_* (le tableau montre leur position).
         let shown = |position: f64| SimValve { position, actuator: "OFF" };
@@ -1455,6 +1502,12 @@ impl Sim {
             ("VALVULA_DRAIN_EVA01", self.sg_drain[0]),
             ("VALVULA_DRAIN_EVA02", self.sg_drain[1]),
             ("VALVULA_DRAIN_EVA03", self.sg_drain[2]),
+            ("VALVULA_ENTRE_BC_Y_EVA_01", self.sg_feed[0]),
+            ("VALVULA_ENTRE_BC_Y_EVA_02", self.sg_feed[1]),
+            ("VALVULA_ENTRE_BC_Y_EVA_03", self.sg_feed[2]),
+            ("VALVULA_SALIDA_NUCLEO_01", self.core_outlet[0]),
+            ("VALVULA_SALIDA_NUCLEO_02", self.core_outlet[1]),
+            ("VALVULA_SALIDA_NUCLEO_03", self.core_outlet[2]),
             ("VALVULA_VACIO_CONDENSADOR", self.cond_suction),
             ("VALVULA_ENTRADA_BOMBA_VACIO", self.pump_suction),
             ("VALVULA_CON_VACIO_RELIEF", self.vacuum_breaker),
@@ -1502,7 +1555,50 @@ impl Sim {
     pub fn panel(&self) -> crate::control::ValvePanel {
         let mut panel = crate::control::plant::parse_valve_panel(&self.valve_panel_json()).unwrap_or_default();
         panel.resistor_banks = crate::control::plant::parse_resistor_banks(&self.resistor_banks_json());
+        panel.wear = crate::control::wear::WearReport::parse(&self.maintenance_report());
         panel
+    }
+
+    /// Réponse de MAINTENANCE_REPORT_HTML : les parties du rapport du jeu, dans le même ordre.
+    pub fn maintenance_report(&self) -> String {
+        let [core, turbine, vacuum] = self.wear;
+        let lines = |names: &[&str], wear: f64| -> String {
+            names.iter().map(|n| format!("{n}: Intégrité: 100% | Usure: {}%<br>", wear.to_string().replace('.', ","))).collect()
+        };
+        let loops = ["Boucle 1", "Boucle 2", "Boucle 3"];
+        let one = |name: &str| format!("{name}: Intégrité: 100%<br>");
+        let sections = [
+            ("CŒUR DU RÉACTEUR", format!("Intégrité: 100%<br>Usure: {core:03}%<br>")),
+            ("BARRES DE CONTRÔLE", one("Globale")),
+            ("CARTE DES BARRES", String::new()),
+            (
+                "POMPES DE CIRCULATION",
+                format!("Primaire<br>{0}Secondaire<br>{0}Refroidissement<br>{1}", lines(&loops, 12.0), lines(&["Condenseur"], 3.5)),
+            ),
+            ("POMPES DE FRET", lines(&["Externe", "Condenseur", "Interne", "Alimentation", "Vidange", "Réserve"], 0.0)),
+            ("PRESSURISEUR", one("Cuve")),
+            ("GÉNÉRATEURS DE VAPEUR", loops.map(one).concat()),
+            ("CONDENSEUR", one("Cuve")),
+            ("TURBINES", lines(&loops, turbine)),
+            ("ALTERNATEURS", lines(&loops, 5.0)),
+            ("GROUPES DIESEL", "Unité 1: Intégrité: 100 %<br>Unité 2: Intégrité: ---%<br>".into()),
+            ("VANNES", "Bloquées: 0<br>Corrodées: 0<br>".into()),
+            ("CHAUFFAGE DU PRESSURISEUR", lines(&["Résistances"], 7.0)),
+            ("TRANSFORMATEURS", lines(&["Principal", "Interne", "Secours"], 2.0)),
+            ("POMPES CHIMIQUES", lines(&["Filtration", "Nettoyage"], 1.0)),
+            ("RÉSERVOIRS", one("Externe").repeat(10)),
+            ("POMPES HYDRAULIQUES", one("Banc").repeat(9)),
+            ("COMBUSTIBLE", "Fissile : 091%<br>".repeat(9)),
+            ("GRUE", one("Pont")),
+            ("COLONNE À IONS", one("Résine")),
+            ("INJECTION DE BORE", lines(&["Pompe"], 1.0)),
+            ("BANCS DE RÉSISTANCES", lines(&["Banc 1", "Banc 2", "Banc 3", "Banc 4"], 0.0)),
+            ("ÉJECTEURS", lines(&["Éjecteur"], 4.0)),
+            ("POMPE À VIDE", lines(&["Pompe"], vacuum)),
+        ];
+        let body: String =
+            sections.iter().map(|(title, text)| format!("<b><span style=\"color: yellow;\">{title}</span></b><br><br>{text}<br>")).collect();
+        format!("<p style=\"font-family:consolas\">{body}</p>")
     }
 
     /// Réponse de RESISTOR_BANKS_JSON (bancs absents si le faux jeu n'en a pas).
@@ -1565,6 +1661,29 @@ impl Sim {
             "STEAM_EJECTOR_STARTUP_MOTIVE_VALVE" => self.ejector_startup = pct()?,
             "STEAM_EJECTOR_CONDENSER_RETURN_VALVE" => self.return_valve = pct()?,
             "CORE_SCRAM_BUTTON" => self.scram = boolean()?,
+            "CORE_OPERATION_MODE" => match value.trim() {
+                "SHUTDOWN" if self.rods_pos < 99.0 => return Err("SHUTDOWN refusé : barres sorties".into()),
+                "SHUTDOWN" => self.mode_shutdown = true,
+                "NOMINAL" | "MAXIMUM" => self.mode_shutdown = false,
+                _ => return Err(format!("SHUTDOWN, NOMINAL ou MAXIMUM attendu pour {variable}, reçu « {value} »")),
+            },
+            v if v.starts_with("CORE_BAY_") && v.ends_with("_FUEL_LOADING") => {
+                let i = v["CORE_BAY_".len()..v.len() - "_FUEL_LOADING".len()]
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=FUEL_BAYS).contains(n))
+                    .ok_or_else(|| format!("emplacement inconnu : {v}"))?
+                    - 1;
+                // Comme le jeu : rien ne bouge dans le mauvais mode, ni un bloc déjà en route.
+                let target = match (value.trim(), self.mode_shutdown, self.bays[i]) {
+                    ("UNLOAD", true, 1) => Some(2),
+                    ("LOAD", false, 2) => Some(1),
+                    _ => None,
+                };
+                if let (Some(target), None) = (target, self.bay_moves[i]) {
+                    self.bay_moves[i] = Some((target, BAY_MOVE_S));
+                }
+            }
             "RESISTOR_BANKS_MAIN_SWITCH" => {
                 let on = boolean()?;
                 if let Some(banks) = &mut self.banks {
@@ -1601,6 +1720,12 @@ impl Sim {
                     "VALVULA_DRAIN_EVA01" => &mut self.sg_drain[0],
                     "VALVULA_DRAIN_EVA02" => &mut self.sg_drain[1],
                     "VALVULA_DRAIN_EVA03" => &mut self.sg_drain[2],
+                    "VALVULA_ENTRE_BC_Y_EVA_01" => &mut self.sg_feed[0],
+                    "VALVULA_ENTRE_BC_Y_EVA_02" => &mut self.sg_feed[1],
+                    "VALVULA_ENTRE_BC_Y_EVA_03" => &mut self.sg_feed[2],
+                    "VALVULA_SALIDA_NUCLEO_01" => &mut self.core_outlet[0],
+                    "VALVULA_SALIDA_NUCLEO_02" => &mut self.core_outlet[1],
+                    "VALVULA_SALIDA_NUCLEO_03" => &mut self.core_outlet[2],
                     "VALVULA_VACIO_CONDENSADOR" => &mut self.cond_suction,
                     "VALVULA_ENTRADA_BOMBA_VACIO" => &mut self.pump_suction,
                     "VALVULA_CON_VACIO_RELIEF" => &mut self.vacuum_breaker,
@@ -1706,3 +1831,5 @@ pub const POSTABLE: &[&str] = &[
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod maintenance_tests;

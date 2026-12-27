@@ -435,6 +435,23 @@ pub fn tinted_button(text: &str, fill: Color32, ink: Color32) -> egui::Button<'_
         .corner_radius(theme::BUTTON_RADIUS)
 }
 
+/// Clé plate, au trait des autres pictogrammes.
+pub fn wrench(painter: &egui::Painter, center: egui::Pos2, size: f32, color: Color32) {
+    let stroke = Stroke::new(size * 0.075, color);
+    let head = center + vec2(0.17, -0.17) * size;
+    let radius = 0.24 * size;
+    // Mâchoire ouverte vers le haut à droite, puis le manche vers le bas à gauche.
+    let jaw = |angle: f32| head + vec2(angle.cos(), -angle.sin()) * radius;
+    let open = TAU / 8.0;
+    let mut outline: Vec<egui::Pos2> = Vec::new();
+    outline.push(head + vec2(0.02, -0.02) * size);
+    outline.extend((0..=24).map(|i| jaw(open + 0.55 + (TAU - 1.10) * i as f32 / 24.0)));
+    painter.add(egui::Shape::closed_line(outline, stroke));
+    let foot = center + vec2(-0.36, 0.36) * size;
+    let grip = head + vec2(-1.0, 1.0) * (radius * std::f32::consts::FRAC_1_SQRT_2);
+    painter.line_segment([grip, foot], Stroke::new(size * 0.17, color));
+}
+
 /// Choix entre quelques valeurs, en boutons collés.
 pub fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, Text, &str)]) {
     ui.horizontal_wrapped(|ui| {

@@ -5,17 +5,19 @@
 //! (voir `update/relaunch.rs`). Un lancement normal repart donc toujours avec tout sur OFF.
 //!
 //! Chaque automatisme repart sans à-coup des valeurs du jeu, comme après une coupure de la liaison.
-//! Trois choses ne se voient pas dans ces valeurs et sont transmises :
+//! Quatre choses ne se voient pas dans ces valeurs et sont transmises :
 //! - une mise à l'arrêt ou un refroidissement du cœur en cours (sinon le pilote remonterait en
 //!   puissance, ou laisserait le cœur chaud) ;
 //! - un démarrage ordonné alors que les barres sont encore enfoncées (sinon il serait oublié) ;
-//! - le fait de venir de la puissance (sinon une baisse passerait pour un démarrage, et le bore diluerait).
+//! - le fait de venir de la puissance (sinon une baisse passerait pour un démarrage, et le bore diluerait) ;
+//! - une maintenance en cours, avec ce que le pilote devra remettre comme avant.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::lang::tr;
+use super::maintenance::Job;
 use super::{CoreOrder, CoreProgram, Mode, Modes, Phase, PilotReport, Settings, Subsystem};
 use crate::telemetry::journal::{code, mode_name};
 
@@ -34,6 +36,9 @@ pub struct Handover {
     pub modes: BTreeMap<String, String>,
     pub core: Option<String>,
     pub from_power: bool,
+    /// Maintenance en cours (voir [`super::maintenance::Job`]), ignorée si le nouveau programme ne la lit pas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maintenance: Option<serde_json::Value>,
     /// Ce qui n'est pas repris, à dire au joueur.
     pub notes: Vec<String>,
 }
@@ -41,7 +46,8 @@ pub struct Handover {
 impl Handover {
     /// État à transmettre. `paused` : lectures suspendues par le joueur, le pilote ne conduit rien.
     pub fn capture(modes: Modes, report: Option<&PilotReport>, paused: bool) -> Self {
-        let mut handover = Self::default();
+        let job = report.and_then(|r| r.maintenance.job.as_ref());
+        let mut handover = Self { maintenance: job.and_then(|job| serde_json::to_value(job).ok()), ..Self::default() };
         if paused {
             if modes.any_active() {
                 handover.notes.push(tr!("le pilote était en pause : tout est resté sur OFF").into());
@@ -78,6 +84,10 @@ impl Handover {
             }
         }
         handover
+    }
+
+    pub fn maintenance_job(&self) -> Option<Job> {
+        serde_json::from_value(self.maintenance.clone()?).ok()
     }
 
     /// Remet les modes et l'ordre au cœur dans les réglages du nouveau pilote.

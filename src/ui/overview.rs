@@ -12,7 +12,7 @@ use super::trend::Trend;
 use super::widgets::{self, Bar, CARD_MARGIN, Dial, GAP, METRIC_HEIGHT, Metric, number};
 use super::{icons, theme};
 use crate::control::{
-    CoreOrder, CoreProgram, KeyValues, Level, LoopState, Mode, Phase, PilotReport, SUBSYSTEMS, Settings, Subsystem, SubsystemReport,
+    CoreOrder, CoreProgram, KeyValues, Level, LoopState, MaintenanceTarget, Mode, Phase, PilotReport, SUBSYSTEMS, Settings, Subsystem, SubsystemReport,
 };
 
 /// Ordre des éléments, du plus important au moins important : le cœur et la production en tête,
@@ -507,6 +507,7 @@ pub fn emblem(ui: &egui::Ui, rect: Rect, sub: Subsystem, mode: Mode) {
 pub fn state_text(mode: Mode, rep: Option<&SubsystemReport>) -> (String, Color32) {
     match (mode, rep.map(|r| &r.state)) {
         (_, Some(LoopState::Forced(reason))) => (tr!("Forcé par les sécurités : {reason}"), theme::RED),
+        (Mode::Trial | Mode::Auto, Some(LoopState::Held(reason))) => (tr!("Suspendu : {reason}"), theme::BLUE),
         (Mode::Manual, _) => (tr!("Tu gardes la main").to_string(), theme::MUTED),
         (Mode::Trial, Some(LoopState::Active)) => (tr!("Calcule sans rien envoyer").to_string(), theme::AMBER),
         (Mode::Trial, Some(LoopState::Waiting(reason))) => (tr!("Essai, en attente : {reason}"), theme::AMBER),
@@ -525,7 +526,10 @@ fn state_line(ui: &mut egui::Ui, mode: Mode, rep: Option<&SubsystemReport>) {
 /// turbines (réarmer). Rend sa place, s'il y en a un.
 pub fn quick_order(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Option<&PilotReport>) -> Option<Rect> {
     let key = report.map(|r| &r.key)?;
+    let in_maintenance = report?.maintenance.job.as_ref().is_some_and(|j| j.target == MaintenanceTarget::Plant);
     match sub {
+        // La page « Maintenance » conduit l'arrêt : le cœur ne redémarre pas d'ici.
+        Subsystem::Rods if in_maintenance => None,
         Subsystem::Rods => {
             let (text, fill, ink, order, hint) = match key.core_program? {
                 CoreProgram::Shutdown => (

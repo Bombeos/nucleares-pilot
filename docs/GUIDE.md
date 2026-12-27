@@ -20,6 +20,7 @@ A dashboard and autopilot for the game **Nucleares** (chemistry mode: boron + xe
 | + | Xenon forecast: how high it climbs, how soon, and whether the rods will be enough or boron will have to be filtered out | **done, checked against a log from December 22, to be tried in the real game** |
 | + | One-click update: the pilot sees that its code has changed, recompiles itself and restarts in the same modes | **done, tested on the mock game, to be tried for real** |
 | + | Update from GitHub: the installed pilot sees that a new version has been published, downloads it and restarts in the same modes | **done, tried for real with the mock game** |
+| + | Maintenance mode: the whole plant, or a single loop while the others produce, brought to and held in the state the game requires for repairs | **done, tested on the mock game, to be tried in the real game** |
 
 ## Starting the program
 
@@ -117,8 +118,8 @@ do by hand in the real game.
 
 ## The screen
 
-- **Menu on the left**: the overview, one page per plant system, then Commands (the latest commands worked
-  out), Variables (everything the game provides) and Settings (language, game address, upgraded components, full
+- **Menu on the left**: the overview, one page per plant system, then Maintenance (see "Maintenance mode"
+  below), Commands (the latest commands worked out), Variables (everything the game provides) and Settings (language, game address, upgraded components, full
   log, command format). The green or orange dot to the right of a name means the system is in AUTO or in TEST; a
   triangle means it has an alert. In a narrow window (under 1,120 px), the menu only keeps its icons and the
   name appears on hover.
@@ -257,6 +258,45 @@ default). You can change the profile at any time, even during a heat-up.
   surplus of iodine and then xenon), the safety thresholds, the shutdown boron dose (boron does not move the
   ignition position, it only changes the heat per % of rod travel) and everything once at power (hold, boron in
   its range, shutdown).
+
+### Maintenance mode
+
+The game only lets you repair or replace a component in a precise state: cold core, stopped pump, closed valves… and the
+repair fails if that state changes along the way. The **"Maintenance"** page of the menu brings the plant to that state,
+holds it there for as long as you want, then puts back into service what the pilot stopped. You choose the **whole
+plant** or a **single loop**; a confirmation says what is going to happen, and the systems concerned go to AUTO.
+
+| Step | Whole plant | Single loop |
+|---|---|---|
+| 1. Shutdown | The core shuts down and cools with its own procedure (see "Core start-up and shutdown"); **you take the turbines off the grid** once they are unloaded. Nothing else stops until the core is cold. | The turbine unloads while the others take over, then **you open its breaker**. The core stays lit. |
+| 2. Securing | Core in SHUTDOWN mode, then the vacuum and make-up, boron, turbines, SG pumps and circulation stop, with **the primary pumps last**; then the SG valves close and the resistor banks are disconnected. | Admission closed, primary pump slowed down gently (0.5% per second), SG pump stopped, SG isolated from the core and the condenser, remaining steam sent to the condenser. |
+| 3. Ready | "Ready, you can repair and replace". The pilot keeps everything stopped. | The same, for this loop only. |
+| 4. **Return to service** | Valves put back as they were, core in NOMINAL mode, banks reconnected, SG pumps then primary pumps restarted. The core stays shut down: you then start it from its page. | The SG fills up, its primary pump restarts gently, then the turbine runs up and you synchronize it. |
+
+- **How long**: on the mock game tuned to the reference game, the whole plant is ready 17 game minutes after full
+  power. You can **cancel the maintenance** as long as step 2 has not started.
+- **A single loop is refused** if no other turbine is on the grid (the last one powers the plant), if no other loop is
+  cooling the core, or if it is not built. The page says why.
+- **Every step is shown**, with what is waiting for you (in orange, and as an alert on every page). A system put back to
+  OFF is no longer commanded: its step is yours.
+- **Component table**: the wear of each one, and what is still missing for the game to accept its repair. The game offers
+  maintenance from 10% wear.
+- **Three options**, all off by default because the game does not require them: lower the pressure of the primary
+  circuit, drain the steam generators, raise the fuel. Choose them before step 2; the first and the third are only used
+  for the whole plant.
+- **Monitoring**: if the core heats up or the rods come out during maintenance, an alert says so. Safety is not suspended.
+- **Updating the pilot** during maintenance does not interrupt it. If you close the program during maintenance, the page
+  recognizes a plant left stopped when you come back and offers to put it back into service.
+
+**What the pilot cannot do**, because the game's API does not allow it:
+
+- start and pay for a repair or a replacement (on the in-game tablet);
+- connect the **external supply**, to be done before the shutdown: without a turbine, only it runs the pumps;
+- ask the city for a **maintenance shutdown** (communications center). Without it, the game withdraws a license after
+  12 game hours without supplying energy; the pilot warns you from 9 hours;
+- open and close the turbine breakers, and switch on a pump whose switch is off;
+- turn off the pressurizer heating and thermostat, disconnect a transformer, stop a diesel generator;
+- open the hatches and take the fuel out with the crane.
 
 ### Core model
 
@@ -709,6 +749,12 @@ After an incident on the core, `coeur.csv` is useful too (it is replaced at the 
   hand" to 1 or to "ignored", and report it); measuring boron needs injections or dilutions long enough for the
   concentration to move by at least a few tenths of a ppm.
 
+- Maintenance mode: never tried in the real game. Work on a copy of your save the first time. To be confirmed:
+  `CORE_OPERATION_MODE` does accept `SHUTDOWN` then `NOMINAL`; the `VALVULA_ENTRE_BC_Y_EVA_*` and
+  `VALVULA_SALIDA_NUCLEO_*` valves close and open again; a primary pump brought down to 0% restarts when it is given a
+  speed again (otherwise the pilot asks you to turn its switch back on); `CORE_BAY_x_FUEL_LOADING` raises and lowers the
+  fuel; the component table says "ready" when the in-game tablet accepts the repair.
+
 ## Console mode
 
 ```powershell
@@ -766,7 +812,7 @@ cargo run --release
 cargo test --release
 ```
 
-234 tests (232 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
+250 tests (248 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
 
 - **Core and boron**: complete start-up from cold shutdown and shutdown on order, full shutdown down to a cold core (off
   the grid, rods, pumps at full speed), with one or three loops, with or without the external supply, cancelled, sped up or resumed after an
@@ -789,6 +835,9 @@ cargo test --release
   left alone, bank in maintenance given up after two attempts, overloaded banks, estimated transformer load.
 - **Upgraded components**: ×2 turbines without flapping, ×3 SG pumps taken into account as soon as their capacity changes,
   ×2 boron pump, original primary flow kept as an option, settings by hand, ignored and new reference.
+- **Maintenance mode**: whole plant from full power to the state required for repairs then back into service, nothing
+  stopped before the core is cold, what is stopped kept stopped, one loop taken out while the others produce, last turbine
+  never taken out, three options, system on OFF left to the player, resumed after an update or after the program was closed.
 - **Program**: TEST mode sends nothing, smooth change from TEST to AUTO, PID that reaches its limit, same behavior at ×1
   and ×3, everything frozen while paused, full reading loop, log read back identically, limited disk space and slow disk,
   screen areas without overlap from 520 to 2,600 px wide, missing or absurd values shown without crashing, readable text on
@@ -832,6 +881,8 @@ src/
     condenser.rs       condenser (by phase: make-up, circulation, vacuum, ejectors, retention tank)
     handover.rs        handover to the pilot restarted by an update (modes, core order)
     grid.rs            transformer and resistor banks (re-arming, capacity, estimated load)
+    maintenance.rs     maintenance mode: ordered shutdown, holding, return to service
+    wear.rs            component wear, read from the game's maintenance report
     components.rs      upgraded components: measuring the real effect, factors, data/composants.json
   sim/                 mock game (simplified model + HTTP server) and closed-loop tests
   bin/faux_jeu.rs      the mock game program
@@ -839,6 +890,7 @@ src/
     app.rs             menu, top banner, Settings page, Variables page
     overview.rs        overview: production, dials, alerts, system cards
     element_view.rs    system page: alerts, readings, settings
+    maintenance_view.rs  Maintenance page: buttons, steps, options, component wear
     pilot_view.rs      setpoints, advanced settings, tools, Commands page
     trend.rs           output curve over the last 10 minutes
     widgets.rs         building blocks: card, dial, gauge, OFF / TEST / AUTO switch

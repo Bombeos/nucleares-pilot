@@ -230,6 +230,67 @@ pub struct CoreRequest {
     pub order: Option<CoreOrder>,
 }
 
+/// Ce que le joueur met en maintenance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MaintenanceTarget {
+    /// Toute la centrale, cœur arrêté et froid.
+    Plant,
+    /// Un seul circuit (0 à 2), pendant que les autres produisent.
+    Loop(usize),
+}
+
+impl MaintenanceTarget {
+    /// Éléments que le pilote conduit pendant cette maintenance. Les sécurités n'en sont pas : elles
+    /// veillent, dans le mode choisi par le joueur.
+    pub fn elements(self) -> &'static [Subsystem] {
+        match self {
+            MaintenanceTarget::Plant => &[
+                Subsystem::Rods,
+                Subsystem::Boron,
+                Subsystem::Primary,
+                Subsystem::Pressurizer,
+                Subsystem::SteamGen,
+                Subsystem::Turbine,
+                Subsystem::Condenser,
+                Subsystem::Grid,
+            ],
+            MaintenanceTarget::Loop(_) => &[Subsystem::Primary, Subsystem::SteamGen, Subsystem::Turbine],
+        }
+    }
+}
+
+/// Dernière demande au mode maintenance, numérotée comme [`CoreRequest`] ; `None` : remettre en service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MaintenanceRequest {
+    pub seq: u64,
+    pub target: Option<MaintenanceTarget>,
+}
+
+/// Étapes en plus que le jeu n'exige pas pour réparer : au choix du joueur, aucune par défaut.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaintenanceSettings {
+    /// Faire tomber la pression du circuit primaire (aspersion et évent du pressuriseur ouverts).
+    pub depressurize: bool,
+    /// Vider les générateurs de vapeur par leurs purges.
+    pub drain: bool,
+    /// Remonter le combustible hors du cœur.
+    pub lift_fuel: bool,
+    #[serde(skip)]
+    pub request: MaintenanceRequest,
+}
+
+impl MaintenanceSettings {
+    pub fn enter(&mut self, target: MaintenanceTarget) {
+        self.request = MaintenanceRequest { seq: self.request.seq.wrapping_add(1), target: Some(target) };
+    }
+
+    /// Remettre en service ce qui est en maintenance.
+    pub fn leave(&mut self) {
+        self.request = MaintenanceRequest { seq: self.request.seq.wrapping_add(1), target: None };
+    }
+}
+
 /// Profil de démarrage du cœur, choisi sur sa carte : il règle ensemble l'approche de la
 /// criticité, la vitesse de chauffe et la cadence de la dilution au démarrage.
 ///
@@ -1151,6 +1212,7 @@ pub struct Settings {
     pub grid: GridSettings,
     pub safety: SafetySettings,
     pub components: ComponentSettings,
+    pub maintenance: MaintenanceSettings,
     pub journal: JournalSettings,
 }
 
@@ -1171,12 +1233,34 @@ impl Default for Settings {
             grid: GridSettings::default(),
             safety: SafetySettings::default(),
             components: ComponentSettings::default(),
+            maintenance: MaintenanceSettings::default(),
             journal: JournalSettings::default(),
         }
     }
 }
 
 impl Settings {
+    /// Met la centrale ou un circuit en maintenance, ses éléments en AUTO. Pour la centrale, le cœur
+    /// s'arrête et refroidit d'abord.
+    pub fn enter_maintenance(&mut self, target: MaintenanceTarget) {
+        self.maintenance.enter(target);
+        for &sub in target.elements() {
+            self.modes.set(sub, Mode::Auto);
+        }
+        if target == MaintenanceTarget::Plant {
+            self.rods.order(CoreOrder::Stop);
+        }
+    }
+
+    /// Remet en service une centrale restée arrêtée après une maintenance que ce pilote n'a pas menée :
+    /// au lancement tout est sur OFF, les éléments à relancer passent en AUTO.
+    pub fn recover_from_maintenance(&mut self) {
+        self.maintenance.leave();
+        for sub in [Subsystem::Rods, Subsystem::Primary, Subsystem::SteamGen] {
+            self.modes.set(sub, Mode::Auto);
+        }
+    }
+
     /// Réglages de démarrage selon le profil choisi sur la carte du cœur. Lent : ceux de la carte,
     /// tels quels. Moyen, Rapide : vitesses multipliées, attentes raccourcies ; la vitesse de chauffe
     /// reste sous 40 % du seuil de l'insertion de sécurité (0,8 °C/s pour 2 °C/s), sans jamais
@@ -1355,6 +1439,20 @@ mod tests {
         assert_eq!(back.rods.target_temp, 300.0);
         assert!(!back.modes.any_active());
         assert_eq!(back.rods.request, CoreRequest::default(), "un ordre au cœur n'est jamais enregistré");
+    }
+
+    #[test]
+    fn une_demande_de_maintenance_n_est_pas_enregistree_mais_ses_options_oui() {
+        let mut s = Settings::default();
+        assert_eq!(s.maintenance, MaintenanceSettings::default());
+        assert!(!s.maintenance.depressurize && !s.maintenance.drain && !s.maintenance.lift_fuel, "aucune option par défaut");
+        s.maintenance.drain = true;
+        s.enter_maintenance(MaintenanceTarget::Plant);
+        assert!(MaintenanceTarget::Plant.elements().iter().all(|&sub| s.modes.is_auto(sub)));
+        let text = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&text).unwrap();
+        assert!(back.maintenance.drain);
+        assert_eq!(back.maintenance.request, MaintenanceRequest::default(), "une maintenance n'est jamais relancée seule");
     }
 
     #[test]

@@ -257,6 +257,8 @@ pub struct RodsLoop {
     cool_from: f64,
     /// Refroidir une fois les barres enfoncées (lu dans les réglages à chaque cycle).
     cool_down: bool,
+    /// La maintenance de la centrale attend un cœur froid : il est refroidi même si le réglage ne le veut pas.
+    pub cold_needed: bool,
     /// Événement à signaler : niveau, message, heure de fin (horloge du pilote).
     note: Option<(Level, Text, f64)>,
 }
@@ -281,6 +283,7 @@ impl Default for RodsLoop {
             hold_temp: 0.0,
             cool_from: 0.0,
             cool_down: false,
+            cold_needed: false,
             note: None,
         }
     }
@@ -404,7 +407,7 @@ impl RodsLoop {
         };
 
         // 2. Ordres du joueur.
-        self.cool_down = s.cool_down;
+        self.cool_down = s.cool_down || self.cold_needed;
         let cold = p.core_cold();
         match (order, program) {
             (Some(CoreOrder::Start), CoreProgram::Shutdown | CoreProgram::Stop | CoreProgram::Cooldown) => {
@@ -437,7 +440,7 @@ impl RodsLoop {
             // refroidissement) : il ne reste qu'à refroidir, si le cœur est encore chaud.
             (Some(CoreOrder::Stop | CoreOrder::Insert), CoreProgram::Run | CoreProgram::Shutdown) => {
                 let asked = order == Some(CoreOrder::Stop) && program == CoreProgram::Shutdown;
-                let cool = cold == Some(false) && (asked || s.cool_down);
+                let cool = cold == Some(false) && (asked || self.cool_down);
                 program = if cool { CoreProgram::Cooldown } else { CoreProgram::Shutdown };
                 self.goto(if cool { Step::Cooling } else { Step::Idle }, temp, ext);
             }
@@ -461,7 +464,7 @@ impl RodsLoop {
                         clock,
                     );
                 }
-                CoreProgram::Stop if s.cool_down && cold == Some(false) => {
+                CoreProgram::Stop if self.cool_down && cold == Some(false) => {
                     program = CoreProgram::Cooldown;
                     self.goto(Step::Cooling, temp, ext);
                 }

@@ -48,6 +48,7 @@ use super::logbook::Logbook;
 use super::values::BatchData;
 use crate::config::Config;
 use crate::control::plant::{ValvePanel, num, parse_resistor_banks, parse_valve_panel};
+use crate::control::wear::WearReport;
 use crate::control::{Alert, Command, ComponentBook, CoreModel, Level, Outcome, Pilot, PilotReport, Settings, Subsystem};
 
 /// Intervalle minimal entre deux tentatives quand le jeu ne répond pas.
@@ -58,6 +59,8 @@ pub const MIN_PERIOD: Duration = Duration::from_millis(40);
 const PAUSED_PERIOD: Duration = Duration::from_millis(500);
 /// Intervalle de relecture de l'état des vannes (VALVE_PANEL_JSON, réponse volumineuse).
 const VALVE_PANEL_INTERVAL: Duration = Duration::from_secs(5);
+/// Intervalle de relecture de l'usure des composants (MAINTENANCE_REPORT_HTML), qui change lentement.
+const WEAR_INTERVAL: Duration = Duration::from_secs(30);
 /// Intervalle de relecture de l'état des bancs de résistances (RESISTOR_BANKS_JSON, petite réponse) :
 /// après une manœuvre d'un interrupteur, la carte suit en une seconde au lieu de cinq.
 const RESISTOR_BANKS_INTERVAL: Duration = Duration::from_secs(1);
@@ -501,7 +504,8 @@ impl Worker {
         let valves = (*self.pilot.valves()).clone();
         let (book, message) = ComponentBook::load(&self.data_dir);
         let (model, model_message) = CoreModel::load(&self.data_dir);
-        self.pilot = Pilot::with_components(book, message).with_core_model(model, model_message);
+        let job = self.pilot.maintenance_job().cloned();
+        self.pilot = Pilot::with_components(book, message).with_core_model(model, model_message).with_maintenance(job);
         self.pilot.set_valves(valves);
     }
 
@@ -691,6 +695,8 @@ impl ValveReader {
                 // Dernier tableau des vannes lu, et quand on l'a demandé.
                 let mut panel: Option<ValvePanel> = None;
                 let mut panel_asked: Option<Instant> = None;
+                let mut wear: Option<WearReport> = None;
+                let mut wear_asked: Option<Instant> = None;
                 loop {
                     if let Some(client) = &target {
                         if panel_asked.is_none_or(|at| at.elapsed() >= VALVE_PANEL_INTERVAL) {
@@ -701,7 +707,12 @@ impl ValveReader {
                                 panel = Some(fresh);
                             }
                         }
+                        if wear_asked.is_none_or(|at| at.elapsed() >= WEAR_INTERVAL) {
+                            wear_asked = Some(Instant::now());
+                            wear = client.get_text("MAINTENANCE_REPORT_HTML", None).ok().and_then(|body| WearReport::parse(&body));
+                        }
                         if let Some(panel) = &mut panel {
+                            panel.wear = wear.clone();
                             // Bancs de résistances : petite réponse, relue à chaque tour (une illisible
                             // est notée absente, jamais remplacée par l'ancienne).
                             panel.resistor_banks =
@@ -720,6 +731,8 @@ impl ValveReader {
                             target = new;
                             panel = None;
                             panel_asked = None;
+                            wear = None;
+                            wear_asked = None;
                         }
                         Ok(ValveMessage::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                     }

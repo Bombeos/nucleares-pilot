@@ -22,6 +22,8 @@ pub const WARNING: &str = "\u{e4e0}";
 pub const INFO: &str = "\u{e2ce}";
 pub const CHECK_CIRCLE: &str = "\u{e184}";
 pub const X_CIRCLE: &str = "\u{e4f8}";
+/// Absent de la police réduite : dessiné par [`super::widgets::wrench`].
+pub const WRENCH: &str = "\u{e5d4}";
 
 /// Pictogramme d'un élément de la centrale.
 pub fn of(sub: Subsystem) -> &'static str {

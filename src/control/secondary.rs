@@ -58,7 +58,7 @@ const LOOP_VALVE_OPEN: f64 = 95.0;
 /// (s de jeu) est vraiment arrêtée (interrupteur, courant…) : dans le jeu, elle repart aussitôt.
 const START_GRACE_S: f64 = 3.0;
 
-fn sg_pump_var(i: usize) -> String {
+pub fn sg_pump_var(i: usize) -> String {
     format!("COOLANT_SEC_CIRCULATION_PUMP_{i}_ORDERED_SPEED")
 }
 fn vent_var(i: usize) -> String {
@@ -207,7 +207,8 @@ impl SteamGenLoop {
                         show(level, 1, "%")
                     ),
                 ));
-                if core_live && l.sg_liquid.is_some_and(|v| v < GAME_SG_LOW_VOLUME) {
+                if core_live
+                    && !l.held && l.sg_liquid.is_some_and(|v| v < GAME_SG_LOW_VOLUME) {
                     ctx.alert(
                         Level::Info,
                         Subsystem::SteamGen,

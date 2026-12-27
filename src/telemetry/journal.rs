@@ -41,7 +41,7 @@ use super::logbook::{CsvFiles, CsvKind, LOG_DIR};
 use super::poller::LinkStats;
 use super::values::Value;
 use crate::control::{
-    Alert, Command, ComponentsReport, CoreOrder, Factors, KeyValues, Level, LoopState, Mode, Modes, Outcome, Phase,
+    Alert, Command, ComponentsReport, CoreOrder, Factors, KeyValues, Level, LoopState, MaintenanceTarget, Mode, Modes, Outcome, Phase,
     Pilot, PilotReport, Settings, Subsystem, SubsystemReport, ValvePanel,
 };
 use crate::pid::PidSnapshot;
@@ -972,6 +972,7 @@ fn state_text(state: &LoopState) -> String {
         LoopState::Active => "actif".into(),
         LoopState::Waiting(why) => format!("attente : {}", why.french()),
         LoopState::Forced(why) => format!("forcé : {}", why.french()),
+        LoopState::Held(why) => format!("suspendu : {}", why.french()),
     }
 }
 
@@ -1143,6 +1144,14 @@ fn settings_changes(old: &Settings, new: &Settings) -> Map<String, Json> {
             None => "aucun",
         };
         changes.insert("ordre.coeur".into(), json!([Json::Null, order]));
+    }
+    if new.maintenance.request.seq != old.maintenance.request.seq {
+        let order = match new.maintenance.request.target {
+            Some(MaintenanceTarget::Plant) => "mettre la centrale en maintenance".to_string(),
+            Some(MaintenanceTarget::Loop(i)) => format!("mettre le circuit {} en maintenance", i + 1),
+            None => "remettre en service".to_string(),
+        };
+        changes.insert("ordre.maintenance".into(), json!([Json::Null, order]));
     }
     if new.turbine.rearm_seq != old.turbine.rearm_seq {
         changes.insert("ordre.turbines".into(), json!([Json::Null, "réarmer"]));

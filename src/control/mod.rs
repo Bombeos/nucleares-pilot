@@ -13,6 +13,8 @@
 //! - [`core_model`] : modèle du cœur appris (position d'allumage des barres, effet du bore et du xénon) ;
 //! - [`gauges`]    : mesures chiffrées de chaque élément pour les jauges de l'écran ;
 //! - [`xenon`]     : prévision du xénon (jusqu'où il monte, si les barres suffiront ou s'il faudra filtrer) ;
+//! - [`maintenance`] : mode maintenance (centrale entière ou un circuit, prêts à être réparés dans le jeu) ;
+//! - [`wear`]      : usure des composants, lue dans le rapport d'entretien du jeu ;
 //! - [`handover`]  : passage de relais au pilote relancé par une mise à jour (modes, ordre au cœur en cours).
 //!
 //! [`Pilot::step`] est appelé à chaque lecture du jeu, dans le thread de télémétrie (jamais dans
@@ -28,6 +30,7 @@ pub mod core_model;
 pub mod gauges;
 pub mod grid;
 pub mod handover;
+pub mod maintenance;
 pub mod outbox;
 pub mod phase;
 pub mod plant;
@@ -37,6 +40,7 @@ pub mod safety;
 pub mod secondary;
 pub mod settings;
 pub mod turbine;
+pub mod wear;
 pub mod xenon;
 
 use std::collections::VecDeque;
@@ -49,11 +53,12 @@ pub use core_model::{CoreModel, CoreView};
 pub use gauges::{Gauges, LoopGauge, PumpGauge};
 pub use grid::GridGauge;
 pub use handover::Handover;
+pub use maintenance::{MaintenanceReport, Stage, StepState};
 pub use outbox::{Command, CommandValue, Outbox, ValveAction};
 pub use phase::{Phase, PhaseInfo};
 pub use plant::{Plant, ValvePanel, Values};
 pub use reactor::CoreProgram;
-pub use settings::{CoreOrder, Mode, Modes, SUBSYSTEMS, Settings, Subsystem};
+pub use settings::{CoreOrder, MaintenanceTarget, Mode, Modes, SUBSYSTEMS, Settings, Subsystem};
 pub use turbine::TurbineStep;
 
 use crate::lang::{Text, text};
@@ -91,6 +96,8 @@ pub enum LoopState {
     Waiting(Text),
     /// Une sécurité impose ses ordres.
     Forced(Text),
+    /// AUTO, suspendu par le mode maintenance.
+    Held(Text),
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +188,7 @@ pub struct PilotReport {
     pub commands_sent: u64,
     /// Composants améliorés : mesures et facteurs en service.
     pub components: ComponentsReport,
+    pub maintenance: MaintenanceReport,
 }
 
 /// Contexte passé à chaque automatisme pendant un cycle.
@@ -370,6 +378,7 @@ pub struct Pilot {
     core: core_model::CoreTracker,
     xenon: xenon::XenonForecaster,
     capacity: capacity::CapacityTracker,
+    maintenance: maintenance::Maintenance,
     journal: VecDeque<JournalEntry>,
     last_plant: Option<Plant>,
     last_subsystems: Vec<SubsystemReport>,
@@ -413,6 +422,7 @@ impl Pilot {
             core: core_model::CoreTracker::default(),
             xenon: xenon::XenonForecaster::default(),
             capacity: capacity::CapacityTracker::default(),
+            maintenance: maintenance::Maintenance::default(),
             journal: VecDeque::new(),
             last_plant: None,
             last_subsystems: Vec::new(),
@@ -445,7 +455,17 @@ impl Pilot {
         if handover.from_power {
             self.phase = phase::PhaseTracker::from_power();
         }
+        self.with_maintenance(handover.maintenance_job())
+    }
+
+    /// Reprend une maintenance en cours.
+    pub fn with_maintenance(mut self, job: Option<maintenance::Job>) -> Self {
+        self.maintenance = maintenance::Maintenance::resume(job);
         self
+    }
+
+    pub fn maintenance_job(&self) -> Option<&maintenance::Job> {
+        self.maintenance.job()
     }
 
     /// Modèle du cœur à enregistrer (voir [`core_model::CoreTracker::to_save`]).
@@ -525,6 +545,8 @@ impl Pilot {
         self.clock += dt;
         // Circuits en service (pompes allumées par le joueur, turbine, GV sous pression).
         self.loops.update(&mut plant, self.clock);
+        // Un circuit en maintenance n'est plus conduit par les automatismes.
+        self.maintenance.prepare(&mut plant, settings, self.clock);
         let plant = plant;
         // Capacité de la centrale (puissance installée, alternateurs, circuits, bancs) : les réglages en
         // MW des automatismes y sont rapportés.
@@ -547,8 +569,9 @@ impl Pilot {
         // Changements de mode. En quittant AUTO, on arrête pour de vrai ce qui ne doit pas continuer
         // seul (injection de bore, vannes ouvertes). En entrant en ESSAI ou en AUTO, l'automatisme
         // repart des valeurs actuelles du jeu (sans à-coup, même après un essai).
+        // Centrale en maintenance : les automatismes sont suspendus de la même façon.
         for sub in Subsystem::ALL {
-            let want = settings.modes.get(sub);
+            let want = if self.maintenance.holds(sub) { Mode::Manual } else { settings.modes.get(sub) };
             let was = self.engaged[sub.index()];
             if want != was {
                 self.outbox.forget(sub);
@@ -578,6 +601,7 @@ impl Pilot {
         let mut commands = self.outbox.take();
 
         let modes = self.engaged;
+        let held: [bool; SUBSYSTEMS] = Subsystem::ALL.map(|sub| self.maintenance.holds(sub));
         let e: [bool; SUBSYSTEMS] = modes.map(|m| m != Mode::Manual);
         let mut ctx =
             Ctx {
@@ -602,6 +626,7 @@ impl Pilot {
                 overrides.clone()
             }
         };
+        self.rods.cold_needed = self.maintenance.needs_cold_core();
         let rods_report = self.rods.step(&mut ctx, e[Subsystem::Rods.index()], &phase, &overrides_for(Subsystem::Rods));
         ctx.cooling = e[Subsystem::Rods.index()] && self.rods.cooling();
         let core_stable = temp_rate.is_some_and(|r| r.abs() <= settings.boron.max_temp_rate) && !self.rods.is_waiting();
@@ -620,6 +645,9 @@ impl Pilot {
             modes[Subsystem::Grid.index()] == Mode::Trial,
             self.turbine.total_demand_seen(),
         );
+        self.maintenance.step(&mut ctx, core_program);
+        // Mode sous lequel partent les commandes : celui du joueur pour un automatisme suspendu.
+        let modes: [Mode; SUBSYSTEMS] = std::array::from_fn(|i| if held[i] { settings.modes.0[i] } else { modes[i] });
 
         for (sub, key) in self.outbox.take_ineffective() {
             if modes[sub.index()] == Mode::Trial {
@@ -651,6 +679,11 @@ impl Pilot {
             condenser_report,
             grid_report,
         ];
+        for rep in &mut self.last_subsystems {
+            if held[rep.subsystem.index()] && settings.modes.get(rep.subsystem) != Mode::Manual {
+                rep.state = LoopState::Held(self.maintenance.held_reason());
+            }
+        }
         alerts.sort_by(|a, b| b.level.cmp(&a.level));
         alerts.dedup();
         self.last_alerts = alerts;
@@ -817,6 +850,7 @@ impl Pilot {
             key: self.last_key.clone(),
             commands_sent: self.commands_sent,
             components: self.components.report(),
+            maintenance: self.maintenance.report().clone(),
         }
     }
 

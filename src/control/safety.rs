@@ -151,7 +151,9 @@ impl SafetyLoop {
         for i in 0..LOOPS {
             // Seuls les circuits en service comptent : le GV d'un circuit dont les pompes sont
             // arrêtées ne reçoit pas la chaleur du cœur.
-            if !p.loops[i].installed || !p.loops[i].in_service || !core_hot {
+            // Même chose tant que le mode maintenance n'a pas relancé la pompe primaire du circuit.
+            let no_heat = p.loops[i].held && !p.primary[i].running();
+            if !p.loops[i].installed || !p.loops[i].in_service || !core_hot || no_heat {
                 continue;
             }
             if let Some(level) = p.sg_level(i, sg_capacity)

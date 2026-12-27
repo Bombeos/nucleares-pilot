@@ -21,6 +21,7 @@ Tableau de bord et pilote automatique pour le jeu **Nucleares** (mode chimique :
 | + | Prévision du xénon : jusqu'où il monte, dans combien de temps, si les barres suffiront ou s'il faudra filtrer du bore | **fait, vérifié sur un journal du 22/12, à essayer dans le vrai jeu** |
 | + | Mise à jour en un clic : le pilote voit que son code a changé, se recompile et redémarre avec les mêmes modes | **fait, testé sur le faux jeu, à essayer en vrai** |
 | + | Mise à jour depuis GitHub : le pilote installé voit qu'une nouvelle version est publiée, la télécharge et redémarre avec les mêmes modes | **fait, essayé en vrai avec le faux jeu** |
+| + | Mode maintenance : la centrale entière, ou un seul circuit pendant que les autres produisent, mis et tenus dans l'état que le jeu exige pour réparer | **fait, testé sur le faux jeu, à essayer dans le vrai jeu** |
 
 ## Lancer le programme
 
@@ -126,8 +127,8 @@ main dans le vrai jeu.
 
 ## L'écran
 
-- **Menu à gauche** : la vue d'ensemble, une page par élément de la centrale, puis Commandes (les
-  dernières commandes calculées), Variables (tout ce que le jeu donne) et Réglages (langue, adresse du jeu,
+- **Menu à gauche** : la vue d'ensemble, une page par élément de la centrale, puis Maintenance (voir
+  « Mode maintenance » plus bas), Commandes (les dernières commandes calculées), Variables (tout ce que le jeu donne) et Réglages (langue, adresse du jeu,
   composants améliorés, journal complet, format des commandes). Le point vert ou orange à droite
   d'un nom : l'élément est en AUTO ou en ESSAI ; un triangle : il a une alerte. Fenêtre étroite
   (moins de 1 120 px) : le menu ne garde que ses pictogrammes, le nom s'affiche au survol.
@@ -277,6 +278,47 @@ les réglages ; Lent par défaut). Le profil se change à tout moment, même pen
   puissance, donc pas de surplus d'iode puis de xénon), les seuils de sécurité, la dose de bore à
   l'arrêt (le bore ne déplace pas la position d'allumage, il change seulement la chaleur par % de
   barres) et toute la conduite une fois en puissance (maintien, bore dans sa plage, mise à l'arrêt).
+
+### Mode maintenance
+
+Le jeu ne laisse réparer ou remplacer un composant que dans un état précis : cœur froid, pompe arrêtée,
+vannes fermées… et la réparation échoue si cet état change en route. La page **« Maintenance »** du menu
+amène la centrale dans cet état, l'y tient aussi longtemps que tu veux, puis remet en service ce que le
+pilote a arrêté. Tu choisis **toute la centrale** ou **un seul circuit** ; un bouton de confirmation dit ce
+qui va se passer, et les éléments concernés passent en AUTO.
+
+| Étape | Toute la centrale | Un seul circuit |
+|---|---|---|
+| 1. Arrêt | Le cœur s'arrête et refroidit avec sa propre procédure (voir « Démarrage et arrêt du cœur ») ; **tu découples les turbines** une fois déchargées. Rien d'autre ne s'arrête avant que le cœur soit froid. | La turbine se décharge pendant que les autres prennent le relais, puis **tu ouvres son disjoncteur**. Le cœur reste allumé. |
+| 2. Mise en sécurité | Cœur en mode SHUTDOWN, puis arrêt du vide et de l'appoint, du bore, des turbines, des pompes des GV, de la circulation, et **des pompes primaires en dernier** ; ensuite, vannes des GV fermées et bancs de résistances débranchés. | Admission fermée, pompe primaire ralentie doucement (0,5 % par seconde), pompe du GV arrêtée, GV isolé du cœur et du condenseur, vapeur restante envoyée au condenseur. |
+| 3. Prêt | « Prêt, tu peux réparer et remplacer ». Le pilote garde tout à l'arrêt. | Pareil, pour ce circuit seulement. |
+| 4. **Remettre en service** | Vannes remises comme avant, cœur en mode NOMINAL, bancs rebranchés, pompes des GV puis pompes primaires relancées. Le cœur reste à l'arrêt : tu le démarres ensuite sur sa page. | Le GV se remplit, sa pompe primaire repart doucement, puis la turbine monte en vitesse et tu la couples. |
+
+- **Durée** : sur le faux jeu réglé sur la partie de référence, toute la centrale est prête 17 minutes de jeu
+  après la pleine puissance. **Annuler la maintenance** est possible tant que l'étape 2 n'a pas commencé.
+- **Un circuit seul est refusé** si aucune autre turbine n'est couplée (la dernière donne le courant de la
+  centrale), si aucun autre circuit ne refroidit le cœur, ou s'il n'est pas construit. La page dit pourquoi.
+- **Chaque étape est affichée**, avec les gestes qui t'attendent (en orange, et en alerte sur toutes les pages).
+  Un élément remis sur OFF n'est plus commandé : son étape te revient.
+- **Tableau des composants** : l'usure de chacun, et ce qui manque encore pour que le jeu accepte sa réparation.
+  Le jeu propose l'entretien à partir de 10 % d'usure.
+- **Trois options**, toutes désactivées par défaut car le jeu ne les exige pas : faire tomber la pression du
+  circuit primaire, vider les générateurs de vapeur, remonter le combustible. À choisir avant l'étape 2 ; la
+  première et la troisième ne servent que pour toute la centrale.
+- **Surveillance** : si le cœur se réchauffe ou si les barres sortent pendant la maintenance, une alerte le dit.
+  Les Sécurités ne sont pas suspendues.
+- **Une mise à jour du pilote** pendant une maintenance ne l'interrompt pas. Si tu fermes le programme pendant
+  une maintenance, la page reconnaît au retour une centrale restée arrêtée et propose de la remettre en service.
+
+**Ce que le pilote ne peut pas faire**, parce que l'API du jeu ne le permet pas :
+
+- lancer et payer une réparation ou un remplacement (sur la tablette du jeu) ;
+- brancher l'**alimentation externe**, à faire avant l'arrêt : sans turbine, elle seule fait tourner les pompes ;
+- demander à la ville un **arrêt de maintenance** (centre de communications). Sans cette demande, le jeu retire
+  une licence après 12 h de jeu sans fournir d'énergie ; le pilote prévient à partir de 9 h ;
+- ouvrir et refermer les disjoncteurs des turbines, et allumer une pompe dont l'interrupteur est coupé ;
+- couper le chauffage et le thermostat du pressuriseur, débrancher un transformateur, arrêter un groupe diesel ;
+- ouvrir les trappes et sortir le combustible avec le pont roulant.
 
 ### Modèle du cœur
 
@@ -782,6 +824,13 @@ les 5 précédents sont gardés en `coeur-1.csv`…).
   ou « ignoré », et signale-le) ; la mesure du bore a besoin d'injections ou de dilutions assez
   longues pour que la concentration bouge d'au moins quelques dixièmes de ppm.
 
+- Mode maintenance : jamais essayé dans le vrai jeu. Travaille sur une copie de ta sauvegarde la première
+  fois. Points à confirmer : `CORE_OPERATION_MODE` accepte bien `SHUTDOWN` puis `NOMINAL` ; les vannes
+  `VALVULA_ENTRE_BC_Y_EVA_*` et `VALVULA_SALIDA_NUCLEO_*` se ferment et se rouvrent ; une pompe primaire
+  descendue à 0 % repart quand on lui redonne une vitesse (sinon le pilote te demande de remettre son
+  interrupteur) ; `CORE_BAY_x_FUEL_LOADING` remonte et redescend le combustible ; le tableau des composants dit
+  « prêt » quand la tablette du jeu accepte la réparation.
+
 ## Mode console
 
 ```powershell
@@ -843,7 +892,7 @@ cargo run --release
 cargo test --release
 ```
 
-234 tests (232 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
+250 tests (248 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
 pendant une heure de jeu, bore par phases avec un démarrage complet depuis l'arrêt à froid,
 démarrage et mise à l'arrêt du cœur sur ordre, arrêt complet jusqu'au cœur froid (découplage, barres, pompes à
 fond), avec un ou trois circuits, avec ou sans alimentation externe, annulé, accéléré ou repris après une mise à jour, pas de redémarrage après un SCRAM, préborication
@@ -876,7 +925,10 @@ débordement, de 520 à 2 600 px de large, valeurs absentes ou folles affichées
 lisibles sur tous les fonds, consignes et réglages qui tiennent dans la colonne la plus
 étroite dans chaque langue, tous les textes du code traduits en anglais, production et mise à l'arrêt qui continuent après une mise à jour, mise à jour proposée
 seulement quand le contenu du code a changé ou qu'une version plus récente est publiée, téléchargement
-abîmé refusé…). La taille du journal sur une heure de faux jeu se mesure à part :
+abîmé refusé, mode maintenance : centrale entière depuis la pleine puissance jusqu'à l'état exigé pour réparer puis
+remise en service, rien d'arrêté avant que le cœur soit froid, ce qui est arrêté gardé à l'arrêt, un circuit retiré
+pendant que les autres produisent, dernière turbine jamais retirée, trois options, élément sur OFF laissé au joueur,
+reprise après une mise à jour ou une fermeture du programme…). La taille du journal sur une heure de faux jeu se mesure à part :
 
 ```powershell
 cargo test --release -- --ignored --nocapture taille_du_journal
@@ -913,6 +965,8 @@ src/
     condenser.rs       condenseur (par phase : appoint, circulation, vide, éjecteurs, rétention)
     handover.rs        passage de relais au pilote relancé par une mise à jour (modes, ordre au cœur)
     grid.rs            transformateur et bancs de résistances (réarmement, capacité, charge estimée)
+    maintenance.rs     mode maintenance : arrêt dans l'ordre, maintien, remise en service
+    wear.rs            usure des composants, lue dans le rapport d'entretien du jeu
     components.rs      composants améliorés : mesure de l'effet réel, facteurs, data/composants.json
   sim/                 faux jeu (modèle simplifié + serveur HTTP) et tests en boucle fermée
   bin/faux_jeu.rs      programme du faux jeu
@@ -920,6 +974,7 @@ src/
     app.rs             menu, bandeau du haut, page Réglages, page Variables
     overview.rs        vue d'ensemble : production, cadrans, alertes, cartes des éléments
     element_view.rs    page d'un élément : alertes, mesures, réglages
+    maintenance_view.rs  page Maintenance : boutons, étapes, options, usure des composants
     pilot_view.rs      consignes, réglages avancés, outils, page Commandes
     trend.rs           courbe de production des 10 dernières minutes
     widgets.rs         briques : carte, cadran, jauge, interrupteur OFF / ESSAI / AUTO

@@ -15,6 +15,8 @@ at a time. It is designed for the chemistry mode (boron and xenon).
   each time you start the program.
 - **TEST mode**: the pilot works out what it would do and shows it, without sending anything to the game.
 - **Reactor start-up and shutdown** on your order, step by step, like in a real plant.
+- **Maintenance mode**: the whole plant, or a single loop while the others produce, brought to and held in the
+  state the game requires for repairs, then put back into service.
 - **Xenon forecast**: how high it will climb, and whether the rods will be enough.
 - **A log** of every session, saved on your PC in `data/journaux/`.
 - **In 15 languages**: English by default, to change at the top of the Settings page. Also in French, German,

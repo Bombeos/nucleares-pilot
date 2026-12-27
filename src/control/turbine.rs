@@ -141,8 +141,8 @@ const FAST_UNLOAD: f64 = 5.0;
 /// alternateur de 400 MW, au prorata sinon), ou dès que sa consigne est à la charge minimale avec moins
 /// de [`UNLOADED_TORQUE`] % de couple : la fin de la baisse se fait à petits pas (admission par
 /// [`STEP_LOAD`]), elle peut rester un moment juste au-dessus de la marge.
-const UNLOADED_MARGIN: f64 = 2.0;
-const UNLOADED_TORQUE: f64 = TORQUE_FLOOR + 1.0;
+pub const UNLOADED_MARGIN: f64 = 2.0;
+pub const UNLOADED_TORQUE: f64 = TORQUE_FLOOR + 1.0;
 /// Découplage avec plus que cette charge au-dessus du minimum (% de couple, soit 20 MW pour un
 /// alternateur de 400 MW) : c'est une perte de charge.
 const LOAD_REJECTION_TORQUE: f64 = 5.0;
@@ -1421,7 +1421,7 @@ impl TurbineLoop {
                 TurbineStep::Stopped => {
                     if l.coupled {
                         u.enter_loaded(mw, opening, s);
-                    } else if wants_power && cond_ready && pressure_roll {
+                    } else if wants_power && !l.retiring && cond_ready && pressure_roll {
                         // Courant de l'alternateur découplé : il faut des bancs de résistances pour le
                         // prendre. Assez pour cette turbine en plus des autres déjà lancées, sinon une
                         // à la fois (au moins le couple plancher près de la synchro).
@@ -1442,7 +1442,7 @@ impl TurbineLoop {
                     if l.coupled {
                         u.enter_loaded(mw, opening, s);
                         u.note = Some((text!("couplée par toi : prise de charge"), clock + NOTE_S));
-                    } else if (!keep_running || cond_lost || !pressure_hold) && !feeds {
+                    } else if (!keep_running || l.retiring || cond_lost || !pressure_hold) && !feeds {
                         u.step = TurbineStep::Stopped;
                     } else if (rpm - s.sync_rpm).abs() <= s.sync_band {
                         // Dans le jeu, une turbine découplée plafonne à sa vitesse max : elle peut
@@ -1455,7 +1455,8 @@ impl TurbineLoop {
                 }
                 TurbineStep::Loaded | TurbineStep::Unloading => {
                     if !l.coupled {
-                        let retained = feeds || (u.step == TurbineStep::Loaded && keep_running && !cond_lost && pressure_hold);
+                        let retained =
+                            feeds || (u.step == TurbineStep::Loaded && keep_running && !l.retiring && !cond_lost && pressure_hold);
                         // Admission de tenue : celle qui donne ≈ HOLD_TORQUE de couple (le couple suit
                         // à peu près l'admission), pour rester à la vitesse de synchro sans s'emballer.
                         // Découplée, son courant part aux bancs de résistances : moins s'ils sont petits.
@@ -1482,9 +1483,9 @@ impl TurbineLoop {
                         } else {
                             u.step = TurbineStep::Stopped;
                         }
-                    } else if u.step == TurbineStep::Loaded && (!keep_running || cond_lost) {
+                    } else if u.step == TurbineStep::Loaded && (!keep_running || l.retiring || cond_lost) {
                         u.step = TurbineStep::Unloading;
-                    } else if u.step == TurbineStep::Unloading && wants_power && !cond_lost {
+                    } else if u.step == TurbineStep::Unloading && wants_power && !l.retiring && !cond_lost {
                         u.step = TurbineStep::Loaded;
                     }
                 }
@@ -2246,6 +2247,7 @@ impl TurbineLoop {
                 let n = i + 1;
                 match self.units[i].step {
                     TurbineStep::Rolling | TurbineStep::Synchronizing => next.push(text!("couple la turbine {n} quand elle est à la synchro")),
+                    TurbineStep::Player if l.held => next.push(text!("remets en service le circuit {n}, en maintenance")),
                     TurbineStep::Player if !l.in_service => next.push(text!(
                         "mets en service le circuit {n} (allume ses pompes primaire et secondaire) : le pilote lancera sa turbine"
                     )),
