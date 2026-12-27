@@ -541,8 +541,16 @@ pub fn quick_order(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: 
                     theme::STOP_FILL,
                     theme::IVORY,
                     CoreOrder::Stop,
-                    tr!("Baisse progressive de la température jusqu'au seuil réglé, puis insertion de toutes les barres. \
-                     Ce n'est pas un SCRAM : en cas d'urgence, utilise le bouton du jeu."),
+                    tr!("Les turbines baissent leur charge et tu les découples, puis toutes les barres s'enfoncent et le cœur \
+                     refroidit, pompes et condenseur à fond. Ce n'est pas un SCRAM : en cas d'urgence, utilise le bouton du jeu."),
+                ),
+                CoreProgram::Cooldown => (
+                    tr!("Démarrer le réacteur"),
+                    theme::FIELD,
+                    theme::IVORY,
+                    CoreOrder::Start,
+                    tr!("Annule le refroidissement : pompes et condenseur reviennent à leur vitesse normale et le démarrage \
+                     commence, cœur encore chaud"),
                 ),
                 CoreProgram::Stop => (
                     tr!("Reprendre la production"),

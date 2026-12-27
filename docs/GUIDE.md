@@ -175,7 +175,7 @@ from different players can be compared.
 
 | System | In AUTO |
 |---|---|
-| Safety | Alarm at 390 °C. Inserts the rods in steps if the core goes above 400 °C, heats too fast, or if the game shows a temperature alarm. **Automatic SCRAM at 420 °C** (on by default, can be unticked on the core card). SG pump at full speed if an SG is running dry. Pressurizer relief valve on overpressure. If "Safety" is OFF, the pilot never presses SCRAM: a red alert asks you to do it. |
+| Safety | Alarm at 390 °C. Inserts the rods in steps if the core goes above 400 °C, heats too fast, or if the game shows a temperature alarm. **Automatic SCRAM at 420 °C** (on by default, can be unticked on the core card). SG pump at full speed if an SG is running dry. Pressurizer relief valve on overpressure. Warns when the plant has neither a turbine nor the external supply. If "Safety" is OFF, the pilot never presses SCRAM: a red alert asks you to do it. |
 | Pressurizer | The game already holds the pressure with its own thermostat. On top of that, on overpressure: spray valve, then vent valve, closed again afterwards. |
 | Primary pumps | Brings the pumps to the chosen speed (50%), in a gentle ramp. |
 
@@ -204,7 +204,28 @@ shows the current program and a button.
 |---|---|
 | Shutdown | Nothing: the rods stay in. **"▶ Start the reactor"** button. |
 | Start-up and production | 1. **Checks** (in the game's order): at least one primary pump running; for each loop in service, secondary pump on and SG filled to 60%; condenser circulation pump running; boron dose ready if boron is in AUTO. 2. **Approach to criticality**: **fast** withdrawal until just before the ignition position predicted by the model (0.8% before, twice that until the model has learned something), then a **fine** approach (0.05% per second) while watching `CORE_FACTOR`; without `CORE_FACTOR`, 1% steps with 20 s of observation as before; if the rods reach their maximum without the core heating, boron (in AUTO) dilutes. 3. **Heat-up**: as soon as the core ignites, the rods hold a **heating rate** (0.25 °C/s ≈ 120 °C per game hour, adjustable), slowing down close to the target. 4. **Hold** (from the "power" phase, target − 20 °C, to follow the turbines as they take steam): PID on temperature; power follows what the turbines draw; at low power (hot core without turbines), the core stays lit at the minimum as long as it is no more than 4 °C above its target. **"⏹ Shut down"** button. |
-| Shutdown in progress | **Gradual reduction** of the temperature (0.25 °C/s) down to 280 °C, then **insertion of all the rods**. Boron then restores the shutdown dose. **"▶ Cancel and resume production"** button. |
+| Shutdown in progress | 1. **Off the grid**: the rods hold the temperature while the turbines reduce their load, and the card tells you what only you can do (ask the city for the maintenance shutdown, check the external supply, open the breakers). 2. **Insertion of all the rods** at once, as soon as the last turbine is off the grid. **"▶ Cancel and resume production"** button; on the core page, **"Insert the rods without waiting"** skips step 1. |
+| Cooldown | Rods inserted: primary pumps, condenser circulation and bypass **at 100%**, SGs kept at their level, until the game says the core is cold (`CORE_TEMP_RESIDUAL`, 55 °C). Everything then goes back to its normal speed and the program returns to "Shutdown". Boron restores the shutdown dose. **"▶ Start the reactor"** button to start again before the end; on the core page, **"Stop cooling"** keeps the core hot. |
+
+**Why this order.** It follows the game's own automatic shutdown:
+
+- **Power for the pumps first, rods next.** The pumps run on the current of a turbine or on the **external
+  supply** (a switch on the internal supply panel, which the API does not control). If you take the last turbine
+  off the grid without it, the primary pumps collapse while the core is still lit (seen in the reference game:
+  from 53 to 3% in a few seconds). So the **last turbine taken off the grid keeps its speed** and powers the plant
+  as long as its SG is above 33 bar, long enough to insert the rods. If the plant has neither a turbine nor the
+  external supply, Safety says so.
+- **No slow cooling before the rods.** Cooling fast damages nothing in the game; a core that is left lit only
+  keeps heating.
+- **What cooling at full speed brings.** On normal difficulty, a core that is off loses its heat mostly by
+  itself, but the SGs, soon hotter than the core, give it back. The bypass and the condenser circulation remove
+  that heat; the speed of the primary pumps changes little. On advanced difficulty, the core loses almost
+  nothing by itself: the pumps are what cools it. On the mock game set up like the reference game (normal
+  difficulty), the core is cold 7 min after the rods instead of 10 with one loop, 12 instead of 19 with three.
+
+The forced cooldown can be unticked in "Advanced settings" (a core that is still hot restarts faster). The same
+button exists after a SCRAM: **"Cool the core"** on the core page. The pilot never does it by itself. At the end, the
+pressurizer heating, the pumps and the supply are up to you.
 
 - When it takes over, the pilot keeps the state it finds: rods in → "Shutdown" (it starts nothing by itself);
   hot reactor → "Production".
@@ -214,7 +235,7 @@ shows the current program and a button.
   restarts by itself**.
 - An order given while the core is OFF is forgotten. In TEST, the procedure is calculated and logged, and
   nothing is sent.
-- Settings: heating rate on the card; approach, dead bands, reduction, final insertion temperature, heat-up
+- Settings: heating rate on the card; approach, dead bands, cooldown after the rods, heat-up
   and hold PIDs, whether primary pumps are required, whether filled SGs and condenser circulation are required,
   and the core model in "Advanced settings".
 
@@ -430,15 +451,15 @@ stages, shown on the card:
 | Run-up | Only **at power**, for the loops **in service**, with the condenser **ready** (circulation + vacuum at 0.1 bar) and the SG at 50 bar at least. A PID sets the MSCV (20% at most) to follow a ramp of 10 rpm per second up to 3,060 rpm, slowing down at the end so as not to overshoot. The **torque** (`STEAM_TURBINE_x_TORQUE`) sets limits on the MSCV: never closed below 4% torque (in the game, below ≈ 2% a turbine slows down abruptly), reopened if the torque goes below 3%, and no more than **15% torque** ("Max torque" setting of the run-up), because a generator that is off the grid already produces ≈ 400 MW × torque × speed / 3,060, which can only go into the **resistor banks**. This torque is also **limited by the capacity of the banks** (see below): with small banks, the turbine runs up more slowly but without exceeding them. The speed setpoint is never more than 100 rpm ahead of the turbine. The run-up takes about 5 to 6 minutes at ×1 with large banks, longer with small ones. |
 | Ready to synchronize | The turbine is held at 3,060 rpm ± 10. The card tells you **"your turn: synchronize turbine n"**: bring the synchroscope needle to the top, then close its breaker. The pilot cannot do it: `GENERATOR_x_BREAKER` is read-only. If the turbine levels off lower (max speed = 3,060 + the synchroscope setting), the card asks you to adjust its speed at the synchroscope. |
 | On the grid | The pilot knows it from the **breaker** (`GENERATOR_x_BREAKER`: `True` = open), never from the kW: in the game, a spinning generator that is off the grid already shows some kW. The load rises in a ramp (0.5% of the generator per second, 2 MW/s for 400 MW) up to the **city demand + 2% + the plant's own consumption** (`POWER_FROM_TURBINE_KW` + `POWER_FROM_EXTERNAL_KW`, ≈ 0.3 MW), shared between the turbines on the grid, and never goes below **4% torque** (≈ 16 MW for a 400 MW generator): below ≈ 2%, the game makes the generator drop out. If demand is lower, the card says so; the excess goes to the resistor banks. The game's MSCV only moves **in 1% notches** (≈ 6.4 MW per notch at 73 bar in the reference game: 3% → 19.2 MW, 4% → 25.6 MW, 5% → 31.9 MW). Close to the setpoint, the pilot **picks the notch itself**: the closest to demand + margin among those that keep output **above demand plus the plant's own consumption** (20 MW requested → 4% = 25.6 MW, because 3% = 19.2 MW would leave the city short; the surplus goes to the resistor banks). It only changes notch once output is stable (8 s after the previous change), only goes down if the notch below stays 0.2 MW above demand, goes up one notch if output spends 2 s below demand, and for 10 minutes does not go back to a notch that fell below (no going back and forth). See the "To the notch" line on the card. Before December 18, output was held up to a third of a notch below the target: 19.2 MW for 20 MW requested. The MSCV stops opening if its SG goes below 45 bar. If the core briefly falls below its power temperature, the load is held (no extra load). |
-| Load reduction | On "Shut down" (or during a power reduction), or if the condenser loses its vacuum (5 times faster): the load goes down to the minimum load (4% torque), then the card tells you **to open its breaker**. Once off the grid, the MSCV closes. |
+| Load reduction | On "Shut down" (or during a power reduction), or if the condenser loses its vacuum (5 times faster): the load goes down to the minimum load (4% torque), then the card tells you **to open its breaker**. Once off the grid, the MSCV closes; during a shutdown, the last one keeps its speed to power the pumps. |
 
 - **Bypass and vacuum**: as long as the SMSI is open, the bypass stays open at least in proportion to the SMSI
   (25% for an SMSI at 100%), **even without vacuum**, and holds the pressure: the SMSI takes its steam from that
   line, and without it the vacuum is never made (failure of December 17 at 22:44).
 - **Bypass**: one PID per loop opens it when the SG pressure goes above 65 bar. It stays **closed if the
   condenser does not have its vacuum** (like the real-world ban on sending steam to a condenser without vacuum):
-  the SG vents then take over on overpressure. During a shutdown, once the turbines are off the grid, its
-  setpoint goes down gently until the core reaches its shutdown temperature, and is then held (hot shutdown). A
+  the SG vents then take over on overpressure. During the core cooldown, it opens fully, even
+  without vacuum, as long as the condenser circulation runs: no turbine receives steam any more. A
   message appears if it stays open above 20% with turbines on load: steam is going to the condenser instead of
   the turbines. **In the game, the bypass is served before the turbine** (the output of an SG is capped): wide
   open, it can take all the steam. So **as long as the turbine of its SG is spinning, the bypass stays at 90% at
@@ -745,9 +766,11 @@ cargo run --release
 cargo test --release
 ```
 
-226 tests (224 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
+234 tests (232 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
 
-- **Core and boron**: complete start-up from cold shutdown and shutdown on order, no restart after a SCRAM, preboration,
+- **Core and boron**: complete start-up from cold shutdown and shutdown on order, full shutdown down to a cold core (off
+  the grid, rods, pumps at full speed), with one or three loops, with or without the external supply, cancelled, sped up or resumed after an
+  update, no restart after a SCRAM, preboration,
   reboration and dilution, runaway core, start-up without hunting or power spikes at 700 and 2,000 ppm then holding
   350 °C, core model learned then reused, start-up without `CORE_FACTOR`, steady rods without boron, emergency boration
   above the alarm, automatic SCRAM at 420 °C.

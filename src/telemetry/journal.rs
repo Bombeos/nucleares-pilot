@@ -1138,6 +1138,8 @@ fn settings_changes(old: &Settings, new: &Settings) -> Map<String, Json> {
         let order = match new.rods.request.order {
             Some(CoreOrder::Start) => "démarrer le réacteur",
             Some(CoreOrder::Stop) => "mettre à l'arrêt",
+            Some(CoreOrder::Insert) => "enfoncer les barres sans attendre",
+            Some(CoreOrder::KeepHot) => "arrêter de refroidir",
             None => "aucun",
         };
         changes.insert("ordre.coeur".into(), json!([Json::Null, order]));

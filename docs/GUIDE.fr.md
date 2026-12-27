@@ -191,7 +191,7 @@ langue, pour comparer les parties d'un joueur à l'autre.
 
 | Élément | En AUTO |
 |---|---|
-| Sécurités | Alarme à 390 °C. Enfonce les barres par paliers si le cœur dépasse 400 °C, monte trop vite, ou si le jeu affiche une alarme de température. **SCRAM automatique à 420 °C** (option cochée par défaut, décochable sur la carte du cœur). Pompe GV à fond si un GV se vide. Vanne de décharge du pressuriseur en surpression. Si « Sécurités » est sur OFF, le pilote n'appuie jamais sur le SCRAM : une alerte rouge te demande de le faire. |
+| Sécurités | Alarme à 390 °C. Enfonce les barres par paliers si le cœur dépasse 400 °C, monte trop vite, ou si le jeu affiche une alarme de température. **SCRAM automatique à 420 °C** (option cochée par défaut, décochable sur la carte du cœur). Pompe GV à fond si un GV se vide. Vanne de décharge du pressuriseur en surpression. Prévient quand la centrale n'a plus ni turbine ni alimentation externe. Si « Sécurités » est sur OFF, le pilote n'appuie jamais sur le SCRAM : une alerte rouge te demande de le faire. |
 | Pressuriseur | Le jeu tient déjà la pression avec son thermostat. En plus, en surpression : vanne de refroidissement puis vanne de purge, refermées ensuite. |
 | Pompes primaires | Amène les pompes à la vitesse voulue (50 %), en rampe douce. |
 
@@ -221,7 +221,29 @@ ensuite la procédure. La carte du cœur affiche le programme en cours et un bou
 |---|---|
 | Arrêt | Rien : les barres restent enfoncées. Bouton **« ▶ Démarrer le réacteur »**. |
 | Démarrage et production | 1. **Vérifications** (ordre du jeu) : au moins une pompe primaire en marche ; pour chaque circuit en service, pompe secondaire allumée et GV rempli à 60 % ; pompe de circulation du condenseur en marche ; dose de bore prête si le bore est en AUTO. 2. **Approche de la criticité** : sortie **rapide** jusqu'un peu avant la position d'allumage prévue par le modèle (0,8 % avant, le double tant que le modèle n'a rien appris), puis approche **fine** (0,05 % par seconde) en surveillant `CORE_FACTOR` ; sans `CORE_FACTOR`, paliers de 1 % avec 20 s d'observation comme avant ; si les barres arrivent au maximum sans que le cœur chauffe, le bore (en AUTO) dilue. 3. **Montée en température** : dès que le cœur s'allume, les barres tiennent une **vitesse de chauffe** (0,25 °C/s ≈ 120 °C par heure de jeu, réglable), en ralentissant à l'approche de la cible. 4. **Maintien** (dès la phase « puissance », cible − 20 °C, pour suivre les turbines qui prennent la vapeur) : PID sur la température ; la puissance suit ce que les turbines prélèvent ; à faible puissance (cœur chaud sans turbines), le cœur reste allumé au minimum tant qu'il ne dépasse pas sa cible de 4 °C. Bouton **« ⏹ Mettre à l'arrêt »**. |
-| Mise à l'arrêt | **Baisse progressive** de la température (0,25 °C/s) jusqu'à 280 °C, puis **insertion de toutes les barres**. Le bore remet ensuite la dose d'arrêt. Bouton **« ▶ Annuler et reprendre la production »**. |
+| Mise à l'arrêt | 1. **Découplage** : les barres tiennent la température pendant que les turbines baissent leur charge, et la carte te dit ce que toi seul peux faire (demander l'arrêt de maintenance à la ville, vérifier l'alimentation externe, ouvrir les disjoncteurs). 2. **Insertion de toutes les barres**, d'un coup, dès que la dernière turbine est découplée. Bouton **« ▶ Annuler et reprendre la production »** ; sur la page du cœur, **« Enfoncer les barres sans attendre »** passe l'étape 1. |
+| Refroidissement | Barres enfoncées : pompes primaires, circulation du condenseur et contournement **à 100 %**, GV gardés à leur niveau, jusqu'à ce que le jeu dise le cœur froid (`CORE_TEMP_RESIDUAL`, 55 °C). Tout revient ensuite à sa vitesse normale et le programme repasse à « Arrêt ». Le bore remet la dose d'arrêt. Bouton **« ▶ Démarrer le réacteur »** pour repartir avant la fin ; sur la page du cœur, **« Arrêter de refroidir »** garde le cœur chaud. |
+
+**Pourquoi cet ordre.** Il suit l'arrêt automatique du jeu lui-même :
+
+- **Les pompes d'abord assurées, les barres ensuite.** Les pompes vivent du courant d'une turbine ou de
+  l'**alimentation externe** (interrupteur du panneau de l'alimentation interne, que l'API ne commande pas).
+  Si tu découples la dernière turbine sans elle, les pompes primaires s'effondrent alors que le cœur est
+  allumé (vu dans la partie de référence : de 53 à 3 % en quelques secondes). La **dernière turbine
+  découplée garde donc sa vitesse** et alimente la centrale tant que son GV est au-dessus de 33 bar, le temps
+  d'enfoncer les barres. Si la centrale n'a plus ni turbine ni alimentation externe, les Sécurités le disent.
+- **Pas de baisse lente avant les barres.** Refroidir vite n'abîme rien dans le jeu ; un cœur qu'on laisse
+  allumé continue seulement de chauffer.
+- **Ce que gagne le refroidissement à fond.** En difficulté normale, un cœur éteint perd surtout sa chaleur
+  tout seul, mais les GV, vite plus chauds que lui, la lui rendent. Le contournement et la circulation du
+  condenseur évacuent cette chaleur ; la vitesse des pompes primaires y change peu. En difficulté avancée, le
+  cœur ne perd presque rien tout seul : ce sont les pompes qui le refroidissent. Sur le faux jeu réglé sur la
+  partie de référence (difficulté normale), le cœur est froid 7 min après les barres au lieu de 10 avec un
+  circuit, 12 au lieu de 19 avec trois.
+
+Le refroidissement forcé se décoche dans « Réglages avancés » (un cœur encore chaud redémarre plus vite).
+Le même bouton existe après un SCRAM : **« Refroidir le cœur »** sur la page du cœur. Le pilote ne le fait
+jamais de lui-même. À la fin, le chauffage du pressuriseur, les pompes et l'alimentation restent à toi.
 
 - En prenant la main, le pilote garde l'état trouvé : barres enfoncées → « Arrêt » (il ne
   démarre rien seul) ; réacteur chaud → « Production ».
@@ -231,8 +253,8 @@ ensuite la procédure. La carte du cœur affiche le programme en cours et un bou
   et **ne redémarre jamais tout seul**.
 - Un ordre donné pendant que le cœur est sur OFF est oublié. En ESSAI, la procédure est calculée
   et notée dans le journal, rien n'est envoyé.
-- Réglages : vitesse de chauffe sur la carte ; approche, zones mortes, baisse, température
-  d'insertion finale, PID de la chauffe et du maintien, exigence des pompes primaires, exigence
+- Réglages : vitesse de chauffe sur la carte ; approche, zones mortes, refroidissement
+  après les barres, PID de la chauffe et du maintien, exigence des pompes primaires, exigence
   des GV remplis et de la circulation du condenseur, modèle du cœur dans « Réglages avancés ».
 
 #### Profils de démarrage
@@ -464,16 +486,16 @@ affichées sur la carte :
 | Montée en vitesse | Seulement **en puissance**, pour les circuits **en service**, condenseur **prêt** (circulation + vide établi à 0,1 bar) et GV à 50 bar au moins. Un PID règle l'admission (20 % au plus) pour suivre une rampe de 10 tr/min par seconde jusqu'à 3 060 tr/min, en ralentissant sur la fin pour ne pas dépasser. Le **couple** (`STEAM_TURBINE_x_TORQUE`) encadre l'admission : jamais refermée sous 4 % de couple (dans le jeu, sous ≈ 2 % une turbine ralentit d'un coup), rouverte si le couple passe sous 3 %, et pas plus de **15 % de couple** (réglage « Couple max » de la montée), car l'alternateur découplé produit déjà ≈ 400 MW × couple × vitesse / 3 060, qui ne vont que dans les **bancs de résistances**. Ce couple est aussi **bridé par la capacité des bancs** (voir plus bas) : avec de petits bancs, la turbine monte plus lentement mais sans les dépasser. La consigne de vitesse ne court jamais plus de 100 tr/min devant la turbine. Montée en 5 à 6 minutes environ à ×1 avec de grands bancs, plus longue avec de petits. |
 | À la synchro | La turbine est tenue à 3 060 tr/min ± 10. La carte te dit **« à toi : coupler la turbine n »** : amène le point du synchroscope en haut, puis ferme son disjoncteur. Le pilote ne peut pas le faire : `GENERATOR_x_BREAKER` est en lecture seule. Si la turbine plafonne plus bas (vitesse max = 3 060 + le réglage du synchroscope), la carte te demande de régler sa vitesse au synchroscope. |
 | Couplée | Le pilote le sait par le **disjoncteur** (`GENERATOR_x_BREAKER` : `True` = ouvert), jamais par les kW : dans le jeu, un alternateur découplé qui tourne affiche déjà des kW. La charge monte en rampe (0,5 % de l'alternateur par seconde, 2 MW/s pour 400 MW) jusqu'à la **demande de la ville + 2 % + la consommation de la centrale** (`POWER_FROM_TURBINE_KW` + `POWER_FROM_EXTERNAL_KW`, ≈ 0,3 MW), partagée entre les turbines couplées, et ne descend jamais sous **4 % de couple** (≈ 16 MW pour un alternateur de 400 MW) : sous ≈ 2 %, le jeu fait décrocher l'alternateur. Si la demande est plus basse, la carte le dit ; l'excédent part aux bancs de résistances. La vanne d'admission du jeu ne bouge que **par crans de 1 %** (≈ 6,4 MW par cran à 73 bar dans la partie de référence : 3 % → 19,2 MW, 4 % → 25,6 MW, 5 % → 31,9 MW). Près de la consigne, le pilote **choisit le cran lui-même** : le plus proche de demande + marge parmi ceux qui gardent la production **au-dessus de la demande plus la consommation de la centrale** (20 MW demandés → 4 % = 25,6 MW, car 3 % = 19,2 MW laisserait la ville sous sa demande ; le surplus part aux bancs de résistances). Il ne change de cran qu'une fois la production stable (8 s après le précédent), n'en descend que si le cran du dessous garde 0,2 MW au-dessus de la demande, remonte d'un cran si la production passe 2 s sous la demande, et ne reprend plus pendant 10 minutes un cran qui y est passé (pas d'aller-retour). Ligne « Au cran près » sur la carte. Avant le 18/12, la production était tenue jusqu'à un tiers de cran sous la visée : 19,2 MW pour 20 MW demandés. L'admission n'ouvre plus si son GV passe sous 45 bar. Si le cœur repasse un moment sous sa température de puissance, la charge est tenue (pas de charge en plus). |
-| Baisse | Sur « Mettre à l'arrêt » (ou en baisse de puissance), ou si le condenseur perd son vide (baisse 5 fois plus rapide) : la charge descend à la charge minimale (4 % de couple), puis la carte te dit **d'ouvrir son disjoncteur**. Une fois découplée, l'admission se ferme. |
+| Baisse | Sur « Mettre à l'arrêt » (ou en baisse de puissance), ou si le condenseur perd son vide (baisse 5 fois plus rapide) : la charge descend à la charge minimale (4 % de couple), puis la carte te dit **d'ouvrir son disjoncteur**. Une fois découplée, l'admission se ferme ; pendant une mise à l'arrêt, la dernière garde sa vitesse pour donner du courant aux pompes. |
 
 - **Contournement et vide** : tant que la SMSI est ouverte, le contournement reste ouvert au moins
   au prorata de la SMSI (25 % pour une SMSI à 100 %), **même sans vide**, et tient la pression : la
   SMSI prend sa vapeur sur cette ligne, sans elle le vide ne se fait pas (panne du 17/12 à 22h44).
 - **Contournement** : un PID par boucle l'ouvre quand la pression du GV dépasse 65 bar. Il reste
   **fermé si le condenseur n'a pas son vide** (comme l'interdiction réelle d'envoyer la vapeur à un
-  condenseur sans vide) : les évents des GV prennent alors le relais en surpression. Pendant une mise
-  à l'arrêt, une fois les turbines découplées, sa consigne baisse doucement jusqu'à ce que le cœur
-  atteigne sa température d'arrêt, puis elle est tenue (arrêt à chaud). Une info s'affiche s'il
+  condenseur sans vide) : les évents des GV prennent alors le relais en surpression. Pendant le
+  refroidissement du cœur, il s'ouvre à fond, même sans vide, tant que la circulation du condenseur
+  tourne : aucune turbine ne reçoit plus de vapeur. Une info s'affiche s'il
   reste ouvert à plus de 20 % turbines en charge : de la vapeur part au condenseur au lieu des
   turbines. **Dans le jeu, le contournement se sert avant la turbine** (la sortie d'un GV est
   plafonnée) : grand ouvert, il peut lui prendre toute la vapeur. Donc **tant que la turbine de son
@@ -821,9 +843,10 @@ cargo run --release
 cargo test --release
 ```
 
-226 tests (224 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
+234 tests (232 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
 pendant une heure de jeu, bore par phases avec un démarrage complet depuis l'arrêt à froid,
-démarrage et mise à l'arrêt du cœur sur ordre, pas de redémarrage après un SCRAM, préborication
+démarrage et mise à l'arrêt du cœur sur ordre, arrêt complet jusqu'au cœur froid (découplage, barres, pompes à
+fond), avec un ou trois circuits, avec ou sans alimentation externe, annulé, accéléré ou repris après une mise à jour, pas de redémarrage après un SCRAM, préborication
 et reborication, dilution, emballement du cœur, cœur qui réagit comme dans le vrai jeu (allumage à 96,46 %
 d'insertion, d'après le code du jeu) démarré sans yo-yo ni pic de puissance à 700 et 2000 ppm et
 tenu à 350 °C, modèle du cœur appris puis réutilisé au démarrage suivant, démarrage sans

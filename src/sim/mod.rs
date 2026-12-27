@@ -43,6 +43,12 @@
 //!   l'appoint remplit le condenseur ;
 //! - le pressuriseur réagit à la dilatation de l'eau ; le chauffage est automatique, l'aspersion,
 //!   l'évent et la décharge font baisser la pression ;
+//! - avec [`Sim::with_game_cooling`], le cœur refroidit **comme dans le jeu** (code lu le 27/12/2026,
+//!   calé sur l'arrêt de l'auteur du même jour) : il perd surtout sa chaleur tout seul, les GV gardent
+//!   la leur et la lui rendent tant que leur vapeur n'est pas évacuée, et il reste un peu de chaleur
+//!   résiduelle ;
+//! - sans turbine qui produise ni alimentation externe ([`Sim::external_supply`]), les pompes
+//!   ralentissent de moitié chaque seconde, puis repartent lentement quand le courant revient ;
 //! - des composants peuvent être « améliorés » ([`Upgrades`]) : pompes plus puissantes, turbines plus
 //!   efficaces, dosage du bore plus rapide… comme les améliorations achetées dans le jeu. Les pompes
 //!   annoncent alors une capacité plus grande (COOLANT_*_CIRCULATION_PUMP_x_CAPACITY), comme le jeu.
@@ -94,9 +100,10 @@ pub const ALTERNATOR_MW: f64 = 400.0;
 /// Couple minimal (%) pour qu'une turbine accélère ou tienne sa vitesse (TorqueMinimo de la scène du jeu :
 /// la turbine accélère encore à 2,1 % et chute de 60 tr/min par seconde à 1,9 %, journaux du 17/12).
 pub const TORQUE_MIN: f64 = 2.0;
-/// Le « joueur » simulé découple un alternateur que le pilote a déchargé sous ce couple (%) : le
-/// pilote tient 4 % au moins.
-const PLAYER_DECOUPLE_TORQUE: f64 = 5.5;
+/// Le « joueur » simulé découple un alternateur que le pilote a déchargé sous ce couple (%), alors que
+/// la ville demande plus : le pilote tient 4 % au moins, et l'admission va par crans de 1 % (≈ 1,4 % de
+/// couple à 70 bar).
+const PLAYER_DECOUPLE_TORQUE: f64 = 6.0;
 /// GENERATOR_x_KW au plus ce multiple de la puissance de la vapeur admise (MW) : comme le jeu (travail
 /// de la vapeur qui traverse la turbine), admission fermée = 0 MW même si le couple tarde à retomber.
 const STEAM_KW_CAP: f64 = 1.5;
@@ -109,10 +116,27 @@ const SPIN_DOWN: f64 = 2.0;
 const SPIN_DOWN_MIN: f64 = 0.1;
 /// Alternateur couplé qui perd plus que ça (tr/min) sous le réseau : il décroche (disjoncteur ouvert).
 const STALL_RPM: f64 = 30.0;
+/// Le « joueur » simulé recouple un alternateur qu'il a découplé une fois sa turbine redescendue sous
+/// cette vitesse (tr/min), ou au bout de ce temps (s).
+const RECOUPLE_RPM: f64 = 2000.0;
+const RECOUPLE_S: f64 = 900.0;
 /// Sortie de vapeur max d'un GV (kg/s) : comme le jeu, le contournement se sert en premier.
 const SG_OUTLET_MAX: f64 = 750.0;
 /// Contournement grand ouvert (kg/s par bar) : vers 62 bar, il prend toute la sortie du GV, comme dans le jeu.
 const K_BYPASS: f64 = 12.0;
+/// Refroidissement comme le jeu ([`Sim::with_game_cooling`]), calé sur l'arrêt de l'auteur du 27/12/2026
+/// (un circuit, pompe primaire à fond, contournement presque fermé : 196 → 54 °C en 485 s) : perte du
+/// cœur (MW/°C), chaleur résiduelle (MW), chaleur rendue par un GV plus chaud que le cœur (MW/°C à plein
+/// débit primaire), chaleur gardée par l'eau d'un GV (MW·s/°C par litre).
+const COOLING_LOSS: f64 = 1.4;
+const DECAY_HEAT_MW: f64 = 14.0;
+const UA_BACK: f64 = 2.8;
+const SG_HEAT_PER_L: f64 = 0.0042;
+/// Centrale sans courant : les pompes ralentissent de moitié chaque seconde, puis regagnent ce
+/// nombre de % par seconde quand il revient (27/12 : 53 → 3 % en 5 s, puis 70 s pour remonter).
+const BLACKOUT_RECOVERY: f64 = 0.7;
+/// Batteries de secours : ce qu'elles donnent quand il n'y a rien d'autre (kW).
+const BATTERIES_KW: f64 = 120.0;
 const XENON_TAU: f64 = 1800.0;
 /// Iode et xénon du vrai jeu, par minute de jeu, calés sur les journaux de l'auteur du 17 au
 /// 22/12/2026 : production d'iode 0,92 × CORE_FACTOR, production de xénon selon l'iode, le bore et
@@ -485,12 +509,15 @@ pub struct Sim {
     /// GENERATOR_x_BREAKER (`true` = ouvert), et ne permet pas de le commander par l'API.
     pub breaker_closed: [bool; LOOPS],
     /// « Joueur » simulé : couple un alternateur resté 5 s à 3 060 ± 3 tr/min, et le découple quand le
-    /// pilote l'a déchargé (couplé depuis plus d'une minute, et sous 5,5 % de couple pendant 20 s : le
-    /// pilote tient 4 % au moins). Faux par défaut : les tests manœuvrent eux-mêmes.
+    /// pilote l'a déchargé (couplé depuis plus d'une minute, et sous 6 % de couple pendant 20 s alors que
+    /// la ville demande plus : le pilote tient 4 % au moins). Faux par défaut : les tests manœuvrent eux-mêmes.
     pub auto_couple: bool,
     sync_for: [f64; LOOPS],
     low_load_for: [f64; LOOPS],
     coupled_for: [f64; LOOPS],
+    /// Alternateurs que le « joueur » vient de découpler (instant) : il ne les recouple pas tant qu'ils
+    /// tournent encore (pendant une mise à l'arrêt, le pilote en garde un lancé pour les pompes).
+    let_go: [Option<f64>; LOOPS],
     /// Couplages faits loin de la vitesse de synchro (plus de 10 tr/min d'écart) : à éviter.
     pub bad_syncs: u32,
     /// Déclenchements des turbines (survitesse ou STEAM_TURBINE_TRIP).
@@ -558,6 +585,15 @@ pub struct Sim {
     rod_moving: bool,
     /// Vitesse de chauffe filtrée (pour CORE_STATE_CRITICALITY).
     rate_filtered: f64,
+    /// Température de l'eau de chaque GV, avec le refroidissement du jeu ([`Sim::with_game_cooling`]).
+    game_cooling: Option<[f64; LOOPS]>,
+    /// Interrupteur de l'alimentation externe, manœuvré par le joueur seulement (comme le jeu).
+    pub external_supply: bool,
+    /// Secondes passées sans turbine ni alimentation externe, et les mêmes avec le cœur allumé.
+    pub blackout_s: f64,
+    pub blackout_lit_s: f64,
+    /// Les pompes repartent lentement après une coupure.
+    pumps_recovering: bool,
 }
 
 impl Default for Sim {
@@ -621,6 +657,7 @@ impl Sim {
             sync_for: [0.0; LOOPS],
             low_load_for: [0.0; LOOPS],
             coupled_for: [0.0; LOOPS],
+            let_go: [None; LOOPS],
             bad_syncs: 0,
             trips: 0,
             events: Vec::new(),
@@ -664,6 +701,11 @@ impl Sim {
             rod_dir: 0,
             rod_moving: false,
             rate_filtered: 0.0,
+            game_cooling: None,
+            external_supply: true,
+            blackout_s: 0.0,
+            blackout_lit_s: 0.0,
+            pumps_recovering: false,
         };
         sim.update_demand();
         // Cœur comme le jeu : le bore est calé pour que la puissance d'équilibre sorte des barres à 46,6 %.
@@ -688,6 +730,23 @@ impl Sim {
         self.gc.iodine_pct = iodine_pct;
         self.xenon = xenon_pct / XENON_PCT_NOMINAL;
         self
+    }
+
+    /// Cœur et GV qui refroidissent comme dans le vrai jeu (voir [`COOLING_LOSS`]).
+    pub fn with_game_cooling(mut self) -> Self {
+        self.game_cooling = Some(self.sg_pressure.map(saturation_temp));
+        self
+    }
+
+    /// Une turbine donne son courant à la centrale : couplée, ou découplée mais lancée et chargée par
+    /// les bancs de résistances (comme le jeu, qui prend l'alternateur dès qu'il produit).
+    pub fn supplied_by_turbine(&self) -> bool {
+        (0..LOOPS).any(|i| self.breaker_closed[i] || self.gen_kw[i] >= self.consumption_kw)
+    }
+
+    /// Ni turbine ni alimentation externe.
+    pub fn blackout(&self) -> bool {
+        !self.external_supply && !self.supplied_by_turbine()
     }
 
     /// Xénon en %, comme CORE_XENON_CUMULATIVE (cœur comme le jeu) ; fraction de l'équilibre nominal
@@ -845,7 +904,6 @@ impl Sim {
             self.events.push(format!("Alternateur {} découplé ({:.0} MW)", i + 1, self.gen_kw[i] / 1000.0));
         }
         self.breaker_closed[i] = false;
-        self.gen_kw[i] = 0.0;
     }
 
     /// Déclenchement des turbines : admission fermée d'un coup, alternateurs découplés.
@@ -946,19 +1004,41 @@ impl Sim {
             self.rod_dir = dir;
         }
         self.rod_moving = dir != 0;
+        // Sans courant, les pompes ralentissent ; elles repartent lentement quand il revient.
+        let blackout = self.blackout();
+        if blackout {
+            self.blackout_s += dt;
+            if self.core_factor() > 0.0 {
+                self.blackout_lit_s += dt;
+            }
+            self.pumps_recovering = true;
+            let kept = 0.5_f64.powf(dt);
+            for speed in self.prim_speed.iter_mut().chain(&mut self.sec_speed).chain([&mut self.circ_speed]) {
+                *speed *= kept;
+            }
+        }
+        let pump_rate = |normal: f64| match (blackout, self.pumps_recovering) {
+            (true, _) => 0.0,
+            (false, true) => BLACKOUT_RECOVERY,
+            (false, false) => normal,
+        };
+        let (prim_rate, sec_rate, circ_rate) = (pump_rate(5.0), pump_rate(10.0), pump_rate(5.0));
         for i in 0..LOOPS {
             // Interrupteur du joueur sur arrêt : la pompe s'arrête, quelle que soit sa consigne.
             let prim_target = if self.prim_switch[i] { self.prim_ordered[i] } else { 0.0 };
             let sec_target = if self.sec_pump_on(i) { self.sec_ordered[i] } else { 0.0 };
-            approach(&mut self.prim_speed[i], prim_target, 5.0);
-            approach(&mut self.sec_speed[i], sec_target, 10.0);
+            approach(&mut self.prim_speed[i], prim_target, prim_rate);
+            approach(&mut self.sec_speed[i], sec_target, sec_rate);
             // Les vannes d'admission se ferment vite (comme les servomoteurs des vraies turbines).
             let mscv_rate = if self.mscv_ordered[i] < self.mscv[i] { 25.0 } else { 5.0 };
             approach(&mut self.mscv[i], self.mscv_ordered[i], mscv_rate);
             approach(&mut self.bypass[i], self.bypass_ordered[i], self.bypass_rate);
         }
         let circ_target = if self.circ_switch { self.circ_ordered } else { 0.0 };
-        approach(&mut self.circ_speed, circ_target, 5.0);
+        approach(&mut self.circ_speed, circ_target, circ_rate);
+        if !blackout && (0..LOOPS).all(|i| !self.prim_switch[i] || (self.prim_speed[i] - self.prim_ordered[i]).abs() < 0.5) {
+            self.pumps_recovering = false;
+        }
         self.spray.step(dt);
         self.vent.step(dt);
         self.relief.step(dt);
@@ -1014,12 +1094,20 @@ impl Sim {
         let mut q = [0.0; LOOPS];
         for i in 0..LOOPS {
             let flow = (self.prim_speed[i] / 100.0 * up.primary_pumps[i]).max(0.0);
-            let tsat = 100.0 * self.sg_pressure[i].max(1.0).powf(0.25);
             let wet = (self.sg_liquid[i] / 5000.0).min(1.0);
-            q[i] = UA * flow.powf(0.8) * (self.core_temp - tsat).max(0.0) * wet;
+            q[i] = match &self.game_cooling {
+                None => UA * flow.powf(0.8) * (self.core_temp - saturation_temp(self.sg_pressure[i])).max(0.0) * wet,
+                Some(water) => {
+                    let gap = self.core_temp - water[i];
+                    (if gap > 0.0 { UA } else { UA_BACK }) * flow.powf(0.8) * gap * wet
+                }
+            };
             q_total += q[i];
         }
-        let loss = 0.01 * (self.core_temp - 20.0);
+        let loss = match self.game_cooling {
+            None => 0.01 * (self.core_temp - 20.0),
+            Some(_) => COOLING_LOSS * (self.core_temp - 20.0) - DECAY_HEAT_MW,
+        };
         self.prev_core_temp = self.core_temp;
         self.core_temp += (self.power_th - q_total - loss) / CORE_HEAT_CAPACITY * dt;
         let core_rate = (self.core_temp - self.prev_core_temp) / dt;
@@ -1031,8 +1119,6 @@ impl Sim {
         let mut bypass_steam = 0.0;
         let mut feed_total = 0.0;
         for i in 0..LOOPS {
-            let steam = q[i] / H_FG;
-            self.sg_steam[i] = steam;
             let p = self.sg_pressure[i];
             // Comme le jeu : sortie du GV plafonnée, le contournement se sert en premier, la turbine
             // prend le reste.
@@ -1040,7 +1126,22 @@ impl Sim {
             let out_bypass = (self.bypass_k[i] * self.bypass[i] / 100.0 * p).min(outlet_max);
             let out_turbine = (self.mscv_k[i] * self.mscv[i] / 100.0 * p).min(outlet_max - out_bypass);
             let out_vent = if self.sg_vent[i] { K_VENT * (p - 1.0).max(0.0) } else { 0.0 };
-            self.sg_pressure[i] = (p + (steam - out_turbine - out_bypass - out_vent) / SG_STEAM_CAPACITY * dt).max(1.0);
+            let steam = match &mut self.game_cooling {
+                None => {
+                    let steam = q[i] / H_FG;
+                    self.sg_pressure[i] = (p + (steam - out_turbine - out_bypass - out_vent) / SG_STEAM_CAPACITY * dt).max(1.0);
+                    steam
+                }
+                // L'eau du GV garde sa chaleur : il s'en évapore ce qui sort, et sa pression suit sa température.
+                Some(water) => {
+                    let steam = if water[i] > 100.0 { out_turbine + out_bypass + out_vent } else { 0.0 };
+                    let stored = (self.sg_liquid[i] * SG_HEAT_PER_L).max(5.0);
+                    water[i] = (water[i] + (q[i] - steam * H_FG) / stored * dt).max(20.0);
+                    self.sg_pressure[i] = (water[i] / 100.0).powi(4).max(1.0);
+                    steam
+                }
+            };
+            self.sg_steam[i] = steam;
             let feed = if self.cond_volume > 1000.0 { self.sec_speed[i] / 100.0 * FEED_MAX * up.sec_pumps[i] } else { 0.0 };
             let drain = self.sg_drain[i].position / 100.0 * DRAIN_MAX;
             self.sg_liquid[i] = (self.sg_liquid[i] + (feed - steam - drain) * dt).clamp(0.0, SG_CAPACITY);
@@ -1142,8 +1243,12 @@ impl Sim {
     /// Le « joueur » du faux jeu : couple un alternateur tenu à la vitesse de synchro, et découple
     /// celui que le pilote a déchargé.
     fn simulated_player(&mut self, dt: f64) {
+        let short_of_demand = self.grid_mw() < self.demand_mw - 2.0;
         for i in 0..LOOPS {
-            if !self.breaker_closed[i] && (self.rpm[i] - SYNC_RPM).abs() <= 3.0 {
+            if self.rpm[i] < RECOUPLE_RPM || self.let_go[i].is_some_and(|at| self.time - at > RECOUPLE_S) {
+                self.let_go[i] = None;
+            }
+            if !self.breaker_closed[i] && self.let_go[i].is_none() && (self.rpm[i] - SYNC_RPM).abs() <= 3.0 {
                 self.sync_for[i] += dt;
                 if self.sync_for[i] >= 5.0 {
                     self.close_breaker(i);
@@ -1152,10 +1257,12 @@ impl Sim {
                 self.sync_for[i] = 0.0;
             }
             self.coupled_for[i] = if self.breaker_closed[i] { self.coupled_for[i] + dt } else { 0.0 };
-            if self.breaker_closed[i] && self.coupled_for[i] > 60.0 && self.torque[i] < PLAYER_DECOUPLE_TORQUE {
+            let unloaded = self.torque[i] < PLAYER_DECOUPLE_TORQUE && short_of_demand;
+            if self.breaker_closed[i] && self.coupled_for[i] > 60.0 && unloaded {
                 self.low_load_for[i] += dt;
                 if self.low_load_for[i] >= 20.0 {
                     self.open_breaker(i);
+                    self.let_go[i] = Some(self.time);
                 }
             } else {
                 self.low_load_for[i] = 0.0;
@@ -1182,9 +1289,11 @@ impl Sim {
         } else if let Some(c) = self.resistor_capacity_mw {
             n("RES_ABSORPTION_CAPACITY_MW", c);
         }
-        let coupled = self.breaker_closed.iter().any(|&b| b);
-        n("POWER_FROM_TURBINE_KW", if coupled { self.consumption_kw } else { 0.0 });
-        n("POWER_FROM_EXTERNAL_KW", if coupled { 0.0 } else { self.consumption_kw });
+        let turbine = self.supplied_by_turbine();
+        n("POWER_FROM_TURBINE_KW", if turbine { self.consumption_kw } else { 0.0 });
+        n("POWER_FROM_EXTERNAL_KW", if turbine || !self.external_supply { 0.0 } else { self.consumption_kw });
+        n("EMERGENCY_BATTERIES_POWER_OUTPUT_KW", if self.blackout() { BATTERIES_KW } else { 0.0 });
+        n("EMERGENCY_GENERATOR_POWER_OUTPUT_KW", 0.0);
         n("CORE_TEMP_MAX", 550.0);
         n("CORE_TEMP_MIN", 55.0);
         n("CORE_PRESSURE", self.pz_pressure);
@@ -1269,7 +1378,8 @@ impl Sim {
             n(&format!("COOLANT_SEC_{i}_LIQUID_VOLUME"), self.sg_liquid[i]);
             n(&format!("COOLANT_SEC_{i}_VOLUME"), self.sg_liquid[i] + 2000.0);
             n(&format!("COOLANT_SEC_{i}_PRESSURE"), self.sg_pressure[i]);
-            n(&format!("COOLANT_SEC_{i}_TEMPERATURE"), 100.0 * self.sg_pressure[i].max(1.0).powf(0.25));
+            let water = self.game_cooling.map_or_else(|| saturation_temp(self.sg_pressure[i]), |water| water[i]);
+            n(&format!("COOLANT_SEC_{i}_TEMPERATURE"), water);
             n(&format!("STEAM_GEN_{i}_EVAPORATED"), self.sg_steam[i]);
             n(&format!("STEAM_GEN_{i}_OUTLET"), self.sg_outlet[i]);
             n(&format!("STEAM_GEN_{i}_INLET"), self.sg_inlet[i]);
@@ -1286,6 +1396,8 @@ impl Sim {
             v.insert(name.to_string(), Value::Bool(x));
         };
         b("CORE_IMMINENT_FUSION", self.core_temp > 540.0);
+        // Comme le jeu : vrai quand le combustible est froid (54,2 °C au dernier relevé du 27/12).
+        b("CORE_TEMP_RESIDUAL", self.core_temp < 55.0);
         b("CORE_STEAM_PRESENT", self.core_temp > self.game_alarm_temp - 8.0);
         b("CORE_HIGH_STEAM_PRESENT", self.core_temp > self.game_alarm_temp + 15.0);
         b("CONDENSER_CIRCULATION_PUMP_SWITCH", self.circ_switch);
@@ -1518,6 +1630,11 @@ impl Sim {
         }
         Ok(())
     }
+}
+
+/// Température d'ébullition de l'eau d'un GV à cette pression (°C).
+fn saturation_temp(bar: f64) -> f64 {
+    100.0 * bar.max(1.0).powf(0.25)
 }
 
 /// Pression de vapeur saturante de l'eau (bar), formule de Tetens.

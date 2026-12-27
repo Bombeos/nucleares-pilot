@@ -414,6 +414,9 @@ impl CondenserLoop {
         let mut rep = SubsystemReport::new(Subsystem::Condenser);
         let program = match ph {
             _ if !in_service => text!("Centrale froide, aucun circuit en service : condenseur laissé au joueur"),
+            Phase::Shutdown if ctx.cooling => {
+                text!("Refroidissement du cœur : circulation à fond, vide tenu tant que les GV donnent de la vapeur")
+            }
             Phase::Shutdown | Phase::Unknown if steam.admission || steam.hot => {
                 text!("Arrêt à chaud : vide tenu, la chaleur résiduelle part en vapeur au condenseur")
             }
@@ -490,7 +493,10 @@ impl CondenserLoop {
         // Vapeur des GV au contournement pendant que la SMSI fait le vide : c'est la procédure du jeu
         // (la SMSI prend sa vapeur sur cette ligne), pas une anomalie. Vers une turbine, si.
         let smsi_open = c.ejector_startup_ordered.is_some_and(|o| o >= 1.0);
-        let steam_without_vacuum = steam.to_turbine || (steam.admission && !(smsi_open && circ_running != Some(false)));
+        // Refroidissement du cœur, contournement à fond : la vapeur se condense aussi sans vide, sur l'eau
+        // de circulation (fin du refroidissement : plus assez de pression pour les éjecteurs).
+        let expected = (smsi_open || ctx.cooling) && circ_running != Some(false);
+        let steam_without_vacuum = steam.to_turbine || (steam.admission && !expected);
         if self.steam_no_vacuum.check(steam_without_vacuum && no_vacuum, ctx.clock, 10.0) {
             ctx.alert(
                 Level::Warning,
@@ -581,6 +587,15 @@ impl CondenserLoop {
         if in_service {
             ctx.out.switch(Subsystem::Condenser, CIRC_SWITCH, true, c.circ_switch, ctx.clock);
             match (c.temperature, c.circ_ordered) {
+                // Cœur à refroidir : à fond. Le PID reprendra de là, au réglage de température habituel.
+                (temp, _) if ctx.cooling => {
+                    self.circ.configure(s.circ_gains.compensated(ctx.factors.condenser), s.circ_min_speed, 100.0, Some(5.0), Some(5.0));
+                    self.circ.reset(100.0);
+                    self.sp_eff = temp;
+                    self.circ_ready = temp.is_some();
+                    ctx.out.number(Subsystem::Condenser, CIRC_SPEED, 100.0, 0.5, ctx.clock);
+                    rep.line(text!("Ordre circulation"), text!("en marche, 100 % pour refroidir le cœur"));
+                }
                 (Some(temp), Some(ordered)) => {
                     // Pompe améliorée (facteur à la main) : PID adouci d'autant.
                     self.circ.configure(s.circ_gains.compensated(ctx.factors.condenser), s.circ_min_speed, 100.0, Some(5.0), Some(5.0));

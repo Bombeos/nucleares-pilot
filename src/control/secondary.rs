@@ -463,7 +463,8 @@ impl SteamGenLoop {
             } else {
                 s.min_speed
             };
-            let hi = if ph == Phase::Shutdown && !producing { s.fill_max_speed } else { s.max_speed };
+            // (Refroidissement du cœur : le contournement à fond emporte beaucoup d'eau, il faut la rendre.)
+            let hi = if ph == Phase::Shutdown && !producing && !ctx.cooling { s.fill_max_speed } else { s.max_speed };
 
             if !usable {
                 // Pompe qui ne démarre pas (le joueur doit l'allumer) : au moins 1 % demandé, pour

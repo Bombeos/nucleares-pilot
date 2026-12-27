@@ -157,6 +157,10 @@ pub struct KeyValues {
     pub phase: PhaseInfo,
     /// Programme du cœur (arrêt, démarrage et production, mise à l'arrêt) ; `None` si le cœur est sur OFF.
     pub core_program: Option<CoreProgram>,
+    /// Mise à l'arrêt : barres encore dehors, en attente du découplage des turbines par le joueur.
+    pub core_waits_for_breaker: bool,
+    /// Le cœur est froid (le jeu le dit, voir [`Plant::core_cold`]).
+    pub core_cold: Option<bool>,
     /// Turbines déclenchées (survitesse), en attente du réarmement par le joueur.
     pub turbine_tripped: bool,
     /// Poste électrique : bancs de résistances (max, branché, absorbé) et transformateurs.
@@ -195,6 +199,9 @@ pub struct Ctx<'a> {
     pub core: &'a CoreView,
     /// Capacité de la centrale lue dans le jeu (alternateurs, circuits, bancs) : base des réglages en MW.
     pub capacity: &'a PlantCapacity,
+    /// Cœur à refroidir au plus vite après un arrêt ([`reactor::RodsLoop::cooling`]) : pompes,
+    /// circulation du condenseur et contournement à fond.
+    pub cooling: bool,
     pub out: &'a mut Outbox,
     pub alerts: &'a mut Vec<Alert>,
 }
@@ -555,6 +562,7 @@ impl Pilot {
                         factors,
                         core: &core,
                         capacity: &capacity,
+                        cooling: false,
                         out: &mut self.outbox,
                         alerts: &mut alerts,
                     };
@@ -581,6 +589,7 @@ impl Pilot {
                 factors,
                 core: &core,
                 capacity: &capacity,
+                cooling: false,
                 out: &mut self.outbox,
                 alerts: &mut alerts,
             };
@@ -594,6 +603,7 @@ impl Pilot {
             }
         };
         let rods_report = self.rods.step(&mut ctx, e[Subsystem::Rods.index()], &phase, &overrides_for(Subsystem::Rods));
+        ctx.cooling = e[Subsystem::Rods.index()] && self.rods.cooling();
         let core_stable = temp_rate.is_some_and(|r| r.abs() <= settings.boron.max_temp_rate) && !self.rods.is_waiting();
         let boron_report =
             self.boron.step(&mut ctx, e[Subsystem::Boron.index()], &phase, core_stable, &overrides_for(Subsystem::Boron), &forecast);
@@ -664,6 +674,8 @@ impl Pilot {
             game_alarms: plant.game_alarms.clone(),
             phase,
             core_program,
+            core_waits_for_breaker: core_program == Some(CoreProgram::Stop) && self.rods.waits_for_breaker(),
+            core_cold: plant.core_cold(),
             turbine_tripped: e[Subsystem::Turbine.index()] && self.turbine.tripped(),
             grid: self.grid.gauge(),
             gauges: Gauges::read(&plant, settings),
@@ -736,6 +748,7 @@ impl Pilot {
                     factors: self.components.factors(),
                     core: &core,
                     capacity: &capacity,
+                    cooling: false,
                     out: &mut self.outbox,
                     alerts: &mut alerts,
                 };

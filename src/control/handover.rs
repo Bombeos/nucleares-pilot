@@ -6,7 +6,8 @@
 //!
 //! Chaque automatisme repart sans à-coup des valeurs du jeu, comme après une coupure de la liaison.
 //! Trois choses ne se voient pas dans ces valeurs et sont transmises :
-//! - une mise à l'arrêt du cœur en cours (sinon le pilote remonterait en puissance) ;
+//! - une mise à l'arrêt ou un refroidissement du cœur en cours (sinon le pilote remonterait en
+//!   puissance, ou laisserait le cœur chaud) ;
 //! - un démarrage ordonné alors que les barres sont encore enfoncées (sinon il serait oublié) ;
 //! - le fait de venir de la puissance (sinon une baisse passerait pour un démarrage, et le bore diluerait).
 
@@ -21,6 +22,8 @@ use crate::telemetry::journal::{code, mode_name};
 /// Ordre au cœur à reprendre, dans le relais.
 const CORE_START: &str = "demarrage";
 const CORE_STOP: &str = "arret";
+/// Barres déjà en train de s'enfoncer : le nouveau pilote ne les ressort pas pour attendre un découplage.
+const CORE_INSERT: &str = "insertion";
 
 /// Des textes plutôt que les types du code : l'ancien et le nouveau programme n'ont pas la même
 /// version, ce que le nouveau ne connaît pas est ignoré (l'élément reste sur OFF).
@@ -63,7 +66,10 @@ impl Handover {
             handover.from_power = matches!(key.phase.phase, Phase::Power | Phase::Lowering);
             if modes.is_active(Subsystem::Rods) {
                 handover.core = match key.core_program {
-                    Some(CoreProgram::Stop) => Some(CORE_STOP.into()),
+                    Some(CoreProgram::Stop) if key.core_waits_for_breaker => Some(CORE_STOP.into()),
+                    Some(CoreProgram::Stop) => Some(CORE_INSERT.into()),
+                    // Cœur arrêté et encore chaud : le même ordre reprend le refroidissement.
+                    Some(CoreProgram::Cooldown) => Some(CORE_STOP.into()),
                     // Seulement barres enfoncées : au-delà, le pilote voit le démarrage lui-même, et un
                     // SCRAM pendant le relais ne doit pas être suivi d'un redémarrage.
                     Some(CoreProgram::Run) if key.phase.phase == Phase::Shutdown => Some(CORE_START.into()),
@@ -85,6 +91,7 @@ impl Handover {
         match self.core.as_deref() {
             Some(CORE_START) => settings.rods.order(CoreOrder::Start),
             Some(CORE_STOP) => settings.rods.order(CoreOrder::Stop),
+            Some(CORE_INSERT) => settings.rods.order(CoreOrder::Insert),
             _ => {}
         }
     }

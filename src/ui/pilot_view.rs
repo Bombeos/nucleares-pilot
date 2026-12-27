@@ -10,7 +10,7 @@ use eframe::egui::{self, RichText};
 use crate::lang::{self, tr};
 use super::{theme, widgets};
 use crate::control::settings::{Adapt, Adaptation, BoolStyle, DecimalStyle};
-use crate::control::{CoreProgram, Outcome, PilotReport, Settings, Subsystem};
+use crate::control::{CoreOrder, CoreProgram, Outcome, PilotReport, Settings, Subsystem};
 use crate::pid::PidGains;
 use crate::telemetry::JournalStatus;
 
@@ -312,18 +312,53 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
     });
 }
 
-/// Programme du cœur en cours. Les ordres (démarrer, mettre à l'arrêt) sont des boutons en haut de la page.
-fn core_program(ui: &mut egui::Ui, s: &Settings, report: Option<&PilotReport>) {
+fn cooling_hint() -> &'static str {
+    tr!("Pompes primaires, circulation du condenseur et contournement à fond jusqu'à ce que le jeu dise le cœur froid \
+         (55 °C). Sans cela, il refroidit de lui-même, plus lentement ; encore chaud, il redémarre plus vite.")
+}
+
+/// Programme du cœur en cours. L'ordre principal du moment (démarrer, mettre à l'arrêt) est un bouton en
+/// haut de la page ; l'ordre d'à côté, quand il y en a un, est ici.
+fn core_program(ui: &mut egui::Ui, s: &mut Settings, report: Option<&PilotReport>) {
     ui.label(tr!("Programme"));
-    let (text, color) = match report.and_then(|r| r.key.core_program) {
+    let key = report.map(|r| &r.key);
+    let (text, color) = match key.and_then(|k| k.core_program) {
         Some(CoreProgram::Shutdown) => (tr!("à l'arrêt"), theme::BLUE),
         Some(CoreProgram::Run) => (tr!("démarrage et production"), theme::GREEN),
         Some(CoreProgram::Stop) => (tr!("mise à l'arrêt en cours"), theme::AMBER),
+        Some(CoreProgram::Cooldown) => (tr!("refroidissement du cœur en cours"), theme::BLUE),
         None if s.modes.is_active(Subsystem::Rods) => (tr!("en attente des mesures du jeu…"), theme::MUTED),
         None => (tr!("passe le cœur en ESSAI ou AUTO pour lui donner un ordre"), theme::MUTED),
     };
     ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
     ui.end_row();
+    let order = key.and_then(|k| match k.core_program? {
+        CoreProgram::Stop if k.core_waits_for_breaker => Some((
+            tr!("Enfoncer les barres sans attendre"),
+            CoreOrder::Insert,
+            tr!("N'attend plus que les turbines soient découplées. À éviter si une turbine donne seule du courant aux \
+                 pompes : branche d'abord l'alimentation externe"),
+        )),
+        CoreProgram::Shutdown if k.core_cold == Some(false) => Some((
+            tr!("Refroidir le cœur"),
+            CoreOrder::Stop,
+            cooling_hint(),
+        )),
+        CoreProgram::Cooldown => Some((
+            tr!("Arrêter de refroidir"),
+            CoreOrder::KeepHot,
+            tr!("Pompes et condenseur reviennent à leur vitesse normale, barres enfoncées. Le cœur refroidit encore de \
+                 lui-même, plus lentement"),
+        )),
+        _ => None,
+    });
+    if let Some((text, order, hint)) = order {
+        ui.label("");
+        if ui.add(widgets::tinted_button(text, theme::FIELD, theme::IVORY)).on_hover_text(hint).clicked() {
+            s.rods.order(order);
+        }
+        ui.end_row();
+    }
 }
 
 /// Événement « Demande totale » du jeu : Non, Auto ou Forcé, et la limite de production.
@@ -499,16 +534,9 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             gains(ui, tr!("  PID de la chauffe (CORE_FACTOR par °C/s)"), &mut x.heatup_power_gains);
             ui.label(group(tr!("Mise à l'arrêt")));
             ui.end_row();
-            row(ui, tr!("  Vitesse de baisse"), &mut x.cooldown_rate, 0.01..=5.0, 0.01, " °C/s", tr!("Baisse progressive de la température avant d'enfoncer les barres"));
-            row(
-                ui,
-                tr!("  Toutes les barres enfoncées sous"),
-                &mut x.shutdown_temp,
-                20.0..=700.0,
-                1.0,
-                " °C",
-                tr!("Fin de la baisse : le pilote enfonce alors toutes les barres"),
-            );
+            ui.label(tr!("  Après les barres"));
+            ui.checkbox(&mut x.cool_down, tr!("refroidir le cœur jusqu'à froid")).on_hover_text(cooling_hint());
+            ui.end_row();
             ui.label(group(tr!("Régulateur")));
             ui.end_row();
             gains(ui, tr!("PID de la température (CORE_FACTOR par °C)"), &mut x.power_gains);
@@ -1066,6 +1094,14 @@ mod tests {
         let narrowest = ((widgets::TWO_COLUMNS_MIN_WIDTH - widgets::GAP) / 2.0).floor() - 2.0 * widgets::CARD_MARGIN;
         let mut settings = Settings::default();
         let report = crate::ui::sample_report(&settings);
+        // Le cœur a un deuxième bouton pendant un arrêt : un état pour chacun.
+        let core_states = [(CoreProgram::Stop, true), (CoreProgram::Cooldown, false), (CoreProgram::Shutdown, false)].map(|(program, waits)| {
+            let mut report = report.clone();
+            report.key.core_program = Some(program);
+            report.key.core_waits_for_breaker = waits;
+            report.key.core_cold = Some(false);
+            report
+        });
         // Toutes les largeurs en français, la plus étroite dans les autres langues.
         let in_french = [458.0, 540.0, 610.0, 760.0, 940.0].map(|inner| (Lang::French, inner));
         for (lang, inner) in Lang::offered().map(|lang| (lang, narrowest)).chain(in_french) {
@@ -1090,6 +1126,14 @@ mod tests {
                         setpoints(&mut child, sub, &mut settings, Some(&report));
                         advanced(&mut child, sub, &mut settings);
                         widths[sub.index()] = child.min_rect().width();
+                    }
+                    for (n, report) in core_states.iter().enumerate() {
+                        let zone = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(inner, f32::INFINITY));
+                        let layout = egui::Layout::top_down(egui::Align::LEFT);
+                        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("arrêt", n)).max_rect(zone).layout(layout));
+                        setpoints(&mut child, Subsystem::Rods, &mut settings, Some(report));
+                        let width = &mut widths[Subsystem::Rods.index()];
+                        *width = width.max(child.min_rect().width());
                     }
                 });
                 output.drop_without_applying_deltas();

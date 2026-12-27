@@ -32,7 +32,11 @@
 //!    son admission ([`BYPASS_HEADROOM`]).
 //! 5. **Baisse de charge** : à la mise à l'arrêt du cœur (ou en baisse), ou si le condenseur perd son
 //!    vide, la charge descend en rampe jusqu'au minimum, puis le pilote demande au joueur d'ouvrir le
-//!    disjoncteur ; l'admission se ferme ensuite et la turbine ralentit.
+//!    disjoncteur ; l'admission se ferme ensuite et la turbine ralentit. Exception, pendant une mise à
+//!    l'arrêt : la **dernière** turbine découplée garde sa vitesse et alimente la centrale jusqu'à ce que
+//!    son GV n'ait plus assez de pression ([`HOUSE_MIN_BAR`]). Le jeu prend le courant des pompes sur les
+//!    turbines, couplées ou non ; le 27/12, l'admission refermée au découplage a coupé les pompes
+//!    primaires quelques secondes, cœur encore allumé (alimentation externe pas branchée).
 //!
 //! - **Perte de charge** (disjoncteur ouvert en charge) : admission refermée d'un coup, contournement
 //!   ouvert d'autant pour garder la vapeur, turbine retenue à la vitesse de synchro pour un nouveau couplage.
@@ -48,9 +52,9 @@
 //!   ouvert au moins au prorata de la SMSI ([`super::condenser::smsi_bypass_floor`]) et tient la
 //!   pression, vide établi ou non, comme l'autopilote du jeu (GV à 35-40 bar au contournement pendant
 //!   le remplissage de la rétention). Sans cela, turbines et condenseur s'attendaient : partie du
-//!   17/12 à 22h44, GV à 80 bar, SMSI à 100 %, vapeur motrice 0, vide jamais fait. Pendant une mise à
-//!   l'arrêt, turbines découplées, sa consigne baisse doucement jusqu'à ce que le cœur atteigne sa
-//!   température d'arrêt, puis elle est tenue (arrêt à chaud).
+//!   17/12 à 22h44, GV à 80 bar, SMSI à 100 %, vapeur motrice 0, vide jamais fait. Cœur à refroidir
+//!   après un arrêt ([`super::reactor::RodsLoop::cooling`]) : il s'ouvre à fond et le reste, vide ou
+//!   non, tant que la circulation du condenseur tourne.
 //! - Si le cœur repasse un moment sous sa température de puissance, une turbine lancée ou couplée
 //!   continue (charge tenue) : seule une vraie baisse ou un arrêt la fait décharger.
 //! - Une turbine décochée « en service » est laissée au joueur : le pilote n'y touche plus.
@@ -148,14 +152,9 @@ const STEP_SPEED: f64 = 0.05;
 const STEP_BYPASS: f64 = 0.5;
 /// Vitesse du contournement (%/s) en régulation (il s'ouvre d'un coup sur une perte de charge).
 const BYPASS_RATE: f64 = 5.0;
-/// Mise à l'arrêt : le contournement baisse sa consigne de pression à cette vitesse (bar/s) tant que
-/// le cœur est au-dessus de sa température d'arrêt (moins cette marge, °C), puis la tient (arrêt à
-/// chaud). Sans cela, la vapeur tenue à la pression de production garde le cœur trop chaud pour que
-/// les barres finissent de rentrer. Jamais sous ce plancher (bar).
-const COOLDOWN_BAR_S: f64 = 0.2;
-const COOLDOWN_MARGIN_C: f64 = 3.0;
-const COOLDOWN_FLOOR_BAR: f64 = 20.0;
-const COOLDOWN_LEAD_BAR: f64 = 3.0;
+/// Mise à l'arrêt : la dernière turbine découplée alimente la centrale tant que son GV est au-dessus de
+/// cette pression (bar). Dans le jeu, une turbine n'a plus de couple sous 30 bar.
+const HOUSE_MIN_BAR: f64 = 33.0;
 /// Alerte si le contournement reste ouvert à plus de ce pourcentage, turbines en charge, depuis ce temps (s).
 const DUMPING_PCT: f64 = 20.0;
 const DUMPING_S: f64 = 120.0;
@@ -909,8 +908,8 @@ pub struct TurbineLoop {
     rearm_seq: u64,
     trip_sent: bool,
     drift: DriftWatch,
-    /// Consigne de pression du contournement pendant une mise à l'arrêt (bar).
-    stop_pressure: Option<f64>,
+    /// Mise à l'arrêt : turbine découplée gardée à sa vitesse pour alimenter la centrale.
+    house: Option<usize>,
     /// Contournement grand ouvert alors que les turbines sont en charge.
     dumping: DriftWatch,
     /// Alternateur découplé qui produit alors que les bancs de résistances n'absorbent rien (ou moins).
@@ -1009,7 +1008,12 @@ impl TurbineLoop {
             || c.pressure.is_some_and(|pr| pr > cs.vacuum_lost_pressure)
             || circ == Some(false);
         let cond_lost = self.condenser_lost.check(cond_bad, clock, CONDENSER_LOST_S);
-        let dump_ok = !cond_bad;
+        // Cœur à refroidir : la vapeur se condense aussi sans vide, sur l'eau de circulation.
+        let cooling = ctx.cooling;
+        let dump_ok = !cond_bad || (cooling && circ != Some(false));
+        // Contournement à fond : une fois les barres enfoncées si une turbine alimente encore les pompes
+        // (il lui prendrait sa vapeur, cœur encore allumé).
+        let flush = cooling && (core == Some(CoreProgram::Cooldown) || self.house.is_none());
         // La SMSI fait (ou tient) le vide avec la vapeur des GV, qu'elle prend sur la ligne du
         // contournement : il reste ouvert au moins à ce plancher, et tient la pression même sans vide.
         let smsi_floor = super::condenser::smsi_bypass_floor(c, cs);
@@ -1022,31 +1026,8 @@ impl TurbineLoop {
         // de puissance (la vapeur prise par les turbines le refroidit) : on ne l'arrête que sur une
         // vraie baisse ou un arrêt. En attendant, la charge est tenue, sans en prendre davantage.
         let keep_running = !stopping && matches!(ph, Phase::Power | Phase::Startup);
-        // Consigne de pression du contournement : celle de production, abaissée pendant un arrêt
-        // jusqu'à ce que le cœur atteigne sa température d'arrêt (puis tenue : arrêt à chaud).
-        // On ne commence qu'une fois les turbines découplées, sans jamais descendre à plus de
-        // quelques bars sous la pression réelle, ni refroidir plus vite que la baisse prévue du cœur.
-        let sg_pressure = p.loops.iter().filter_map(|l| l.sg_pressure).fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))));
-        let decoupled = self.units.iter().all(|u| !matches!(u.step, TurbineStep::Loaded | TurbineStep::Unloading));
-        self.stop_pressure = if stopping {
-            let mut sp = self.stop_pressure.unwrap_or(s.steam_pressure_max).min(s.steam_pressure_max);
-            let stop_temp = settings.rods.shutdown_temp.min(settings.rods.target_temp) - COOLDOWN_MARGIN_C;
-            let hot = p.core_temp.is_some_and(|t| t > stop_temp);
-            let cooling_fast = ctx.temp_rate.is_some_and(|r| r < -settings.rods.cooldown_rate);
-            if let Some(pressure) = sg_pressure
-                && hot
-                && decoupled
-                && !cooling_fast
-            {
-                sp = (sp.min(pressure + 1.0) - COOLDOWN_BAR_S * dt)
-                    .max(pressure - COOLDOWN_LEAD_BAR)
-                    .max(COOLDOWN_FLOOR_BAR.min(s.steam_pressure_max));
-            }
-            Some(sp)
-        } else {
-            None
-        };
-        let dump_pressure = self.stop_pressure.unwrap_or(s.steam_pressure_max);
+        // Pression tenue par le contournement (cœur à refroidir : aucune, il s'ouvre à fond).
+        let dump_pressure = s.steam_pressure_max;
         let max_mw = p.max_output_mw.unwrap_or(10_000.0);
         // Consommation de la centrale : le jeu la prend sur la production avant la ville.
         let consumption_max = CONSUMPTION_MAX_MW.max(CONSUMPTION_MAX_SHARE * cap.installed_mw.unwrap_or(0.0));
@@ -1172,6 +1153,8 @@ impl TurbineLoop {
 
         let program = if core == Some(CoreProgram::Stop) && matches!(ph, Phase::Power | Phase::Startup) {
             text!("Mise à l'arrêt du cœur : baisse de charge, puis découplage par toi")
+        } else if cooling {
+            text!("Refroidissement du cœur : contournement à fond, la vapeur des GV emporte la chaleur au condenseur")
         } else {
             match ph {
                 Phase::Shutdown | Phase::Unknown => {
@@ -1389,6 +1372,18 @@ impl TurbineLoop {
         let mut no_banks: Vec<usize> = Vec::new();
         let mut one_at_a_time: Vec<usize> = Vec::new();
 
+        // Mise à l'arrêt, plus aucune turbine couplée : une turbine découplée peut garder sa vitesse pour
+        // alimenter la centrale. Une fois le cœur arrêté, celle qui le fait continue tant qu'elle a de
+        // la vapeur. Son surplus part aux bancs de résistances : il en faut.
+        let house_ok = (matches!(core, Some(CoreProgram::Stop | CoreProgram::Cooldown))
+            || (core == Some(CoreProgram::Shutdown) && self.house.is_some()))
+            && !p.any_coupled()
+            && !cond_lost
+            && resistor_cap.is_none_or(|cap| cap >= 1.0);
+        if !house_ok {
+            self.house = None;
+        }
+
         // --- Transitions de chaque turbine.
         for i in 0..LOOPS {
             let l = &p.loops[i];
@@ -1403,6 +1398,16 @@ impl TurbineLoop {
             let in_service = s.in_service.get(i).copied().unwrap_or(true) && l.in_service;
             let pressure_roll = l.sg_pressure.is_some_and(|x| x >= s.roll_pressure);
             let pressure_hold = l.sg_pressure.is_some_and(|x| x >= s.min_steam_pressure);
+            // Alimente la centrale pendant l'arrêt : une seule, lancée, avec assez de vapeur.
+            let house_rpm = if self.house == Some(i) { 0.5 * s.sync_rpm } else { s.sync_rpm - SYNC_ZONE_RPM };
+            let feeds = house_ok
+                && in_service
+                && self.house.is_none_or(|h| h == i)
+                && rpm >= house_rpm
+                && l.sg_pressure.is_some_and(|x| x >= HOUSE_MIN_BAR);
+            if self.house == Some(i) && !feeds {
+                self.house = None;
+            }
             if !in_service {
                 u.step = TurbineStep::Player;
                 u.last_mw = mw;
@@ -1437,7 +1442,7 @@ impl TurbineLoop {
                     if l.coupled {
                         u.enter_loaded(mw, opening, s);
                         u.note = Some((text!("couplée par toi : prise de charge"), clock + NOTE_S));
-                    } else if !keep_running || cond_lost || !pressure_hold {
+                    } else if (!keep_running || cond_lost || !pressure_hold) && !feeds {
                         u.step = TurbineStep::Stopped;
                     } else if (rpm - s.sync_rpm).abs() <= s.sync_band {
                         // Dans le jeu, une turbine découplée plafonne à sa vitesse max : elle peut
@@ -1450,7 +1455,7 @@ impl TurbineLoop {
                 }
                 TurbineStep::Loaded | TurbineStep::Unloading => {
                     if !l.coupled {
-                        let retained = u.step == TurbineStep::Loaded && keep_running && !cond_lost && pressure_hold;
+                        let retained = feeds || (u.step == TurbineStep::Loaded && keep_running && !cond_lost && pressure_hold);
                         // Admission de tenue : celle qui donne ≈ HOLD_TORQUE de couple (le couple suit
                         // à peu près l'admission), pour rester à la vitesse de synchro sans s'emballer.
                         // Découplée, son courant part aux bancs de résistances : moins s'ils sont petits.
@@ -1484,7 +1489,11 @@ impl TurbineLoop {
                     }
                 }
             }
+            if feeds && matches!(u.step, TurbineStep::Rolling | TurbineStep::Synchronizing) {
+                self.house = Some(i);
+            }
         }
+        let house = self.house;
 
         let turbines_list = |list: &[usize]| {
             let names: Vec<Text> = list.iter().map(|n| Text::raw(n.to_string())).collect();
@@ -1648,6 +1657,7 @@ impl TurbineLoop {
                         if u.speed_sp >= s.sync_rpm - s.sync_band
                             && clock - u.steady.1 >= STEADY_S
                             && (rpm - s.sync_rpm).abs() > s.sync_band
+                            && house != Some(i)
                             && l.torque.is_some_and(|t| t >= GAME_TORQUE_MIN)
                         {
                             actions.push(text!("régler la vitesse de la turbine {n} au synchroscope ({rpm:.0} tr/min)"));
@@ -1929,7 +1939,7 @@ impl TurbineLoop {
                 if bypass_ceiling < TURNING_BYPASS_MAX - 0.5 {
                     yielding.push(text!("{bypass_ceiling:.0} % au plus pour la turbine {n}"));
                 }
-                if gv_high && uses_steam {
+                if gv_high && uses_steam && !cooling {
                     ctx.alerts.push(super::Alert {
                         level: Level::Info,
                         subsystem: Subsystem::Turbine,
@@ -1954,7 +1964,13 @@ impl TurbineLoop {
                             pid.reset(l.bypass_actual.unwrap_or(0.0));
                             u.bypass_ready = true;
                         }
-                        let b = if dump_ok || raising {
+                        let b = if dump_ok && flush {
+                            // À fond, à la vitesse de la vanne ; le PID suit pour reprendre de là ensuite.
+                            u.bypass_kick = None;
+                            let open = (pid.output().unwrap_or(0.0) + BYPASS_RATE * dt).min(bypass_ceiling);
+                            pid.track(open);
+                            open
+                        } else if dump_ok || raising {
                             if dump_ok && let Some(kick) = u.bypass_kick.take() {
                                 pid.reset(kick.max(pid.output().unwrap_or(0.0)));
                             }
@@ -1986,7 +2002,7 @@ impl TurbineLoop {
             }
 
             // Au joueur de coupler.
-            if step == TurbineStep::Synchronizing && (rpm - s.sync_rpm).abs() <= s.sync_band {
+            if step == TurbineStep::Synchronizing && (rpm - s.sync_rpm).abs() <= s.sync_band && house != Some(i) {
                 actions.push(text!("coupler la turbine {n}"));
                 ctx.alerts.push(super::Alert {
                     level: Level::Info,
@@ -2015,6 +2031,8 @@ impl TurbineLoop {
                 text!("circuit pas en service")
             } else if step == TurbineStep::Loaded && td_on {
                 text!("couplée, Demande totale : produit au maximum")
+            } else if house == Some(i) {
+                text!("découplée, garde sa vitesse pour donner du courant aux pompes pendant l'arrêt")
             } else {
                 step.label()
             };
@@ -2084,11 +2102,8 @@ impl TurbineLoop {
                         bypass_text.joined(", ")
                     )
                 } else if dump_ok {
-                    if dump_pressure < s.steam_pressure_max - 0.5 {
-                        text!(
-                            "tient les GV sous {dump_pressure:.0} bar (abaissée pour refroidir le cœur jusqu'à sa température d'arrêt) : {}{smsi_text}",
-                            bypass_text.joined(", ")
-                        )
+                    if flush {
+                        text!("à fond pour refroidir le cœur : {}", bypass_text.joined(", "))
                     } else {
                         text!("tient les GV sous {:.0} bar : {}{smsi_text}", s.steam_pressure_max, bypass_text.joined(", "))
                     }

@@ -3,6 +3,7 @@
 //! - Pompes : amenées à la vitesse voulue en rampe douce (COOLANT_CORE_CIRCULATION_PUMP_x_ORDERED_SPEED).
 //!   Pompe améliorée (capacité annoncée plus grande) : au choix du joueur, vitesse visée divisée par
 //!   le facteur pour garder le débit d'origine (voir [`super::components`]).
+//!   Cœur à refroidir après un arrêt ([`super::reactor::RodsLoop::cooling`]) : toutes à fond.
 //! - Pressuriseur : le chauffage n'est pas commandable (le jeu le gère). Le pilote ne peut donc
 //!   que faire baisser la pression : aspersion (spray) puis évent quand elle dépasse la pression de
 //!   service, avec hystérésis ; ensuite les vannes sont rendues au jeu (VALVE_OFF).
@@ -77,8 +78,14 @@ impl PrimaryLoop {
         let mut adapted = Vec::new();
         for &i in &managed {
             let factor = ctx.factors.primary_pumps[i];
-            let target = if keep_flow { (s.speed / factor).clamp(0.0, 100.0) } else { s.speed };
-            if (target - s.speed).abs() > 0.05 {
+            let target = if ctx.cooling {
+                100.0
+            } else if keep_flow {
+                (s.speed / factor).clamp(0.0, 100.0)
+            } else {
+                s.speed
+            };
+            if !ctx.cooling && (target - s.speed).abs() > 0.05 {
                 adapted.push(text!("pompe {} à {target:.0} % (×{factor:.2})", i + 1));
             }
             let current = self.sp_eff[i].or(p.primary[i].ordered).unwrap_or(target);
@@ -86,7 +93,14 @@ impl PrimaryLoop {
             self.sp_eff[i] = Some(next);
             ctx.out.number(Subsystem::Primary, &pump_var(i), next, 0.5, ctx.clock);
         }
-        rep.line(text!("Consigne"), text!("{:.0} % (rampe {:.1} %/s)", s.speed, s.ramp));
+        rep.line(
+            text!("Consigne"),
+            if ctx.cooling {
+                text!("100 % pour refroidir le cœur (rampe {:.1} %/s), puis {:.0} %", s.ramp, s.speed)
+            } else {
+                text!("{:.0} % (rampe {:.1} %/s)", s.speed, s.ramp)
+            },
+        );
         if !adapted.is_empty() {
             rep.line(text!("Pompes améliorées"), text!("débit d'origine gardé : {}", adapted.joined(", ")));
         }

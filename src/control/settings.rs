@@ -88,7 +88,8 @@ impl Subsystem {
                 text!("Conduit le cœur comme dans une vraie centrale, sur ton ordre : au démarrage, retrait des barres par \
                  paliers jusqu'à ce que le cœur chauffe, puis montée en température à vitesse limitée ; en puissance, \
                  maintien de la température (le réacteur suit la vapeur tirée par les turbines) ; à la mise à l'arrêt, \
-                 baisse progressive puis insertion de toutes les barres. Il ne redémarre jamais seul après un arrêt.")
+                 attend que tu aies découplé les turbines, enfonce toutes les barres, puis refroidit le cœur avec pompes et \
+                 condenseur à fond. Il ne redémarre jamais seul après un arrêt.")
             }
             Subsystem::Boron => {
                 text!("Suit la phase, comme dans une vraie centrale : à l'arrêt, prépare la dose de bore ; au démarrage, \
@@ -212,8 +213,13 @@ impl Default for CommandSettings {
 pub enum CoreOrder {
     /// Démarrer le réacteur (ou annuler une mise à l'arrêt en cours).
     Start,
-    /// Mise à l'arrêt progressive.
+    /// Mise à l'arrêt : attend que les turbines soient découplées, enfonce toutes les barres, puis
+    /// refroidit. Cœur déjà arrêté mais encore chaud : le refroidit.
     Stop,
+    /// Mise à l'arrêt sans attendre le découplage : toutes les barres enfoncées tout de suite.
+    Insert,
+    /// Arrêter le refroidissement et rester à l'arrêt, cœur chaud.
+    KeepHot,
 }
 
 /// Dernier ordre donné au cœur, numéroté : le pilote applique chaque numéro une seule fois.
@@ -304,10 +310,10 @@ pub struct RodsSettings {
     /// Démarrage : PID de la vitesse de chauffe. Sa sortie est la chaleur demandée au cœur
     /// (CORE_FACTOR) par °C/s d'écart, que le modèle du cœur traduit en position des barres.
     pub heatup_power_gains: PidGains,
-    /// Mise à l'arrêt : vitesse de baisse de la température avant l'insertion finale (°C/s).
-    pub cooldown_rate: f64,
-    /// Mise à l'arrêt : température sous laquelle toutes les barres sont enfoncées (°C).
-    pub shutdown_temp: f64,
+    /// Mise à l'arrêt : une fois les barres enfoncées, refroidir le cœur jusqu'à ce que le jeu le dise
+    /// froid (pompes primaires, circulation du condenseur et contournement à fond). Décoché : le cœur
+    /// refroidit de lui-même, prêt à repartir.
+    pub cool_down: bool,
     /// Pendant une rampe (chauffe ou baisse), la consigne ne s'écarte jamais de plus de cet écart
     /// de la température réelle : si le cœur ne suit pas, la rampe l'attend (°C).
     pub ramp_lead: f64,
@@ -378,8 +384,7 @@ impl Default for RodsSettings {
             startup_profile: StartupProfile::Slow,
             heatup_rate: 0.25,
             heatup_power_gains: PidGains { kp: 0.2, ki: 0.06, kd: 0.0, d_filter_s: 4.0 },
-            cooldown_rate: 0.25,
-            shutdown_temp: 280.0,
+            cool_down: true,
             ramp_lead: 10.0,
             approach_margin: 0.8,
             approach_fast_rate: 2.0,
@@ -1227,7 +1232,6 @@ impl Settings {
         r.rod_min_interval_s = r.rod_min_interval_s.clamp(0.0, 120.0);
         r.onset_margin = r.onset_margin.clamp(0.1, 20.0);
         r.heatup_rate = r.heatup_rate.max(0.01);
-        r.cooldown_rate = r.cooldown_rate.max(0.01);
         r.ramp_lead = r.ramp_lead.max(1.0);
         r.approach_increment = r.approach_increment.clamp(0.2, 50.0);
         r.approach_wait_s = r.approach_wait_s.max(0.0);

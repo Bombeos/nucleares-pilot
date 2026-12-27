@@ -539,12 +539,62 @@ impl LoopTracker {
     }
 }
 
+/// Cœur froid sous cette température (°C), si le jeu ne donne pas CORE_TEMP_MIN.
+pub const COLD_CORE_C: f64 = 55.0;
+/// Une source qui donne moins que ça (kW) ne donne rien.
+const SUPPLY_MIN_KW: f64 = 0.5;
+
+/// Courant de la centrale (pompes, vannes, salle de commande), source par source (kW). Le jeu le prend
+/// dans cet ordre : les turbines (couplées ou non), les groupes électrogènes, les batteries, puis
+/// l'alimentation extérieure pour ce qui manque, seulement si le joueur l'a branchée (interrupteur à clé
+/// du panneau d'alimentation interne). L'API ne donne pas cet interrupteur : à 0 kW, on ne sait pas s'il
+/// est coupé, ou si la centrale n'en a simplement pas besoin.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct InternalSupply {
+    pub turbine_kw: Option<f64>,
+    pub external_kw: Option<f64>,
+    pub diesel_kw: Option<f64>,
+    pub battery_kw: Option<f64>,
+}
+
+impl InternalSupply {
+    fn gives(kw: Option<f64>) -> bool {
+        kw.is_some_and(|kw| kw > SUPPLY_MIN_KW)
+    }
+
+    /// L'alimentation extérieure donne du courant : elle est donc branchée.
+    pub fn on_external(&self) -> bool {
+        Self::gives(self.external_kw)
+    }
+
+    /// Ni turbine, ni alimentation extérieure : la centrale vit sur ses secours, ou n'a plus rien.
+    /// `None` si le jeu ne donne pas ces deux sources.
+    pub fn on_backup(&self) -> Option<bool> {
+        (self.turbine_kw.is_some() && self.external_kw.is_some())
+            .then(|| !Self::gives(self.turbine_kw) && !Self::gives(self.external_kw))
+    }
+
+    /// Les groupes électrogènes donnent du courant.
+    pub fn on_diesel(&self) -> bool {
+        Self::gives(self.diesel_kw)
+    }
+
+    /// Les batteries donnent du courant.
+    pub fn on_battery(&self) -> bool {
+        Self::gives(self.battery_kw)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Plant {
     /// Vitesse du jeu (GAME_SIM_SPEED) : 1 en vitesse normale, 0 en pause, 3 à ×3 ; `None` si absente.
     pub sim_speed: Option<f64>,
     pub core_temp: Option<f64>,
     pub core_temp_max: Option<f64>,
+    /// CORE_TEMP_MIN : sous cette température (55 °C chez l'auteur), le jeu dit le cœur froid.
+    pub core_temp_min: Option<f64>,
+    /// CORE_TEMP_RESIDUAL : le jeu dit le cœur froid (combustible à sa température résiduelle).
+    pub core_temp_residual: Option<bool>,
     pub core_pressure: Option<f64>,
     pub core_pressure_max: Option<f64>,
     pub core_imminent_fusion: bool,
@@ -609,6 +659,8 @@ pub struct Plant {
     /// POWER_FROM_EXTERNAL_KW (prise au réseau extérieur), dans les mêmes unités que GENERATOR_x_KW
     /// (≈ 320 kW le 17/12). Le jeu la prend sur la production avant la ville.
     pub plant_consumption_mw: Option<f64>,
+    /// D'où vient ce courant, source par source.
+    pub supply: InternalSupply,
     pub condenser: CondenserState,
     /// Dernier tableau des vannes lu (partagé, pas recopié à chaque lecture).
     pub valves: Arc<ValvePanel>,
@@ -688,6 +740,8 @@ impl Plant {
             sim_speed: num(values, "GAME_SIM_SPEED").filter(|s| *s >= 0.0),
             core_temp: num(values, "CORE_TEMP"),
             core_temp_max: num(values, "CORE_TEMP_MAX"),
+            core_temp_min: num(values, "CORE_TEMP_MIN").filter(|t| *t > 0.0),
+            core_temp_residual: flag(values, "CORE_TEMP_RESIDUAL"),
             core_pressure: num(values, "CORE_PRESSURE"),
             core_pressure_max: num(values, "CORE_PRESSURE_MAX"),
             core_imminent_fusion: flag(values, "CORE_IMMINENT_FUSION").unwrap_or(false),
@@ -734,6 +788,12 @@ impl Plant {
                 (None, None) => None,
                 (a, b) => Some((a.unwrap_or(0.0).max(0.0) + b.unwrap_or(0.0).max(0.0)) / 1000.0),
             },
+            supply: InternalSupply {
+                turbine_kw: num(values, "POWER_FROM_TURBINE_KW"),
+                external_kw: num(values, "POWER_FROM_EXTERNAL_KW"),
+                diesel_kw: num(values, "EMERGENCY_GENERATOR_POWER_OUTPUT_KW"),
+                battery_kw: num(values, "EMERGENCY_BATTERIES_POWER_OUTPUT_KW"),
+            },
             condenser: CondenserState {
                 // Le jeu donne un rapport 0-1 (0,998 = 99,8 %) : converti en %.
                 vacuum: num(values, "CONDENSER_VACUUM").map(|v| (v * 100.0).clamp(0.0, 100.0)),
@@ -767,6 +827,22 @@ impl Plant {
             l.in_service = l.installed && reason.is_some();
         }
         plant
+    }
+
+    /// Le cœur est-il froid ? Le jeu le dit (CORE_TEMP_RESIDUAL) ; à défaut, sa température sous
+    /// CORE_TEMP_MIN ([`COLD_CORE_C`] si le jeu ne la donne pas). `None` si rien n'est lisible.
+    pub fn core_cold(&self) -> Option<bool> {
+        self.core_temp_residual.or_else(|| self.core_temp.map(|t| t < self.cold_temp()))
+    }
+
+    /// Température sous laquelle le cœur est froid (°C).
+    pub fn cold_temp(&self) -> f64 {
+        self.core_temp_min.unwrap_or(COLD_CORE_C)
+    }
+
+    /// Une turbine est couplée au réseau.
+    pub fn any_coupled(&self) -> bool {
+        self.loops.iter().any(|l| l.turbine_installed && l.coupled)
     }
 
     /// Ce qui montre, à cet instant, qu'un circuit est en service ; `None` s'il est à l'arrêt.

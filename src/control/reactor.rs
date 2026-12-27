@@ -23,8 +23,20 @@
 //!     Rapide), sans toucher à la limite anti-pic de puissance.
 //!   - **Puissance** : PID sur la température du cœur. Comme les turbines prennent la vapeur demandée
 //!     par le réseau, tenir la température revient à suivre la demande.
-//!   - **Mise à l'arrêt** : baisse progressive de la température (consigne en rampe), puis insertion
-//!     de toutes les barres. Le réacteur repasse alors en « Arrêt ».
+//!   - **Mise à l'arrêt** : comme l'arrêt automatique du jeu (CAutocontrolApagado, lu le 27/12/2026).
+//!     1. Les barres tiennent la température pendant que les turbines descendent à leur charge
+//!        minimale et que le joueur les découple (le disjoncteur est en lecture seule dans l'API). Il
+//!        peut passer cette attente ([`CoreOrder::Insert`]).
+//!     2. Toutes les barres sont enfoncées d'un coup. Le pilote baissait avant la température en
+//!        rampe, cœur allumé : 280 s de fission en plus pour rien (journal du 27/12). Refroidir vite
+//!        n'abîme rien dans le jeu, et la chaleur résiduelle est faible devant celle que le cœur a
+//!        gardée (≈ 9 °C sur 300 en difficulté normale).
+//!     3. **Refroidissement** ([`CoreProgram::Cooldown`]), si l'option est cochée : pompes primaires,
+//!        circulation du condenseur et contournement à fond ([`RodsLoop::cooling`], suivi par ces
+//!        automatismes) jusqu'à ce que le jeu dise le cœur froid (CORE_TEMP_RESIDUAL, 55 °C). Le
+//!        réacteur repasse alors en « Arrêt ». Après un SCRAM, le même ordre d'arrêt lance le
+//!        refroidissement seul ; le pilote ne le fait jamais de lui-même (un cœur chaud redémarre plus
+//!        vite), et [`CoreOrder::KeepHot`] l'arrête en route.
 //!
 //!   Contre le « claquement » des barres : la chaleur demandée monte d'au plus 0,1 par s (le jeu
 //!   compte un pic de puissance, qui fait produire plus d'iode puis de xénon, au-delà de +0,5 d'un
@@ -62,10 +74,6 @@ pub const FILTER_VAR: &str = "CHEM_BORON_FILTER_ORDERED_SPEED";
 
 /// Durée d'affichage d'un événement du cœur (arrêt imprévu, fin de mise à l'arrêt…), en s de jeu.
 const NOTE_S: f64 = 120.0;
-/// Mise à l'arrêt : insertion finale dès que le cœur est à moins de cet écart de la température visée (°C).
-const FINAL_MARGIN: f64 = 2.0;
-/// Mise à l'arrêt : insertion finale si les barres sont au plus bas permis depuis ce temps (s).
-const FLOOR_S: f64 = 60.0;
 /// Montée en température : un retard du cœur sur la rampe est rattrapé en environ ce temps (s).
 const CATCH_UP_S: f64 = 60.0;
 /// Fin de la montée en température : le maintien prend le relais à moins de cet écart de la cible (°C).
@@ -125,8 +133,10 @@ pub enum CoreProgram {
     Shutdown,
     /// Démarrage, puis production.
     Run,
-    /// Mise à l'arrêt en cours.
+    /// Mise à l'arrêt en cours : découplage des turbines, puis insertion des barres.
     Stop,
+    /// Barres enfoncées, refroidissement du cœur en cours.
+    Cooldown,
 }
 
 impl CoreProgram {
@@ -135,6 +145,7 @@ impl CoreProgram {
             CoreProgram::Shutdown => text!("Arrêt"),
             CoreProgram::Run => text!("Démarrage et production"),
             CoreProgram::Stop => text!("Mise à l'arrêt"),
+            CoreProgram::Cooldown => text!("Refroidissement"),
         }
     }
 }
@@ -152,10 +163,12 @@ enum Step {
     HeatUp,
     /// Maintien de la température visée.
     Regulate,
-    /// Mise à l'arrêt : consigne en rampe descendante.
-    PowerDown,
+    /// Mise à l'arrêt : température tenue, le temps que les turbines soient découplées.
+    Unload,
     /// Mise à l'arrêt : insertion de toutes les barres.
     FinalInsertion,
+    /// Barres enfoncées : pompes, condenseur et contournement à fond jusqu'au cœur froid.
+    Cooling,
 }
 
 impl Step {
@@ -166,14 +179,15 @@ impl Step {
             Step::Approach => text!("approche de la criticité"),
             Step::HeatUp => text!("montée en température"),
             Step::Regulate => text!("maintien de la température (la puissance suit les turbines)"),
-            Step::PowerDown => text!("baisse progressive de la température"),
+            Step::Unload => text!("température tenue, en attente du découplage des turbines"),
             Step::FinalInsertion => text!("insertion de toutes les barres"),
+            Step::Cooling => text!("barres enfoncées, pompes et condenseur à fond"),
         }
     }
 
     /// Étapes où le PID tient la température du cœur.
     fn uses_pid(self) -> bool {
-        matches!(self, Step::HeatUp | Step::Regulate | Step::PowerDown)
+        matches!(self, Step::HeatUp | Step::Regulate | Step::Unload)
     }
 }
 
@@ -237,7 +251,12 @@ pub struct RodsLoop {
     last_phase: Phase,
     drift: DriftWatch,
     fast_heat: DriftWatch,
-    at_floor: DriftWatch,
+    /// Mise à l'arrêt : température tenue en attendant le découplage des turbines (°C).
+    hold_temp: f64,
+    /// Température du cœur au début du refroidissement (°C), pour l'avancement affiché.
+    cool_from: f64,
+    /// Refroidir une fois les barres enfoncées (lu dans les réglages à chaque cycle).
+    cool_down: bool,
     /// Événement à signaler : niveau, message, heure de fin (horloge du pilote).
     note: Option<(Level, Text, f64)>,
 }
@@ -259,7 +278,9 @@ impl Default for RodsLoop {
             last_phase: Phase::Unknown,
             drift: DriftWatch::default(),
             fast_heat: DriftWatch::default(),
-            at_floor: DriftWatch::default(),
+            hold_temp: 0.0,
+            cool_from: 0.0,
+            cool_down: false,
             note: None,
         }
     }
@@ -276,6 +297,22 @@ impl RodsLoop {
     /// Programme en cours (`None` tant que le pilote n'a pas pris la main).
     pub fn program(&self) -> Option<CoreProgram> {
         self.program
+    }
+
+    /// Le cœur est à refroidir au plus vite : insertion finale des barres (si le refroidissement doit
+    /// suivre), puis refroidissement. Les pompes primaires, la circulation du condenseur, le
+    /// contournement et l'eau des GV se mettent alors à fond.
+    pub fn cooling(&self) -> bool {
+        match self.step {
+            Step::Cooling => true,
+            Step::FinalInsertion => self.cool_down,
+            _ => false,
+        }
+    }
+
+    /// Mise à l'arrêt en attente du découplage des turbines par le joueur.
+    pub fn waits_for_breaker(&self) -> bool {
+        self.step == Step::Unload
     }
 
     /// PID des barres, pour le journal : sa sortie est la chaleur demandée au cœur (CORE_FACTOR) ;
@@ -321,8 +358,10 @@ impl RodsLoop {
             self.last_cmd = None;
             self.want = None;
         }
+        if step == Step::Cooling {
+            self.cool_from = temp;
+        }
         self.step = step;
-        self.at_floor.reset();
         self.fast_heat.reset();
     }
 
@@ -365,21 +404,46 @@ impl RodsLoop {
         };
 
         // 2. Ordres du joueur.
+        self.cool_down = s.cool_down;
+        let cold = p.core_cold();
         match (order, program) {
-            (Some(CoreOrder::Start), CoreProgram::Shutdown | CoreProgram::Stop) => {
+            (Some(CoreOrder::Start), CoreProgram::Shutdown | CoreProgram::Stop | CoreProgram::Cooldown) => {
                 program = CoreProgram::Run;
                 let step = match self.step {
-                    // Mise à l'arrêt annulée pendant la baisse : le PID garde la main et remonte.
-                    Step::PowerDown => Step::Regulate,
+                    // Mise à l'arrêt annulée avant l'insertion : le PID garde la main.
+                    Step::Unload => Step::Regulate,
                     _ => run_step(phase),
                 };
                 self.goto(step, temp, ext);
             }
-            (Some(CoreOrder::Stop), CoreProgram::Run) => {
+            (Some(CoreOrder::Stop), CoreProgram::Run) if phase.phase != Phase::Shutdown => {
                 program = CoreProgram::Stop;
-                let target = s.shutdown_temp.min(s.target_temp);
-                let step = if self.step.uses_pid() && temp > target + FINAL_MARGIN { Step::PowerDown } else { Step::FinalInsertion };
+                let step = if self.step.uses_pid() && p.any_coupled() { Step::Unload } else { Step::FinalInsertion };
+                if step == Step::Unload {
+                    // Température tenue où elle est, même en pleine montée (dont le PID est un autre).
+                    self.hold_temp = temp.min(s.target_temp);
+                    if self.step == Step::HeatUp {
+                        self.pid = Pid::new(PidGains::default(), 0.0, 1.0);
+                        self.sp_eff = Some(temp);
+                    }
+                }
                 self.goto(step, temp, ext);
+            }
+            (Some(CoreOrder::Insert), CoreProgram::Run | CoreProgram::Stop) if phase.phase != Phase::Shutdown => {
+                program = CoreProgram::Stop;
+                self.goto(Step::FinalInsertion, temp, ext);
+            }
+            // Barres déjà enfoncées (démarrage pas encore commencé, SCRAM, arrêt sans
+            // refroidissement) : il ne reste qu'à refroidir, si le cœur est encore chaud.
+            (Some(CoreOrder::Stop | CoreOrder::Insert), CoreProgram::Run | CoreProgram::Shutdown) => {
+                let asked = order == Some(CoreOrder::Stop) && program == CoreProgram::Shutdown;
+                let cool = cold == Some(false) && (asked || s.cool_down);
+                program = if cool { CoreProgram::Cooldown } else { CoreProgram::Shutdown };
+                self.goto(if cool { Step::Cooling } else { Step::Idle }, temp, ext);
+            }
+            (Some(CoreOrder::KeepHot), CoreProgram::Cooldown) => {
+                program = CoreProgram::Shutdown;
+                self.goto(Step::Idle, temp, ext);
             }
             _ => {}
         }
@@ -397,14 +461,28 @@ impl RodsLoop {
                         clock,
                     );
                 }
+                CoreProgram::Stop if s.cool_down && cold == Some(false) => {
+                    program = CoreProgram::Cooldown;
+                    self.goto(Step::Cooling, temp, ext);
+                }
                 CoreProgram::Stop => {
                     program = CoreProgram::Shutdown;
                     self.goto(Step::Idle, temp, ext);
                     self.notify(Level::Info, text!("Mise à l'arrêt terminée : toutes les barres sont enfoncées"), clock);
                 }
+                CoreProgram::Cooldown if cold == Some(true) => {
+                    program = CoreProgram::Shutdown;
+                    self.goto(Step::Idle, temp, ext);
+                    self.notify(
+                        Level::Info,
+                        text!("Arrêt à froid terminé : cœur à {temp:.0} °C, barres enfoncées. Pompes et condenseur reviennent à \
+                         leur vitesse normale ; tu peux maintenant les éteindre dans le jeu, comme le chauffage du pressuriseur"),
+                        clock,
+                    );
+                }
                 _ => {}
             }
-        } else if program == CoreProgram::Shutdown {
+        } else if matches!(program, CoreProgram::Shutdown | CoreProgram::Cooldown) {
             // Le joueur a sorti les barres lui-même : c'est un démarrage, le pilote prend la suite.
             program = CoreProgram::Run;
             self.goto(run_step(phase), temp, ext);
@@ -420,6 +498,10 @@ impl RodsLoop {
             // Le cœur s'allume (le jeu annonce de la chaleur) ou chauffe : fin de l'approche, la
             // montée en température prend le relais depuis la position atteinte.
             self.goto(Step::HeatUp, temp, ext);
+        }
+        // Turbines découplées, ou sécurité qui enfonce déjà les barres : plus rien à attendre.
+        if self.step == Step::Unload && (!p.any_coupled() || ov.rods_max_extraction.is_some()) {
+            self.goto(Step::FinalInsertion, temp, ext);
         }
 
         rep.line(text!("Programme"), text!("{} : {}", program.label(), self.step.label()));
@@ -451,13 +533,22 @@ impl RodsLoop {
                 self.apply_safety_only(ctx, ov, &mut rep, LoopState::Waiting(blockers.joined(" ; ")));
             }
             Step::Approach => self.approach(ctx, ext, ov, &mut rep),
-            Step::HeatUp | Step::Regulate | Step::PowerDown => self.regulate(ctx, phase, temp, ext, ov, &mut rep),
+            Step::HeatUp | Step::Regulate | Step::Unload => {
+                self.regulate(ctx, phase, temp, ext, ov, &mut rep);
+                if self.step == Step::Unload {
+                    before_insertion(ctx, &mut rep);
+                }
+            }
             Step::FinalInsertion => {
                 let game = Plant::extraction_to_game(0.0, inserted_100);
                 ctx.out.number(Subsystem::Rods, RODS_VAR, game, 0.1, clock);
                 self.last_cmd = Some(0.0);
                 rep.line(text!("Ordre envoyé"), text!("{} (toutes les barres)", pos_text(0.0, inserted_100)));
                 rep.state = LoopState::Active;
+            }
+            Step::Cooling => {
+                self.cooling_lines(ctx, temp, &mut rep);
+                self.apply_safety_only(ctx, ov, &mut rep, LoopState::Active);
             }
         }
         model_lines(ctx, &mut rep);
@@ -471,6 +562,35 @@ impl RodsLoop {
             }
         }
         rep
+    }
+
+    /// Refroidissement : où il en est, et ce que le joueur doit faire lui-même.
+    fn cooling_lines(&self, ctx: &mut Ctx, temp: f64, rep: &mut SubsystemReport) {
+        let p = ctx.plant;
+        let goal = p.cold_temp();
+        // Le cœur perd sa chaleur d'autant moins vite qu'il est froid : pas de durée annoncée.
+        let done = (100.0 * (self.cool_from - temp) / (self.cool_from - goal).max(1.0)).clamp(0.0, 100.0);
+        rep.line(text!("Refroidissement"), text!("{temp:.0} °C → {goal:.0} °C ({done:.0} %), {}", show(ctx.temp_rate, 2, "°C/s")));
+        // Les éléments laissés sur OFF ne suivent pas : le joueur les règle lui-même.
+        let by_hand: Vec<Text> = [
+            (Subsystem::Primary, text!("pompes primaires à 100 %")),
+            (Subsystem::SteamGen, text!("eau des GV")),
+            (Subsystem::Turbine, text!("contournement à 100 %")),
+            (Subsystem::Condenser, text!("circulation du condenseur à 100 %")),
+        ]
+        .into_iter()
+        .filter(|(sub, _)| !ctx.settings.modes.is_active(*sub))
+        .map(|(_, what)| what)
+        .collect();
+        if !by_hand.is_empty() {
+            let todo = by_hand.joined(", ");
+            rep.line(text!("À toi"), text!("{todo} (sur OFF : le pilote n'y touche pas)"));
+            ctx.alert(
+                Level::Info,
+                Subsystem::Rods,
+                text!("Refroidissement du cœur : à toi de régler {todo} (sur OFF), ou passe-les en AUTO"),
+            );
+        }
     }
 
     /// Ce qui empêche de sortir les barres pour démarrer. `before_start` : vérifications faites
@@ -721,7 +841,7 @@ impl RodsLoop {
         let heatup_rate = settings.startup().heatup_rate;
         let (target, rate_up, rate_down) = match self.step {
             Step::HeatUp => (s.target_temp, heatup_rate, s.temp_ramp),
-            Step::PowerDown => (s.shutdown_temp.min(s.target_temp), s.temp_ramp, s.cooldown_rate),
+            Step::Unload => (self.hold_temp, s.temp_ramp, s.temp_ramp),
             _ => (s.target_temp, s.temp_ramp, s.temp_ramp),
         };
         let prev = self.sp_eff.unwrap_or(temp);
@@ -745,7 +865,7 @@ impl RodsLoop {
         let floor = regulation_floor(settings, core);
         let max = s.max_extraction.max(floor);
         let (mut cf_min, cf_max) = (core.signed_factor_at(floor), core.signed_factor_at(max));
-        if self.step == Step::Regulate {
+        if matches!(self.step, Step::Regulate | Step::Unload) {
             // Faible puissance : le cœur reste allumé, au minimum, tant qu'il n'est pas trop chaud.
             if temp > sp + HOLD_LIT_MARGIN {
                 self.hold_lit = false;
@@ -866,40 +986,31 @@ impl RodsLoop {
                 ),
             );
         }
-        if self.step != Step::PowerDown && want >= max - 0.5 && temp < sp - 2.0 {
+        if self.step != Step::Unload && want >= max - 0.5 && temp < sp - 2.0 {
             ctx.alert(
                 Level::Info,
                 Subsystem::Rods,
                 text!("Barres sorties au maximum : il faut diluer le bore (ou attendre la baisse du xénon)"),
             );
         }
-        match self.step {
-            Step::HeatUp => {
-                let limit = fast_heating_for(heatup_rate);
-                let rate = ctx.temp_rate.unwrap_or(0.0);
-                if self.fast_heat.check(rate > limit, clock, 20.0) {
-                    ctx.alert(
-                        Level::Warning,
-                        Subsystem::Rods,
-                        text!("Le cœur chauffe plus vite que prévu : {rate:+.2} °C/s pour {heatup_rate:.2} °C/s visés"),
-                    );
-                }
-                // Le maintien de la température prend le relais, sans à-coup : à la cible, ou dès la
-                // phase « puissance » (cible − 20 °C), où les turbines peuvent prendre la vapeur et
-                // demander d'un coup bien plus de chaleur que la montée.
-                if ((sp - s.target_temp).abs() < 0.05 && temp >= s.target_temp - HEATUP_DONE) || phase.phase == Phase::Power {
-                    self.step = Step::Regulate;
-                    self.pid = Pid::new(PidGains::default(), 0.0, 1.0);
-                    self.drift.reset();
-                }
+        if self.step == Step::HeatUp {
+            let limit = fast_heating_for(heatup_rate);
+            let rate = ctx.temp_rate.unwrap_or(0.0);
+            if self.fast_heat.check(rate > limit, clock, 20.0) {
+                ctx.alert(
+                    Level::Warning,
+                    Subsystem::Rods,
+                    text!("Le cœur chauffe plus vite que prévu : {rate:+.2} °C/s pour {heatup_rate:.2} °C/s visés"),
+                );
             }
-            Step::PowerDown => {
-                let stuck = self.at_floor.check(want <= floor + 0.5, clock, FLOOR_S);
-                if temp <= target + FINAL_MARGIN || stuck {
-                    self.goto(Step::FinalInsertion, temp, ext);
-                }
+            // Le maintien de la température prend le relais, sans à-coup : à la cible, ou dès la
+            // phase « puissance » (cible − 20 °C), où les turbines peuvent prendre la vapeur et
+            // demander d'un coup bien plus de chaleur que la montée.
+            if ((sp - s.target_temp).abs() < 0.05 && temp >= s.target_temp - HEATUP_DONE) || phase.phase == Phase::Power {
+                self.step = Step::Regulate;
+                self.pid = Pid::new(PidGains::default(), 0.0, 1.0);
+                self.drift.reset();
             }
-            _ => {}
         }
     }
 
@@ -914,6 +1025,26 @@ impl RodsLoop {
             rep.state = LoopState::Forced(text!("sécurité : extraction limitée à {cap:.0} %"));
         }
     }
+}
+
+/// Mise à l'arrêt, avant d'enfoncer les barres : ce que seul le joueur peut faire. Les pompes gardent
+/// leur courant tant qu'une turbine tourne ; ensuite, il leur faut l'alimentation extérieure.
+fn before_insertion(ctx: &mut Ctx, rep: &mut SubsystemReport) {
+    let p = ctx.plant;
+    let coupled: Vec<Text> = (0..p.loops.len())
+        .filter(|&i| p.loops[i].turbine_installed && p.loops[i].coupled)
+        .map(|i| Text::raw((i + 1).to_string()))
+        .collect();
+    let mut todo = vec![text!("demande l'arrêt de maintenance à la ville sur ta tablette (sinon une longue coupure peut coûter une licence)")];
+    if !p.supply.on_external() {
+        todo.push(text!(
+            "vérifie que l'alimentation externe est branchée (panneau de l'alimentation interne) : sans turbine, les pompes en vivent"
+        ));
+    }
+    todo.push(text!("ouvre le disjoncteur dès que la turbine est déchargée ({})", coupled.joined(", ")));
+    let todo = todo.joined(" ; ");
+    rep.line(text!("À toi"), todo.clone());
+    ctx.alert(Level::Info, Subsystem::Rods, text!("Mise à l'arrêt : {todo}"));
 }
 
 /// Lignes du modèle du cœur sur la carte des barres : position d'allumage, sensibilité des barres

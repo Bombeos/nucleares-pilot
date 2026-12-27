@@ -2,7 +2,8 @@
 //!
 //! - Alertes en permanence (même en MANUEL) : alarmes affichées par le jeu (ALARMS_ACTIVE), cœur
 //!   trop chaud ou qui chauffe trop vite, vapeur dans le cœur, pression du cœur ou du pressuriseur
-//!   trop haute, GV presque vide, barres abîmées.
+//!   trop haute, GV presque vide, barres abîmées, centrale sur ses secours (ni turbine, ni alimentation
+//!   externe : les pompes ralentissent).
 //! - Seuils du cœur (réglables en degrés, voulus par l'auteur le 2026-12-17) : alarme 390 °C,
 //!   insertion de sécurité 400 °C, SCRAM automatique 420 °C.
 //! - En AUTO, actions placées avant les seuils d'arrêt d'urgence du jeu :
@@ -17,10 +18,14 @@
 use crate::lang::{Joined, Text, text};
 use super::outbox::ValveAction;
 use super::plant::LOOPS;
-use super::{Ctx, Level, LoopState, Subsystem, SubsystemReport, show};
+use super::{Ctx, DriftWatch, Level, LoopState, Subsystem, SubsystemReport, show};
 
 pub const RELIEF_VALVE: &str = "Valvula_Pressurizer_Relief_Vent";
 pub const SCRAM_BUTTON: &str = "CORE_SCRAM_BUTTON";
+
+/// Centrale sans turbine ni alimentation externe depuis ce temps (s) : alerte. Le jeu passe par là un
+/// court instant quand il change de source.
+const BACKUP_S: f64 = 2.0;
 
 /// Ce que les sécurités imposent aux autres automatismes pendant ce cycle.
 #[derive(Debug, Clone, Default)]
@@ -39,6 +44,8 @@ pub struct SafetyLoop {
     /// Le pilote a ouvert la vanne de décharge au moins une fois depuis le passage en AUTO.
     relief_touched: bool,
     scram_sent: bool,
+    /// Ni turbine ni alimentation externe.
+    backup: DriftWatch,
 }
 
 /// Une alarme du jeu parle-t-elle de la température du cœur ? Les noms exacts ne sont pas
@@ -158,6 +165,25 @@ impl SafetyLoop {
                 ctx.alert(Level::Critical, Subsystem::Safety, text!("GV {} presque vide : {level:.0} %{pump}", i + 1));
                 ov.sg_pump_full[i] = active;
             }
+        }
+
+        // Courant de la centrale : sans turbine ni alimentation externe, elle vit sur ses secours. Ils ne
+        // suffisent pas aux pompes primaires (27/12 : 53 → 3 % en quelques secondes, cœur allumé).
+        if self.backup.check(p.supply.on_backup() == Some(true), ctx.clock, BACKUP_S) {
+            let source = match (p.supply.on_diesel(), p.supply.on_battery()) {
+                (true, _) => text!("elle tourne sur les groupes électrogènes"),
+                (false, true) => text!("elle tourne sur les batteries"),
+                (false, false) => text!("elle n'a plus de courant"),
+            };
+            let level = if core_hot && !p.supply.on_diesel() { Level::Critical } else { Level::Warning };
+            ctx.alert(
+                level,
+                Subsystem::Safety,
+                text!(
+                    "Ni turbine ni alimentation externe pour la centrale : {source}, les pompes ralentissent. Branche \
+                     l'alimentation externe (panneau de l'alimentation interne)"
+                ),
+            );
         }
 
         let scram_needed = p.core_imminent_fusion || p.core_temp.is_some_and(|t| t >= s.scram_temp);

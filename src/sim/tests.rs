@@ -951,7 +951,9 @@ fn demarrage_puis_mise_a_l_arret_sur_ordre() {
     assert!((sim.core_temp - settings.rods.target_temp).abs() < 10.0, "cœur à {:.1} °C", sim.core_temp);
     assert!(critical.is_empty(), "{critical:?}");
 
-    // Mise à l'arrêt : baisse progressive, insertion de toutes les barres, puis reborication.
+    // Mise à l'arrêt : insertion de toutes les barres (aucune turbine couplée ici), refroidissement
+    // comme dans le jeu, puis reborication.
+    let mut sim = sim.with_game_cooling();
     settings.rods.order(CoreOrder::Stop);
     let mut stop_steps = Vec::new();
     let mut reboration_seen = false;
@@ -972,7 +974,7 @@ fn demarrage_puis_mise_a_l_arret_sur_ordre() {
         let (_, action, _) = boron_status(&pilot);
         reboration_seen |= action.starts_with("reborication");
     }
-    assert!(stop_steps.iter().any(|s| s.contains("baisse")), "{stop_steps:?}");
+    assert!(!stop_steps.iter().any(|s| s.contains("découplage")), "rien à découpler : {stop_steps:?}");
     assert!(stop_steps.iter().any(|s| s.contains("insertion")), "{stop_steps:?}");
     assert!(t_shutdown.is_some(), "mise à l'arrêt terminée");
     assert_eq!(sim.rods_ordered, 100.0, "toutes les barres enfoncées");
@@ -1348,20 +1350,20 @@ fn gv_procedure_complete_demarrage_puissance_arret() {
         report.alerts
     );
 
-    // Mise à l'arrêt : en baisse, le niveau visé monte à 67 % ; à l'arrêt, 65 %.
+    // Mise à l'arrêt : les GV restent remplis, sans déborder quand ils ne donnent plus de vapeur.
     settings.rods.order(CoreOrder::Stop);
-    let mut lowering_target_seen = false;
+    let mut min_level_after: f64 = 100.0;
     let mut max_level_after: f64 = 0.0;
     for _ in 0..3600 {
         run(&mut sim, &mut pilot, &settings, 1.0, 0.5, |_, _| {});
-        let phase = pilot.report().key.phase.phase;
-        lowering_target_seen |= phase == Phase::Lowering && sg_line(&pilot, "Phase").contains("niveau visé 67 %");
         for level in sg_levels(&sim) {
+            min_level_after = min_level_after.min(level);
             max_level_after = max_level_after.max(level);
         }
     }
     eprintln!("après l'arrêt : {:?}, pompes {:?}, {}", sg_levels(&sim), sim.sec_ordered, sg_line(&pilot, "Phase"));
-    assert!(lowering_target_seen, "niveau visé de baisse");
+    assert!(sg_line(&pilot, "Phase").starts_with("Arrêt : niveau visé 65 %"), "{}", sg_line(&pilot, "Phase"));
+    assert!(min_level_after > 55.0, "niveau descendu à {min_level_after:.1} %");
     assert_eq!(pilot.report().key.phase.phase, Phase::Shutdown);
     assert!(max_level_after < 72.0, "niveau monté à {max_level_after:.1} %");
     assert_eq!(sim.sg_vent, [false; LOOPS], "le pilote ne rouvre pas les évents à l'arrêt");
@@ -4096,9 +4098,277 @@ fn une_mise_a_l_arret_continue_apres_une_mise_a_jour() {
     for _ in 0..180 {
         run(&mut sim, &mut pilot, &resumed, 1.0, 0.25, |_, _| {});
         let key = pilot.report().key;
-        assert!(matches!(key.core_program, Some(CoreProgram::Stop | CoreProgram::Shutdown)), "{:?}", key.core_program);
+        assert!(
+            matches!(key.core_program, Some(CoreProgram::Stop | CoreProgram::Cooldown | CoreProgram::Shutdown)),
+            "{:?}",
+            key.core_program
+        );
         assert_ne!(key.phase.phase, Phase::Startup, "une baisse ne devient pas un démarrage");
     }
     let after = pilot.report().key;
     assert!(after.core_temp.unwrap() < before.core_temp.unwrap(), "le cœur continue de refroidir");
+}
+
+// ---- Arrêt complet du cœur : découplage, barres, refroidissement.
+
+/// Le refroidissement du faux jeu, calé sur l'arrêt de l'auteur du 27/12/2026 (circuit 3 seul, barres
+/// enfoncées, pompe primaire à 100 %, contournement à 4 %, circulation arrêtée).
+#[test]
+fn le_faux_jeu_refroidit_comme_la_partie_de_l_auteur() {
+    let mut sim = Sim::cold_shutdown();
+    sim.sg_liquid = [0.0, 0.0, 39_000.0];
+    sim.sg_pressure = [1.0, 1.0, 25.9];
+    sim.set_core_temp(195.6);
+    sim.prim_ordered = [0.0, 0.0, 100.0];
+    sim.prim_speed = [0.0, 0.0, 100.0];
+    sim.bypass_ordered[2] = 4.0;
+    sim.bypass[2] = 4.0;
+    sim.circ_switch = false;
+    let mut sim = sim.with_game_cooling();
+    // (secondes, température relevée dans le journal)
+    for (at, seen) in [(80.0, 156.2), (242.0, 101.3), (322.0, 80.2), (484.0, 54.5)] {
+        sim.step(at - sim.time);
+        eprintln!("t={at:.0} s : {:.1} °C (journal {seen:.1}), GV à {:.1} bar", sim.core_temp, sim.sg_pressure[2]);
+        assert!((sim.core_temp - seen).abs() < 12.0, "à {at:.0} s : {:.1} °C, journal {seen:.1}", sim.core_temp);
+    }
+}
+
+/// Centrale en production, cœur et GV qui refroidissent comme dans le jeu, alternateurs découplés par le
+/// « joueur » quand le pilote les a déchargés.
+fn producing_with_game_cooling() -> (Sim, Settings, Pilot) {
+    let mut sim = Sim::new().with_game_cooling();
+    sim.demand_profile = vec![(0.0, 800.0)];
+    sim.auto_couple = true;
+    let (settings, mut pilot) = (all_auto(), Pilot::new());
+    run(&mut sim, &mut pilot, &settings, 300.0, 0.5, |_, _| {});
+    (sim, settings, pilot)
+}
+
+/// Fait tourner jusqu'à ce que le cœur soit arrêté et froid (ou `max` s), et renvoie la durée (s).
+fn until_cold(sim: &mut Sim, pilot: &mut Pilot, settings: &Settings, max: f64) -> f64 {
+    let start = sim.time;
+    while sim.time - start < max {
+        run(sim, pilot, settings, 1.0, 0.5, |_, _| {});
+        let key = pilot.report().key;
+        if key.core_program == Some(CoreProgram::Shutdown) && key.core_cold == Some(true) {
+            break;
+        }
+    }
+    sim.time - start
+}
+
+fn alert_seen(pilot: &Pilot, text: &str) -> bool {
+    pilot.report().alerts.iter().any(|a| a.message.contains(text))
+}
+
+#[test]
+fn arret_complet_decouplage_barres_puis_refroidissement_a_fond() {
+    let (mut sim, mut settings, mut pilot) = producing_with_game_cooling();
+    let start = sim.time;
+    settings.rods.order(CoreOrder::Stop);
+    let (mut waited, mut reminded, mut inserted_while_coupled, mut lit_after_decoupling) = (false, false, false, 0.0);
+    let (mut most, mut min_level): ([f64; 3], f64) = ([0.0; 3], 100.0);
+    let mut programs = Vec::new();
+    let mut t_in = None;
+    while sim.time - start < 3600.0 {
+        run(&mut sim, &mut pilot, &settings, 1.0, 0.5, |_, _| {});
+        let report = pilot.report();
+        let program = report.key.core_program.unwrap();
+        if programs.last() != Some(&program) {
+            eprintln!("t={:.0} s : {program:?}, cœur {:.0} °C, barres {:.0} %", sim.time - start, sim.core_temp, sim.extraction());
+            programs.push(program);
+        }
+        reminded |= alert_seen(&pilot, "alimentation externe") && alert_seen(&pilot, "arrêt de maintenance à la ville");
+        let coupled = sim.breaker_closed.contains(&true);
+        waited |= report.key.core_waits_for_breaker;
+        inserted_while_coupled |= coupled && sim.extraction() < 60.0;
+        if !coupled && sim.core_factor() > 0.0 {
+            lit_after_decoupling += 1.0;
+        }
+        if sim.rods_pos >= 100.0 && t_in.is_none() {
+            t_in = Some(sim.time - start);
+        }
+        if program == CoreProgram::Cooldown {
+            most = [most[0].max(sim.prim_speed[0]), most[1].max(sim.circ_speed), most[2].max(sim.bypass[0])];
+        }
+        min_level = sg_levels(&sim).into_iter().fold(min_level, f64::min);
+        assert!(!report.alerts.iter().any(|a| a.level == Level::Critical), "{:?}", report.alerts);
+        if program == CoreProgram::Shutdown {
+            break;
+        }
+    }
+    let cold = sim.time - start;
+    eprintln!(
+        "barres enfoncées à {t_in:?} s, cœur froid à {cold:.0} s ({lit_after_decoupling:.0} s allumé une fois découplé), \
+         pompes / circulation / contournement au plus {most:?}, GV {min_level:.0} % au moins"
+    );
+    assert_eq!(programs, [CoreProgram::Stop, CoreProgram::Cooldown, CoreProgram::Shutdown]);
+    assert!(reminded, "le joueur est prévenu de ce que lui seul peut faire");
+    assert!(waited && !inserted_while_coupled, "les barres attendent le découplage");
+    assert!(lit_after_decoupling < 90.0, "barres enfoncées d'un coup (1 % par seconde ici)");
+    assert!(most.iter().all(|&x| x > 99.0), "tout à fond pour refroidir : {most:?}");
+    assert!(min_level > 55.0, "les GV gardent leur eau : {min_level:.0} %");
+    assert_eq!((sim.trips, sim.bad_syncs, sim.stalls), (0, 0, 0));
+    assert!(alert_seen(&pilot, "Arrêt à froid terminé"));
+
+    // L'état laissé : barres enfoncées, turbines découplées et fermées, pompes à leur vitesse normale.
+    run(&mut sim, &mut pilot, &settings, 120.0, 0.5, |_, _| {});
+    assert_eq!(pilot.report().key.core_cold, Some(true));
+    assert_eq!((sim.rods_ordered, sim.mscv_ordered, sim.breaker_closed), (100.0, [0.0; LOOPS], [false; LOOPS]));
+    assert_eq!(sim.bypass_ordered, [0.0; LOOPS], "contournement refermé");
+    assert_eq!(sim.prim_ordered, [settings.primary.speed; LOOPS]);
+    assert!(sim.circ_switch && sim.circ_ordered < 60.0, "circulation à {:.0} %", sim.circ_ordered);
+
+    // Sans le refroidissement, le même arrêt est plus long et rien n'est mis à fond.
+    let (mut sim, mut settings, mut pilot) = producing_with_game_cooling();
+    settings.rods.cool_down = false;
+    settings.rods.order(CoreOrder::Stop);
+    let mut fastest: f64 = 0.0;
+    let mut elapsed = 0.0;
+    while sim.core_temp > 55.0 && elapsed < 7200.0 {
+        run(&mut sim, &mut pilot, &settings, 1.0, 0.5, |_, _| {});
+        elapsed += 1.0;
+        fastest = fastest.max(sim.prim_speed[0]);
+        assert_ne!(pilot.report().key.core_program, Some(CoreProgram::Cooldown));
+    }
+    eprintln!("sans refroidissement forcé : cœur froid à {elapsed:.0} s");
+    assert!(fastest <= settings.primary.speed + 0.5, "pompes à {fastest:.0} %");
+    assert!(elapsed > 1.3 * cold, "{elapsed:.0} s contre {cold:.0} s");
+}
+
+#[test]
+fn arret_complet_avec_un_seul_circuit() {
+    // La centrale de l'auteur : un seul circuit, une seule turbine, qui donne aussi son courant à la centrale.
+    // Son arrêt du 27/12, avec l'ancienne baisse lente : 850 s de l'ordre au cœur froid.
+    let mut sim = Sim::cold_unprepared().with_game_cooling();
+    sim.demand_profile = vec![(0.0, 30.0)];
+    sim.auto_couple = true;
+    let (mut settings, mut pilot) = (all_auto(), Pilot::new());
+    sim.player_starts_loop(0);
+    run(&mut sim, &mut pilot, &settings, 60.0, 0.5, |_, _| {});
+    settings.rods.order(CoreOrder::Start);
+    run(&mut sim, &mut pilot, &settings, 5400.0, 0.5, |_, _| {});
+    assert_eq!(sim.breaker_closed, [true, false, false], "la turbine 1 produit");
+
+    settings.rods.order(CoreOrder::Stop);
+    let cold = until_cold(&mut sim, &mut pilot, &settings, 3600.0);
+    eprintln!("un seul circuit : cœur froid en {cold:.0} s");
+    assert!(cold < 600.0, "cœur froid en {cold:.0} s");
+    assert_eq!(sim.blackout_lit_s, 0.0, "jamais sans courant avec le cœur allumé");
+    assert_eq!((sim.prim_ordered[1], sim.bypass_ordered[1]), (sim.prim_ordered[2], sim.bypass_ordered[2]));
+    assert!(sim.prim_speed[1..].iter().all(|&v| v == 0.0), "circuits 2 et 3 laissés tranquilles : {:?}", sim.prim_speed);
+}
+
+#[test]
+fn arret_sans_alimentation_externe_les_pompes_tiennent_tant_que_le_coeur_est_allume() {
+    // Partie du 27/12 : admission refermée dès le découplage, alimentation externe pas branchée, pompes
+    // primaires à 3 % avec le cœur allumé. Ici la dernière turbine garde le courant jusqu'aux barres.
+    let (mut sim, mut settings, mut pilot) = producing_with_game_cooling();
+    sim.external_supply = false;
+    sim.rods_speed = 3.6; // vitesse relevée dans le journal : 73 % en 20 s
+    settings.rods.order(CoreOrder::Stop);
+    let mut warned = false;
+    let mut fed_by_house = false;
+    for _ in 0..600 {
+        run(&mut sim, &mut pilot, &settings, 1.0, 0.5, |_, _| {});
+        let uncoupled = !sim.breaker_closed.contains(&true);
+        fed_by_house |= uncoupled && sim.core_factor() > 0.0 && !sim.blackout();
+        if sim.core_factor() > 0.0 {
+            assert!(!alert_seen(&pilot, "Ni turbine ni alimentation externe"));
+        }
+        if alert_seen(&pilot, "Ni turbine ni alimentation externe") {
+            warned = true;
+            break;
+        }
+    }
+    eprintln!("coupure à {:.0} s, cœur {:.0} °C, pompe primaire {:.0} %", sim.time, sim.core_temp, sim.prim_speed[0]);
+    assert!(fed_by_house, "la dernière turbine découplée alimente la centrale");
+    assert_eq!(sim.blackout_lit_s, 0.0, "jamais de coupure avec le cœur allumé");
+    assert!(warned, "plus de vapeur : le joueur est prévenu");
+    assert_eq!(sim.extraction(), 0.0);
+
+    // Il branche l'alimentation externe : l'alerte s'en va et le refroidissement va au bout.
+    sim.external_supply = true;
+    run(&mut sim, &mut pilot, &settings, 200.0, 0.5, |_, _| {});
+    assert!(!alert_seen(&pilot, "Ni turbine ni alimentation externe"));
+    assert!(sim.prim_speed[0] > 99.0, "pompes reparties : {:.0} %", sim.prim_speed[0]);
+    assert!(until_cold(&mut sim, &mut pilot, &settings, 3600.0) < 3600.0);
+}
+
+#[test]
+fn arret_annule_ou_accelere_par_le_joueur() {
+    // Annulé pendant l'attente du découplage : la production reprend, les barres n'ont pas bougé.
+    let (mut sim, mut settings, mut pilot) = producing_with_game_cooling();
+    settings.rods.order(CoreOrder::Stop);
+    run(&mut sim, &mut pilot, &settings, 60.0, 0.5, |_, _| {});
+    assert!(pilot.report().key.core_waits_for_breaker);
+    settings.rods.order(CoreOrder::Start);
+    run(&mut sim, &mut pilot, &settings, 600.0, 0.5, |sim, _| assert!(sim.extraction() > 50.0));
+    assert_eq!(pilot.report().key.core_program, Some(CoreProgram::Run));
+    assert!(sim.grid_mw() > 780.0, "production reprise : {:.0} MW", sim.grid_mw());
+
+    // Sans attendre : les barres s'enfoncent, turbines encore couplées.
+    settings.rods.order(CoreOrder::Stop);
+    run(&mut sim, &mut pilot, &settings, 20.0, 0.5, |_, _| {});
+    settings.rods.order(CoreOrder::Insert);
+    run(&mut sim, &mut pilot, &settings, 5.0, 0.5, |_, _| {});
+    assert_eq!((sim.rods_ordered, sim.breaker_closed), (100.0, [true; LOOPS]));
+    run(&mut sim, &mut pilot, &settings, 120.0, 0.5, |_, _| {});
+    assert_eq!(pilot.report().key.core_program, Some(CoreProgram::Cooldown));
+    assert!(sim.prim_speed[0] > 99.0);
+
+    // Garder le cœur chaud : pompes à leur vitesse normale, barres enfoncées.
+    settings.rods.order(CoreOrder::KeepHot);
+    run(&mut sim, &mut pilot, &settings, 120.0, 0.5, |_, _| {});
+    let key = pilot.report().key;
+    assert_eq!((key.core_program, key.core_cold), (Some(CoreProgram::Shutdown), Some(false)));
+    assert_eq!((sim.rods_ordered, sim.prim_ordered[0]), (100.0, settings.primary.speed));
+
+    // Refroidir quand même, puis redémarrer avant la fin.
+    settings.rods.order(CoreOrder::Stop);
+    run(&mut sim, &mut pilot, &settings, 60.0, 0.5, |_, _| {});
+    assert_eq!(pilot.report().key.core_program, Some(CoreProgram::Cooldown));
+    settings.rods.order(CoreOrder::Start);
+    run(&mut sim, &mut pilot, &settings, 120.0, 0.5, |_, _| {});
+    assert_eq!(pilot.report().key.core_program, Some(CoreProgram::Run));
+    assert_eq!(sim.prim_ordered[0], settings.primary.speed);
+}
+
+#[test]
+fn apres_un_scram_le_coeur_se_refroidit_sur_ordre_seulement() {
+    let (mut sim, mut settings, mut pilot) = producing_with_game_cooling();
+    sim.scram = true;
+    run(&mut sim, &mut pilot, &settings, 60.0, 0.5, |_, _| {});
+    sim.scram = false;
+    run(&mut sim, &mut pilot, &settings, 30.0, 0.5, |_, _| {});
+    let key = pilot.report().key;
+    assert_eq!((key.core_program, key.core_cold), (Some(CoreProgram::Shutdown), Some(false)));
+    assert_eq!(sim.prim_ordered[0], settings.primary.speed, "rien de lui-même");
+    // L'option décochée ne compte que pour la suite d'un arrêt : ici, c'est demandé.
+    settings.rods.cool_down = false;
+    settings.rods.order(CoreOrder::Stop);
+    run(&mut sim, &mut pilot, &settings, 60.0, 0.5, |_, _| {});
+    assert_eq!(pilot.report().key.core_program, Some(CoreProgram::Cooldown));
+    assert!(sim.prim_speed[0] > 99.0 && sim.bypass[0] > 80.0);
+    assert!(until_cold(&mut sim, &mut pilot, &settings, 3600.0) < 3600.0);
+}
+
+#[test]
+fn un_refroidissement_continue_apres_une_mise_a_jour() {
+    let (mut sim, mut settings, mut pilot) = producing_with_game_cooling();
+    settings.rods.order(CoreOrder::Stop);
+    run(&mut sim, &mut pilot, &settings, 60.0, 0.5, |_, _| {});
+    let (mut pilot, mut settings) = relaunched(&mut pilot, &mut sim, &settings);
+    run(&mut sim, &mut pilot, &settings, 10.0, 0.5, |sim, _| assert!(sim.extraction() > 50.0));
+    assert!(pilot.report().key.core_waits_for_breaker, "attend toujours le découplage");
+    settings.rods.order(CoreOrder::Insert);
+    run(&mut sim, &mut pilot, &settings, 20.0, 0.5, |_, _| {});
+    // Pendant l'insertion, puis pendant le refroidissement.
+    let (mut pilot, settings) = relaunched(&mut pilot, &mut sim, &settings);
+    run(&mut sim, &mut pilot, &settings, 120.0, 0.5, |sim, _| assert_eq!(sim.rods_ordered, 100.0));
+    assert_eq!(pilot.report().key.core_program, Some(CoreProgram::Cooldown));
+    let (mut pilot, settings) = relaunched(&mut pilot, &mut sim, &settings);
+    run(&mut sim, &mut pilot, &settings, 10.0, 0.5, |_, _| {});
+    assert_eq!(pilot.report().key.core_program, Some(CoreProgram::Cooldown));
+    assert!(until_cold(&mut sim, &mut pilot, &settings, 3600.0) < 3600.0);
 }
