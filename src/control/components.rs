@@ -31,6 +31,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::lang::{Joined, Text, text, tr};
 use super::plant::{LOOPS, Plant, pump_running};
 use super::settings::{Adapt, Adaptation, Settings};
 use super::{Alert, Level, Subsystem};
@@ -179,7 +180,7 @@ impl ComponentBook {
         match std::fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str::<ComponentBook>(&text) {
                 Ok(book) => (book, None),
-                Err(e) => (Self::default(), Some(format!("{} illisible ({e}) : composants à remesurer", path.display()))),
+                Err(e) => (Self::default(), Some(tr!("{} illisible ({e}) : composants à remesurer", path.display()))),
             },
             Err(_) => (Self::default(), None),
         }
@@ -278,15 +279,15 @@ impl BoronWindow {
 /// Une ligne de la carte « Composants améliorés ».
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComponentRow {
-    pub name: String,
+    pub name: Text,
     /// Mesure et référence, en clair.
-    pub detail: String,
+    pub detail: Text,
     /// Facteur en service.
     pub factor: f64,
     /// D'où vient le facteur : « mesuré », « capacité du jeu », « à la main », « ignoré », « pas encore mesuré ».
-    pub source: String,
+    pub source: Text,
     /// Ce que le pilote adapte avec ce facteur.
-    pub adapts: String,
+    pub adapts: Text,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -309,7 +310,7 @@ pub struct ComponentTracker {
     dirty: bool,
     urgent: bool,
     /// Dernier facteur annoncé au joueur, par composant mesuré (pour ne signaler que les vrais changements).
-    announced: Vec<(String, f64)>,
+    announced: Vec<(Text, f64)>,
     notes: Vec<(Alert, f64)>,
     last_factors: Factors,
     report: ComponentsReport,
@@ -361,7 +362,7 @@ impl ComponentTracker {
             book.filter.recalibrate();
             self.announced.clear();
             self.urgent = true;
-            self.note(clock, Subsystem::Safety, "Composants : l'état actuel devient la référence (facteurs remis à ×1)".into());
+            self.note(clock, Subsystem::Safety, text!("Composants : l'état actuel devient la référence (facteurs remis à ×1)"));
         }
 
         // --- Pompes secondaires : capacité annoncée, et eau entrée par % de vitesse.
@@ -376,7 +377,7 @@ impl ComponentTracker {
                 self.note(
                     clock,
                     Subsystem::SteamGen,
-                    format!("Pompe secondaire {} : capacité {old:.0} → {new:.0} (amélioration ?) : le pilote adapte le PID du niveau", i + 1),
+                    text!("Pompe secondaire {} : capacité {old:.0} → {new:.0} (amélioration ?) : le pilote adapte le PID du niveau", i + 1),
                 );
             }
             let learned = &mut self.book.sg_pumps[i];
@@ -417,11 +418,11 @@ impl ComponentTracker {
             if let Some((old, new)) = self.book.primary_pumps[i].capacity_seen(plant.primary[i].capacity) {
                 self.urgent = true;
                 let what = if cs.keep_primary_flow {
-                    "le pilote garde le débit d'origine"
+                    text!("le pilote garde le débit d'origine")
                 } else {
-                    "plus de débit à vitesse égale (rien à compenser)"
+                    text!("plus de débit à vitesse égale (rien à compenser)")
                 };
-                self.note(clock, Subsystem::Primary, format!("Pompe primaire {} : capacité {old:.0} → {new:.0} (amélioration ?) : {what}", i + 1));
+                self.note(clock, Subsystem::Primary, text!("Pompe primaire {} : capacité {old:.0} → {new:.0} (amélioration ?) : {what}", i + 1));
             }
         }
 
@@ -474,24 +475,24 @@ impl ComponentTracker {
         let mut changes = Vec::new();
         for i in 0..LOOPS {
             if plant.loops[i].installed && cs.sg_pumps.mode == Adapt::Measured {
-                changes.push((format!("Pompe secondaire {}", i + 1), f.sg_pumps[i], Subsystem::SteamGen, "PID du niveau"));
+                changes.push((text!("Pompe secondaire {}", i + 1), f.sg_pumps[i], Subsystem::SteamGen, text!("PID du niveau")));
             }
             if plant.loops[i].turbine_installed && cs.turbines.mode == Adapt::Measured {
-                changes.push((format!("Turbine {}", i + 1), f.turbines[i], Subsystem::Turbine, "PID de puissance et de vitesse"));
+                changes.push((text!("Turbine {}", i + 1), f.turbines[i], Subsystem::Turbine, text!("PID de puissance et de vitesse")));
             }
         }
         if cs.dosing.mode == Adapt::Measured {
-            changes.push(("Pompe de dosage du bore".to_string(), f.dosing, Subsystem::Boron, "durée des injections"));
+            changes.push((text!("Pompe de dosage du bore"), f.dosing, Subsystem::Boron, text!("durée des injections")));
         }
         if cs.filter.mode == Adapt::Measured {
-            changes.push(("Filtration du bore".to_string(), f.filter, Subsystem::Boron, "durée des dilutions"));
+            changes.push((text!("Filtration du bore"), f.filter, Subsystem::Boron, text!("durée des dilutions")));
         }
         for (name, factor, sub, what) in changes {
             let last = self.announced.iter().find(|(n, _)| *n == name).map_or(1.0, |(_, f)| *f);
             if (factor / last - 1.0).abs() > NOTIFY_CHANGE {
                 self.announced.retain(|(n, _)| *n != name);
                 self.announced.push((name.clone(), factor));
-                self.note(clock, sub, format!("{name} : effet mesuré ×{factor:.2} par rapport à la référence : {what} adapté"));
+                self.note(clock, sub, text!("{name} : effet mesuré ×{factor:.2} par rapport à la référence : {what} adapté"));
             }
         }
 
@@ -507,7 +508,7 @@ impl ComponentTracker {
     }
 
     /// Annonce affichée parmi les alertes (niveau info) pendant [`NOTE_S`], dès ce cycle.
-    fn note(&mut self, clock: f64, subsystem: Subsystem, message: String) {
+    fn note(&mut self, clock: f64, subsystem: Subsystem, message: Text) {
         let alert = Alert { level: Level::Info, subsystem, message };
         self.notes.retain(|(a, _)| a.message != alert.message);
         self.notes.push((alert, clock + NOTE_S));
@@ -516,25 +517,25 @@ impl ComponentTracker {
     fn rows(&self, plant: &Plant, settings: &Settings, f: &Factors) -> Vec<ComponentRow> {
         let cs = &settings.components;
         let b = &self.book;
-        let source = |a: &Adaptation, l: &Learned| -> String {
+        let source = |a: &Adaptation, l: &Learned| -> Text {
             match a.mode {
-                Adapt::Manual => "à la main".into(),
-                Adapt::Off => "ignoré (réglages d'origine)".into(),
+                Adapt::Manual => text!("à la main"),
+                Adapt::Off => text!("ignoré (réglages d'origine)"),
                 Adapt::Measured => match (l.measured.zip(l.reference), l.capacity_ratio()) {
-                    (Some(_), _) => "mesuré".into(),
-                    (None, Some(_)) => "capacité annoncée par le jeu".into(),
-                    (None, None) if l.measured.is_some() => "mesure en cours".into(),
-                    _ => "pas encore mesuré".into(),
+                    (Some(_), _) => text!("mesuré"),
+                    (None, Some(_)) => text!("capacité annoncée par le jeu"),
+                    (None, None) if l.measured.is_some() => text!("mesure en cours"),
+                    _ => text!("pas encore mesuré"),
                 },
             }
         };
-        let num = |x: Option<f64>, digits: usize| x.map_or("—".to_string(), |v| format_sig(v, digits));
+        let num = |x: Option<f64>, digits: usize| x.map_or(Text::raw("—"), |v| Text::raw(significant(v, digits)));
         let capacity = |l: &Learned| match (l.capacity, l.capacity_ref) {
-            (Some(c), Some(r)) => format!("capacité {c:.0} (réf. {r:.0})"),
-            (Some(c), None) => format!("capacité {c:.0}"),
-            _ => String::new(),
+            (Some(c), Some(r)) => text!("capacité {c:.0} (réf. {r:.0})"),
+            (Some(c), None) => text!("capacité {c:.0}"),
+            _ => Text::default(),
         };
-        let join = |parts: Vec<String>| parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ");
+        let join = |parts: Vec<Text>| parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().joined(" · ");
         let mut rows = Vec::new();
         for i in 0..LOOPS {
             if !plant.loops[i].installed {
@@ -542,14 +543,14 @@ impl ComponentTracker {
             }
             let l = &b.sg_pumps[i];
             rows.push(ComponentRow {
-                name: format!("Pompe secondaire {} (GV)", i + 1),
+                name: text!("Pompe secondaire {} (GV)", i + 1),
                 detail: join(vec![
                     capacity(l),
-                    format!("eau par % de vitesse {} (réf. {})", num(l.measured, 3), num(l.reference, 3)),
+                    text!("eau par % de vitesse {} (réf. {})", num(l.measured, 3), num(l.reference, 3)),
                 ]),
                 factor: f.sg_pumps[i],
                 source: source(&cs.sg_pumps, l),
-                adapts: "PID du niveau du GV".into(),
+                adapts: text!("PID du niveau du GV"),
             });
         }
         for i in 0..LOOPS {
@@ -558,11 +559,11 @@ impl ComponentTracker {
             }
             let l = &b.turbines[i];
             rows.push(ComponentRow {
-                name: format!("Turbine {}", i + 1),
-                detail: format!("MW par % d'admission et par bar {} (réf. {})", num(l.measured, 3), num(l.reference, 3)),
+                name: text!("Turbine {}", i + 1),
+                detail: text!("MW par % d'admission et par bar {} (réf. {})", num(l.measured, 3), num(l.reference, 3)),
                 factor: f.turbines[i],
                 source: source(&cs.turbines, l),
-                adapts: "PID de puissance et de vitesse".into(),
+                adapts: text!("PID de puissance et de vitesse"),
             });
         }
         for i in 0..LOOPS {
@@ -571,53 +572,53 @@ impl ComponentTracker {
             }
             let l = &b.primary_pumps[i];
             rows.push(ComponentRow {
-                name: format!("Pompe primaire {}", i + 1),
+                name: text!("Pompe primaire {}", i + 1),
                 detail: capacity(l),
                 factor: f.primary_pumps[i],
                 source: source(&cs.primary_pumps, l),
                 adapts: if cs.keep_primary_flow {
-                    "vitesse visée (débit d'origine gardé)".into()
+                    text!("vitesse visée (débit d'origine gardé)")
                 } else {
-                    "rien (plus de débit ne gêne pas la régulation)".into()
+                    text!("rien (plus de débit ne gêne pas la régulation)")
                 },
             });
         }
         rows.push(ComponentRow {
-            name: "Dosage du bore".into(),
-            detail: format!("ppm par g/min et par s {} (réf. {})", num(b.dosing.measured, 3), num(b.dosing.reference, 3)),
+            name: text!("Dosage du bore"),
+            detail: text!("ppm par g/min et par s {} (réf. {})", num(b.dosing.measured, 3), num(b.dosing.reference, 3)),
             factor: f.dosing,
             source: source(&cs.dosing, &b.dosing),
-            adapts: "durée des à-coups d'injection".into(),
+            adapts: text!("durée des à-coups d'injection"),
         });
         rows.push(ComponentRow {
-            name: "Filtration du bore".into(),
-            detail: format!("bore retiré par % et par s {} (réf. {})", num(b.filter.measured, 3), num(b.filter.reference, 3)),
+            name: text!("Filtration du bore"),
+            detail: text!("bore retiré par % et par s {} (réf. {})", num(b.filter.measured, 3), num(b.filter.reference, 3)),
             factor: f.filter,
             source: source(&cs.filter, &b.filter),
-            adapts: "durée des à-coups de dilution".into(),
+            adapts: text!("durée des à-coups de dilution"),
         });
         rows.push(ComponentRow {
-            name: "Circulation du condenseur".into(),
-            detail: "pas de mesure fiable : facteur à régler à la main".into(),
+            name: text!("Circulation du condenseur"),
+            detail: text!("pas de mesure fiable : facteur à régler à la main"),
             factor: f.condenser,
-            source: if f.condenser == 1.0 { "d'origine".into() } else { "à la main".into() },
-            adapts: "PID de la température du condenseur".into(),
+            source: if f.condenser == 1.0 { text!("d'origine") } else { text!("à la main") },
+            adapts: text!("PID de la température du condenseur"),
         });
         rows.push(ComponentRow {
-            name: "Barres de contrôle".into(),
-            detail: "effet appris en marche par le modèle du cœur (position d'allumage, sensibilité au bore) : rien à régler".into(),
+            name: text!("Barres de contrôle"),
+            detail: text!("effet appris en marche par le modèle du cœur (position d'allumage, sensibilité au bore) : rien à régler"),
             factor: 1.0,
-            source: "modèle du cœur".into(),
-            adapts: "chaleur demandée traduite en position des barres".into(),
+            source: text!("modèle du cœur"),
+            adapts: text!("chaleur demandée traduite en position des barres"),
         });
         rows
     }
 }
 
 /// Nombre avec `digits` chiffres significatifs (les mesures sont en unités du jeu, de tailles variées).
-pub fn format_sig(v: f64, digits: usize) -> String {
+pub fn significant(v: f64, digits: usize) -> String {
     if v == 0.0 || !v.is_finite() {
-        return format!("{v}");
+        return v.to_string();
     }
     let magnitude = v.abs().log10().floor() as i32;
     let decimals = (digits as i32 - 1 - magnitude).max(0) as usize;
@@ -731,8 +732,8 @@ mod tests {
         assert_eq!(back.sg_pumps[1].factor(), Some(1.5));
         assert_eq!(back.sg_pumps[1].measured_s, 0.0, "le temps de mesure n'est pas enregistré");
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(format_sig(0.079_512, 3), "0.0795");
-        assert_eq!(format_sig(9.0, 3), "9.00");
-        assert_eq!(format_sig(1234.4, 3), "1234");
+        assert_eq!(significant(0.079_512, 3), "0.0795");
+        assert_eq!(significant(9.0, 3), "9.00");
+        assert_eq!(significant(1234.4, 3), "1234");
     }
 }

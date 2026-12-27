@@ -1893,6 +1893,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "lang-macros"
+version = "0.1.0"
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2142,6 +2146,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "flate2",
+ "lang-macros",
  "reqwest",
  "serde",
  "serde_json",

@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::lang::tr;
 use super::{CoreOrder, CoreProgram, Mode, Modes, Phase, PilotReport, Settings, Subsystem};
 use crate::telemetry::journal::{code, mode_name};
 
@@ -40,7 +41,7 @@ impl Handover {
         let mut handover = Self::default();
         if paused {
             if modes.any_active() {
-                handover.notes.push("le pilote était en pause : tout est resté sur OFF".into());
+                handover.notes.push(tr!("le pilote était en pause : tout est resté sur OFF").into());
             }
             return handover;
         }
@@ -53,7 +54,7 @@ impl Handover {
             // Une turbine déclenchée attend le réarmement du joueur : le nouveau pilote ne le saurait
             // pas et la relancerait.
             if sub == Subsystem::Turbine && key.is_some_and(|k| k.turbine_tripped) {
-                handover.notes.push("turbines laissées sur OFF : une turbine est déclenchée, à toi de la réarmer".into());
+                handover.notes.push(tr!("turbines laissées sur OFF : une turbine est déclenchée, à toi de la réarmer").into());
                 continue;
             }
             handover.modes.insert(code(sub).into(), mode_name(mode).into());

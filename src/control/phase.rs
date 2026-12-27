@@ -11,6 +11,7 @@
 //! du tableau de bord et sert aux automatismes qui suivent une procédure par phases (le bore pour
 //! l'instant). Positions des barres en % d'extraction (0 = enfoncées à fond).
 
+use crate::lang::{Text, text};
 use super::plant::Plant;
 use super::settings::Settings;
 use super::{DriftWatch, show};
@@ -32,13 +33,13 @@ pub enum Phase {
 }
 
 impl Phase {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            Phase::Unknown => "Inconnue",
-            Phase::Shutdown => "Arrêt",
-            Phase::Startup => "Démarrage",
-            Phase::Power => "Puissance",
-            Phase::Lowering => "Baisse / mise à l'arrêt",
+            Phase::Unknown => text!("Inconnue"),
+            Phase::Shutdown => text!("Arrêt"),
+            Phase::Startup => text!("Démarrage"),
+            Phase::Power => text!("Puissance"),
+            Phase::Lowering => text!("Baisse / mise à l'arrêt"),
         }
     }
 }
@@ -56,7 +57,7 @@ pub struct PhaseInfo {
     /// Temps passé dans la phase (s de jeu).
     pub elapsed_s: f64,
     /// Précision affichée sous le nom de la phase.
-    pub detail: String,
+    pub detail: Text,
 }
 
 #[derive(Debug, Default)]
@@ -103,18 +104,18 @@ impl PhaseTracker {
         }
         let stable = self.stable.check(self.phase == Phase::Power, clock, ps.stable_delay_s);
         let elapsed = clock - self.entered;
-        let rate = temp_rate.map_or(String::new(), |r| format!(" ({r:+.2} °C/s)"));
+        let rate = temp_rate.map_or(Text::default(), |r| text!(" ({r:+.2} °C/s)"));
         let detail = match self.phase {
-            Phase::Unknown => "température du cœur ou position des barres illisible".to_string(),
-            Phase::Shutdown => format!("barres enfoncées à fond, cœur à {}", show(plant.core_temp, 0, "°C")),
-            Phase::Startup if heating => format!("montée en température{rate}, puissance à {threshold:.0} °C"),
+            Phase::Unknown => text!("température du cœur ou position des barres illisible"),
+            Phase::Shutdown => text!("barres enfoncées à fond, cœur à {}", show(plant.core_temp, 0, "°C")),
+            Phase::Startup if heating => text!("montée en température{rate}, puissance à {threshold:.0} °C"),
             Phase::Startup if plant.rods_extraction.is_some_and(|e| e > settings.boron.too_withdrawn) => {
-                format!("barres hautes, le cœur ne chauffe pas encore{rate}")
+                text!("barres hautes, le cœur ne chauffe pas encore{rate}")
             }
-            Phase::Startup => format!("retrait des barres, cœur à {}{rate}", show(plant.core_temp, 0, "°C")),
-            Phase::Power if stable => "stable".to_string(),
-            Phase::Power => format!("stabilisation ({elapsed:.0} s sur {:.0} s)", ps.stable_delay_s),
-            Phase::Lowering => format!("le cœur refroidit{rate}, barres qui rentrent"),
+            Phase::Startup => text!("retrait des barres, cœur à {}{rate}", show(plant.core_temp, 0, "°C")),
+            Phase::Power if stable => text!("stable"),
+            Phase::Power => text!("stabilisation ({elapsed:.0} s sur {:.0} s)", ps.stable_delay_s),
+            Phase::Lowering => text!("le cœur refroidit{rate}, barres qui rentrent"),
         };
         PhaseInfo { phase: self.phase, previous: self.previous, stable, heating, elapsed_s: elapsed, detail }
     }

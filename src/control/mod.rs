@@ -56,6 +56,7 @@ pub use reactor::CoreProgram;
 pub use settings::{CoreOrder, Mode, Modes, SUBSYSTEMS, Settings, Subsystem};
 pub use turbine::TurbineStep;
 
+use crate::lang::{Text, text};
 use crate::pid::PidSnapshot;
 
 /// Écart maximal entre deux lectures avant de considérer qu'il y a eu une coupure (s).
@@ -76,7 +77,7 @@ pub enum Level {
 pub struct Alert {
     pub level: Level,
     pub subsystem: Subsystem,
-    pub message: String,
+    pub message: Text,
 }
 
 /// État d'un automatisme, affiché sur sa carte.
@@ -87,9 +88,9 @@ pub enum LoopState {
     /// AUTO et en régulation.
     Active,
     /// AUTO, mais en attente (mesure absente, condition non remplie…).
-    Waiting(String),
+    Waiting(Text),
     /// Une sécurité impose ses ordres.
-    Forced(String),
+    Forced(Text),
 }
 
 #[derive(Debug, Clone)]
@@ -97,14 +98,14 @@ pub struct SubsystemReport {
     pub subsystem: Subsystem,
     pub state: LoopState,
     /// Lignes « libellé : valeur » affichées sur la carte.
-    pub lines: Vec<(String, String)>,
+    pub lines: Vec<(Text, Text)>,
 }
 
 impl SubsystemReport {
     pub fn new(subsystem: Subsystem) -> Self {
         Self { subsystem, state: LoopState::Manual, lines: Vec::new() }
     }
-    pub fn line(&mut self, label: impl Into<String>, value: impl Into<String>) {
+    pub fn line(&mut self, label: impl Into<Text>, value: impl Into<Text>) {
         self.lines.push((label.into(), value.into()));
     }
 }
@@ -199,7 +200,7 @@ pub struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    pub fn alert(&mut self, level: Level, subsystem: Subsystem, message: impl Into<String>) {
+    pub fn alert(&mut self, level: Level, subsystem: Subsystem, message: impl Into<Text>) {
         self.alerts.push(Alert { level, subsystem, message: message.into() });
     }
 }
@@ -531,7 +532,7 @@ impl Pilot {
         // Modèle du cœur : appris à chaque lecture, même cœur sur OFF.
         let core = self.core.update(&plant, settings, dt, self.clock).clone();
         if let Some(message) = self.core.file_message() {
-            alerts.push(Alert { level: Level::Warning, subsystem: Subsystem::Rods, message: message.to_string() });
+            alerts.push(Alert { level: Level::Warning, subsystem: Subsystem::Rods, message: Text::raw(message) });
         }
         // Prévision du xénon : refaite même bore sur OFF, elle informe sans rien commander.
         let forecast = self.xenon.update(&plant, &core, settings, &phase, dt, self.clock, secs_per_game_minute).clone();
@@ -617,14 +618,14 @@ impl Pilot {
             alerts.push(Alert {
                 level: Level::Warning,
                 subsystem: sub,
-                message: format!("Commande « {key} » sans effet après {} essais : vérifie dans le jeu", outbox::MAX_ATTEMPTS),
+                message: text!("Commande « {key} » sans effet après {} essais : vérifie dans le jeu", outbox::MAX_ATTEMPTS),
             });
         }
         if self.game_paused && settings.modes.any_active() {
             let message = if plant.sim_speed == Some(0.0) {
-                "Jeu en pause : régulation gelée jusqu'à la reprise"
+                text!("Jeu en pause : régulation gelée jusqu'à la reprise")
             } else {
-                "Valeurs figées depuis 2 s (jeu en pause ?) : régulation suspendue"
+                text!("Valeurs figées depuis 2 s (jeu en pause ?) : régulation suspendue")
             };
             alerts.push(Alert { level: Level::Info, subsystem: Subsystem::Safety, message: message.into() });
         }
@@ -710,7 +711,7 @@ impl Pilot {
                 Alert {
                     level: Level::Critical,
                     subsystem: Subsystem::Safety,
-                    message: "Liaison avec le jeu perdue : aucune commande envoyée, le jeu garde les dernières consignes".into(),
+                    message: text!("Liaison avec le jeu perdue : aucune commande envoyée, le jeu garde les dernières consignes"),
                 },
             );
         }
@@ -847,11 +848,21 @@ fn disengage(
     }
 }
 
+/// Vitesse d'une turbine, en tours par minute.
+pub fn show_rpm(value: Option<f64>) -> Text {
+    value.map_or(Text::raw("—"), |rpm| text!("{rpm:.0} tr/min"))
+}
+
 /// Affiche une valeur optionnelle avec `decimals` décimales et une unité.
-pub fn show(value: Option<f64>, decimals: usize, unit: &str) -> String {
+pub fn show(value: Option<f64>, decimals: usize, unit: &str) -> Text {
     match value {
-        Some(v) if unit.is_empty() => format!("{v:.decimals$}"),
-        Some(v) => format!("{v:.decimals$} {unit}"),
-        None => "—".to_string(),
+        Some(v) if unit.is_empty() => Text::raw(format!("{v:.decimals$}")),
+        // L'espace avant « % » dépend de la langue.
+        Some(v) if unit == "%" => {
+            let number = format!("{v:.decimals$}");
+            text!("{number} %")
+        }
+        Some(v) => Text::raw(format!("{v:.decimals$} {unit}")),
+        None => Text::raw("—"),
     }
 }

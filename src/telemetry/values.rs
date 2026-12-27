@@ -1,5 +1,6 @@
 //! Valeurs renvoyées par le jeu et lecture de la réponse de `WEBSERVER_BATCH_GET`.
 
+use crate::lang::tr;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -47,10 +48,10 @@ impl Value {
     /// Nom court du type, affiché dans le tableau de bord.
     pub fn type_label(&self) -> &'static str {
         match self {
-            Value::Number(_) => "nombre",
-            Value::Bool(_) => "booléen",
-            Value::Text(_) => "texte",
-            Value::Null => "vide",
+            Value::Number(_) => tr!("nombre"),
+            Value::Bool(_) => tr!("booléen"),
+            Value::Text(_) => tr!("texte"),
+            Value::Null => tr!("vide"),
             Value::Json(_) => "json",
         }
     }
@@ -116,10 +117,10 @@ pub struct BatchData {
 /// plat `{"NOM": valeur, ...}` est aussi accepté.
 pub fn parse_batch(body: &str) -> Result<BatchData, String> {
     let root: Json = serde_json::from_str(body.trim())
-        .map_err(|e| format!("JSON invalide ({e}) : « {} »", excerpt(body)))?;
+        .map_err(|e| tr!("JSON invalide ({e}) : « {} »", excerpt(body)))?;
     let object = root
         .as_object()
-        .ok_or_else(|| format!("objet JSON attendu, reçu « {} »", excerpt(body)))?;
+        .ok_or_else(|| tr!("objet JSON attendu, reçu « {} »", excerpt(body)))?;
 
     let (values, errors) = match object.get("values") {
         Some(Json::Object(values)) => (values, object.get("errors")),

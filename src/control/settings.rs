@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::lang::{Lang, Text, text, tr};
 use super::phase::SHUTDOWN_EXTRACTION;
 use crate::pid::{PidGains, SafeClamp};
 
@@ -48,80 +49,80 @@ impl Subsystem {
         self as usize
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            Subsystem::Safety => "Sécurités anti-SCRAM",
-            Subsystem::Rods => "Cœur : barres de contrôle",
-            Subsystem::Boron => "Chimie : bore",
-            Subsystem::Primary => "Circuit primaire : pompes",
-            Subsystem::Pressurizer => "Pressuriseur",
-            Subsystem::SteamGen => "Générateurs de vapeur",
-            Subsystem::Turbine => "Production : turbines",
-            Subsystem::Condenser => "Condenseur",
-            Subsystem::Grid => "Transformateur & bancs de résistances",
+            Subsystem::Safety => text!("Sécurités anti-SCRAM"),
+            Subsystem::Rods => text!("Cœur : barres de contrôle"),
+            Subsystem::Boron => text!("Chimie : bore"),
+            Subsystem::Primary => text!("Circuit primaire : pompes"),
+            Subsystem::Pressurizer => text!("Pressuriseur"),
+            Subsystem::SteamGen => text!("Générateurs de vapeur"),
+            Subsystem::Turbine => text!("Production : turbines"),
+            Subsystem::Condenser => text!("Condenseur"),
+            Subsystem::Grid => text!("Transformateur & bancs de résistances"),
         }
     }
 
-    pub fn short(self) -> &'static str {
+    pub fn short(self) -> Text {
         match self {
-            Subsystem::Safety => "Sécurités",
-            Subsystem::Rods => "Barres",
-            Subsystem::Boron => "Bore",
-            Subsystem::Primary => "Primaire",
-            Subsystem::Pressurizer => "Pressuriseur",
-            Subsystem::SteamGen => "GV",
-            Subsystem::Turbine => "Turbines",
-            Subsystem::Condenser => "Condenseur",
-            Subsystem::Grid => "Transfo",
+            Subsystem::Safety => text!("Sécurités"),
+            Subsystem::Rods => text!("Barres"),
+            Subsystem::Boron => text!("Bore"),
+            Subsystem::Primary => text!("Primaire"),
+            Subsystem::Pressurizer => text!("Pressuriseur"),
+            Subsystem::SteamGen => text!("GV"),
+            Subsystem::Turbine => text!("Turbines"),
+            Subsystem::Condenser => text!("Condenseur"),
+            Subsystem::Grid => text!("Transfo"),
         }
     }
 
     /// Ce que fait le mode AUTO, en une phrase.
-    pub fn description(self) -> &'static str {
+    pub fn description(self) -> Text {
         match self {
             Subsystem::Safety => {
-                "Surveille en permanence. En AUTO : enfonce les barres par paliers si le cœur chauffe trop ou trop vite, \
-                 pompes GV à fond si un GV se vide, vanne de décharge du pressuriseur en surpression."
+                text!("Surveille en permanence. En AUTO : enfonce les barres par paliers si le cœur chauffe trop ou trop vite, \
+                 pompes GV à fond si un GV se vide, vanne de décharge du pressuriseur en surpression.")
             }
             Subsystem::Rods => {
-                "Conduit le cœur comme dans une vraie centrale, sur ton ordre : au démarrage, retrait des barres par \
+                text!("Conduit le cœur comme dans une vraie centrale, sur ton ordre : au démarrage, retrait des barres par \
                  paliers jusqu'à ce que le cœur chauffe, puis montée en température à vitesse limitée ; en puissance, \
                  maintien de la température (le réacteur suit la vapeur tirée par les turbines) ; à la mise à l'arrêt, \
-                 baisse progressive puis insertion de toutes les barres. Il ne redémarre jamais seul après un arrêt."
+                 baisse progressive puis insertion de toutes les barres. Il ne redémarre jamais seul après un arrêt.")
             }
             Subsystem::Boron => {
-                "Suit la phase, comme dans une vraie centrale : à l'arrêt, prépare la dose de bore ; au démarrage, \
+                text!("Suit la phase, comme dans une vraie centrale : à l'arrêt, prépare la dose de bore ; au démarrage, \
                  dilue peu à peu si les barres sont hautes et que le cœur ne chauffe pas ; en puissance, garde les \
-                 barres dans la plage idéale (ce qui compense le xénon) ; à l'arrêt suivant, remet la dose."
+                 barres dans la plage idéale (ce qui compense le xénon) ; à l'arrêt suivant, remet la dose.")
             }
-            Subsystem::Primary => "Amène les 3 pompes primaires à la vitesse voulue, en rampe douce.",
+            Subsystem::Primary => text!("Amène les 3 pompes primaires à la vitesse voulue, en rampe douce."),
             Subsystem::Pressurizer => {
-                "Le jeu tient déjà la pression avec son thermostat. En plus, en cas de surpression, ouvre \
-                 la vanne de refroidissement (aspersion) puis la vanne de purge (évent), puis les referme."
+                text!("Le jeu tient déjà la pression avec son thermostat. En plus, en cas de surpression, ouvre \
+                 la vanne de refroidissement (aspersion) puis la vanne de purge (évent), puis les referme.")
             }
             Subsystem::SteamGen => {
-                "Suit la phase, comme dans une vraie centrale : niveau visé selon la phase (plus bas au démarrage, \
+                text!("Suit la phase, comme dans une vraie centrale : niveau visé selon la phase (plus bas au démarrage, \
                  plus haut en baisse), pompe secondaire réglée sur la vapeur qui sort (trois éléments) et corrigée \
-                 par le niveau, sauvegardes aux limites, évents fermés au démarrage et en production, ouverts en surpression."
+                 par le niveau, sauvegardes aux limites, évents fermés au démarrage et en production, ouverts en surpression.")
             }
             Subsystem::Turbine => {
-                "Suit la phase, comme dans une vraie centrale : admission fermée tant que le réacteur n'est pas en \
+                text!("Suit la phase, comme dans une vraie centrale : admission fermée tant que le réacteur n'est pas en \
                  puissance (la vapeur passe par le contournement au condenseur), puis montée en vitesse jusqu'à \
                  3 060 tr/min si le condenseur a son vide ; tu couples l'alternateur (synchroscope et disjoncteur), \
                  le pilote suit ensuite la demande du réseau en rampe ; à la mise à l'arrêt, il baisse la charge et \
-                 te demande de découpler."
+                 te demande de découpler.")
             }
             Subsystem::Condenser => {
-                "Suit la phase, comme dans une vraie centrale : niveau d'eau tenu par l'appoint (qui démarre tôt quand \
+                text!("Suit la phase, comme dans une vraie centrale : niveau d'eau tenu par l'appoint (qui démarre tôt quand \
                  les GV se remplissent), pompe de circulation en marche avant la mise sous vide, vide fait avant que \
                  la vapeur arrive (pompe à vide à fond, éjecteur de démarrage sur la vapeur des GV), puis tenu en \
-                 économie (éjecteur de fonctionnement sur la vapeur des turbines), rétention vidangée vers le condenseur."
+                 économie (éjecteur de fonctionnement sur la vapeur des turbines), rétention vidangée vers le condenseur.")
             }
             Subsystem::Grid => {
-                "Surveille le poste électrique : disjoncteurs des alternateurs, charge des transformateurs (estimée) et bancs \
+                text!("Surveille le poste électrique : disjoncteurs des alternateurs, charge des transformateurs (estimée) et bancs \
                  de résistances (capacité, puissance absorbée, température). En AUTO : garde l'interrupteur principal et les \
                  bancs en marche, et rebranche un banc resté débranché alors que son interrupteur est sur marche (coupé puis \
-                 remis). Les disjoncteurs et les leviers des transformateurs restent à toi : le jeu ne les laisse pas commander."
+                 remis). Les disjoncteurs et les leviers des transformateurs restent à toi : le jeu ne les laisse pas commander.")
             }
         }
     }
@@ -246,11 +247,11 @@ const HEATUP_SAFETY_SHARE: f64 = 0.4;
 impl StartupProfile {
     pub const ALL: [StartupProfile; 3] = [StartupProfile::Slow, StartupProfile::Medium, StartupProfile::Fast];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            StartupProfile::Slow => "Lent",
-            StartupProfile::Medium => "Moyen",
-            StartupProfile::Fast => "Rapide",
+            StartupProfile::Slow => text!("Lent"),
+            StartupProfile::Medium => text!("Moyen"),
+            StartupProfile::Fast => text!("Rapide"),
         }
     }
 
@@ -683,11 +684,11 @@ pub enum TotalDemandMode {
 impl TotalDemandMode {
     pub const ALL: [TotalDemandMode; 3] = [TotalDemandMode::Off, TotalDemandMode::Auto, TotalDemandMode::Forced];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            TotalDemandMode::Off => "Non",
-            TotalDemandMode::Auto => "Auto",
-            TotalDemandMode::Forced => "Forcé",
+            TotalDemandMode::Off => text!("Non"),
+            TotalDemandMode::Auto => text!("Auto"),
+            TotalDemandMode::Forced => text!("Forcé"),
         }
     }
 }
@@ -1131,6 +1132,8 @@ pub struct Settings {
     /// Jamais enregistré : tout repart en MANUEL au lancement.
     #[serde(skip)]
     pub modes: Modes,
+    /// Langue de l'écran, l'anglais au premier lancement (les journaux restent en français).
+    pub language: Lang,
     pub commands: CommandSettings,
     pub phase: PhaseSettings,
     pub rods: RodsSettings,
@@ -1150,6 +1153,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             modes: Modes::default(),
+            language: Lang::default(),
             commands: CommandSettings::default(),
             phase: PhaseSettings::default(),
             rods: RodsSettings::default(),
@@ -1313,7 +1317,7 @@ impl Settings {
         match std::fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str::<Settings>(&text) {
                 Ok(settings) => (settings, None),
-                Err(e) => (Self::default(), Some(format!("{} illisible ({e}) : réglages par défaut", path.display()))),
+                Err(e) => (Self::default(), Some(tr!("{} illisible ({e}) : réglages par défaut", path.display()))),
             },
             Err(_) => (Self::default(), None),
         }

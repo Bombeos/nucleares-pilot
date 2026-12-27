@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::lang::tr;
 use crate::update::{RELEASE, Resume};
 
 /// Port par défaut du serveur web du jeu.
@@ -88,30 +89,30 @@ impl Config {
                 "--version" => mode = RunMode::Version,
                 "-h" | "--help" => mode = RunMode::Help,
                 "--url" => {
-                    let url = args.next().ok_or("--url attend une adresse, ex. http://localhost:8785")?;
+                    let url = args.next().ok_or(tr!("--url attend une adresse, ex. http://localhost:8785"))?;
                     config.base_url = normalize_url(&url);
                 }
                 "--port" => {
                     let port: u16 = args
                         .next()
-                        .ok_or("--port attend un numéro de port")?
+                        .ok_or(tr!("--port attend un numéro de port"))?
                         .parse()
-                        .map_err(|_| "--port attend un nombre entre 1 et 65535".to_string())?;
+                        .map_err(|_| tr!("--port attend un nombre entre 1 et 65535").to_string())?;
                     config.base_url = format!("http://localhost:{port}/");
                 }
                 "--interval-ms" => {
                     let ms: u64 = args
                         .next()
-                        .ok_or("--interval-ms attend une durée en millisecondes")?
+                        .ok_or(tr!("--interval-ms attend une durée en millisecondes"))?
                         .parse()
-                        .map_err(|_| "--interval-ms attend un nombre entier".to_string())?;
+                        .map_err(|_| tr!("--interval-ms attend un nombre entier").to_string())?;
                     config.poll_interval = Duration::from_millis(ms.max(MIN_INTERVAL_MS));
                 }
                 "--data-dir" => {
-                    config.data_dir = PathBuf::from(args.next().ok_or("--data-dir attend un dossier")?);
+                    config.data_dir = PathBuf::from(args.next().ok_or(tr!("--data-dir attend un dossier"))?);
                 }
                 "--reprise" => config.resume = Some(Resume::parse(&args.next().unwrap_or_default())),
-                other => return Err(format!("argument inconnu : {other} (essaie --help)")),
+                other => return Err(tr!("argument inconnu : {other} (essaie --help)")),
             }
         }
 
@@ -150,7 +151,9 @@ pub fn normalize_url(input: &str) -> String {
     url
 }
 
-pub const HELP: &str = "\
+/// Aide de la ligne de commande.
+pub fn help() -> &'static str {
+    tr!("\
 Nucleares Pilot : tableau de bord et pilote automatique pour le jeu Nucleares.
 
 Utilisation : nucleares-pilot [options]
@@ -169,4 +172,5 @@ Options :
   --reprise <JSON>    Ajoutée par le bouton « Mettre à jour » quand il relance le pilote
   -h, --help          Affiche cette aide
 
-La variable d'environnement NUCLEARES_URL peut aussi donner l'adresse du jeu.";
+La variable d'environnement NUCLEARES_URL peut aussi donner l'adresse du jeu.")
+}

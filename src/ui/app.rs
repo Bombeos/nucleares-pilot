@@ -15,6 +15,7 @@ use super::trend::Trend;
 use super::{element_view, icons, pilot_view, theme, update_view, widgets};
 use crate::config::{Config, normalize_url};
 use crate::control::{Handover, Level, Mode, Modes, Phase, PilotReport, Settings, Subsystem};
+use crate::lang::{self, Lang, tr};
 use crate::telemetry::client::ClientError;
 use crate::telemetry::export::{self, ExportReport};
 use crate::telemetry::poller::PollEvent;
@@ -108,6 +109,10 @@ impl PilotApp {
         config: Config,
         relaunch: Arc<Mutex<Option<Relaunch>>>,
     ) -> Result<Self, ClientError> {
+        // Réglages venus d'un autre PC, dans une langue que celui-ci ne sait pas écrire : en anglais.
+        if !theme::can_write(lang::current()) {
+            lang::set(Lang::default());
+        }
         theme::apply(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         // Consignes et réglages enregistrés ; les modes repartent toujours en MANUEL, sauf juste après
@@ -160,7 +165,7 @@ impl PilotApp {
     /// Raison d'attendre avant de redémarrer : le pilote est en train de gérer une situation critique.
     fn restart_blocker(&self) -> Option<&str> {
         let report = self.report.as_ref().filter(|r| r.link_ok && self.settings.modes.any_auto())?;
-        report.alerts.iter().find(|a| a.level == Level::Critical).map(|a| a.message.as_str())
+        report.alerts.iter().find(|a| a.level == Level::Critical).map(|a| a.message.shown())
     }
 
     /// Ferme la fenêtre pour laisser la place au nouveau programme (voir [`Self::on_exit`]).
@@ -225,7 +230,7 @@ impl PilotApp {
             self.unsaved_since = None;
             self.settings_message = match self.settings.save(&self.config.data_dir) {
                 Ok(()) => None,
-                Err(error) => Some((false, format!("Réglages non enregistrés : {error}"))),
+                Err(error) => Some((false, tr!("Réglages non enregistrés : {error}"))),
             };
         }
     }
@@ -262,36 +267,36 @@ impl PilotApp {
         match self.telemetry.status() {
             LinkStatus::NeverReached => say(
                 Level::Warning,
-                format!(
+                tr!(
                     "Aucune donnée reçue du jeu sur {}. Lance Nucleares, charge ta partie, puis démarre le serveur web sur la \
                      tablette (onglet Status, port 8785 par défaut). Le pilote réessaie tout seul chaque seconde.",
                     self.config.base_url
                 ),
             ),
             LinkStatus::Lost if self.settings.modes.any_auto() => {
-                say(Level::Critical, "Liaison avec le jeu perdue : le pilote attend, rien n'est envoyé.".into());
+                say(Level::Critical, tr!("Liaison avec le jeu perdue : le pilote attend, rien n'est envoyé.").into());
             }
-            LinkStatus::Lost => say(Level::Warning, "Liaison avec le jeu perdue : les valeurs affichées sont figées.".into()),
+            LinkStatus::Lost => say(Level::Warning, tr!("Liaison avec le jeu perdue : les valeurs affichées sont figées.").into()),
             _ if self.report.is_some() && !self.link_ok() && self.settings.modes.any_auto() && !self.paused => {
-                say(Level::Critical, "Liaison avec le jeu perdue : le pilote attend, rien n'est envoyé.".into());
+                say(Level::Critical, tr!("Liaison avec le jeu perdue : le pilote attend, rien n'est envoyé.").into());
             }
             _ => {}
         }
         if let Some(error) = error {
-            say(Level::Info, format!("Dernière erreur : {error}"));
+            say(Level::Info, tr!("Dernière erreur : {error}"));
         }
         if self.paused {
-            say(Level::Info, "Pilote en pause : il ne lit plus le jeu et n'envoie rien.".into());
+            say(Level::Info, tr!("Pilote en pause : il ne lit plus le jeu et n'envoie rien.").into());
         }
         if let Some((false, message)) = &self.settings_message {
             say(Level::Warning, message.clone());
         }
         if let Some(error) = self.poller.journal_status().error {
-            say(Level::Warning, format!("Journal complet : {error}"));
+            say(Level::Warning, tr!("Journal complet : {error}"));
         }
         let game_errors = self.telemetry.game_errors.len();
         if game_errors > 0 {
-            say(Level::Info, format!("Le jeu signale une erreur sur {game_errors} variable(s) : détail sur la page Réglages."));
+            say(Level::Info, tr!("Le jeu signale une erreur sur {game_errors} variable(s) : détail sur la page Réglages."));
         }
         notices.sort_by(|a, b| b.level.cmp(&a.level));
         notices
@@ -316,17 +321,17 @@ impl PilotApp {
                 widgets::fixed(ui, "entrees", entries, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        self.entry(ui, full, Page::Overview, icons::SQUARES_FOUR, "Vue d'ensemble", None, None);
-                        menu_section(ui, full, "Centrale");
+                        self.entry(ui, full, Page::Overview, icons::SQUARES_FOUR, tr!("Vue d'ensemble"), None, None);
+                        menu_section(ui, full, tr!("Centrale"));
                         for sub in overview::ORDER {
                             let mode = self.settings.modes.get(sub);
                             let alert = overview::worst(notices, sub);
                             self.entry(ui, full, Page::Element(sub), icons::of(sub), overview::name(sub), Some(mode), alert);
                         }
-                        menu_section(ui, full, "Pilote");
-                        self.entry(ui, full, Page::Commands, icons::LIST_DASHES, "Commandes", None, None);
-                        self.entry(ui, full, Page::Variables, icons::TABLE, "Variables", None, None);
-                        self.entry(ui, full, Page::Tools, icons::GEAR_SIX, "Réglages", None, None);
+                        menu_section(ui, full, tr!("Pilote"));
+                        self.entry(ui, full, Page::Commands, icons::LIST_DASHES, tr!("Commandes"), None, None);
+                        self.entry(ui, full, Page::Variables, icons::TABLE, tr!("Variables"), None, None);
+                        self.entry(ui, full, Page::Tools, icons::GEAR_SIX, tr!("Réglages"), None, None);
                     });
                 });
                 widgets::fixed(ui, "liaison", link.shrink2(vec2(if full { 20.0 } else { 0.0 }, 10.0)), |ui| self.link_status(ui, full));
@@ -369,7 +374,7 @@ impl PilotApp {
             ui.painter().text(at, egui::Align2::CENTER_CENTER, glyph, egui::FontId::new(if full { 15.0 } else { 12.0 }, theme::icons()), color);
         }
         let hint = match mode {
-            Some(mode) => format!("{name} · {}", crate::telemetry::journal::mode_name(mode)),
+            Some(mode) => format!("{name} · {}", widgets::mode_name(mode)),
             None => name.to_string(),
         };
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -384,7 +389,7 @@ impl PilotApp {
         let (color, text) = status_badge(self.telemetry.status(), self.paused);
         let stats = self.telemetry.stats.unwrap_or_default();
         let detail = if stats.reads_per_s > 0.0 {
-            format!("{} lectures/s · {:.0} ms", french_decimal(stats.reads_per_s as f32), stats.latency_ms)
+            tr!("{} lectures/s · {:.0} ms", one_decimal(stats.reads_per_s as f32), stats.latency_ms)
         } else {
             "—".to_string()
         };
@@ -406,10 +411,10 @@ impl PilotApp {
             })
             .response;
         let up_to_date = match (update::RELEASE, self.updater.state()) {
-            (None, UpdateState::UpToDate) => "\nProgramme à jour avec le code du dossier.".to_string(),
+            (None, UpdateState::UpToDate) => tr!("\nProgramme à jour avec le code du dossier.").to_string(),
             (None, _) => String::new(),
-            (Some(version), UpdateState::UpToDate) => format!("\nVersion {version}, la dernière publiée sur GitHub."),
-            (Some(version), _) => format!("\nVersion {version}."),
+            (Some(version), UpdateState::UpToDate) => tr!("\nVersion {version}, la dernière publiée sur GitHub."),
+            (Some(version), _) => tr!("\nVersion {version}."),
         };
         let error = self.telemetry.last_error.as_deref().map_or(String::new(), |e| format!("\n{e}"));
         response.on_hover_text(format!("{text}\n{detail}{error}{up_to_date}"));
@@ -430,21 +435,24 @@ impl PilotApp {
                 zone
             };
             let any_active = self.settings.modes.any_active();
-            let stop = slot(150.0);
+            // Assez larges pour leurs textes dans toutes les langues, et toujours pareilles dans une langue.
+            let width = |text: &str, size: f32| widgets::text_width(ui.painter(), text, egui::FontId::new(size, theme::semibold()));
+            let stop = slot((width(tr!("Tout sur OFF"), 13.0) + width(tr!("Échap"), 11.0) + 34.0).max(150.0));
+            let pause = slot((width(tr!("Reprendre"), 13.0).max(width(tr!("Pause"), 13.0)) + 46.0).max(100.0));
             let fill = if any_active { theme::STOP_FILL } else { theme::CARD };
             let ink = if any_active { theme::IVORY } else { theme::MUTED };
             let clicked = ui
                 .scope_builder(egui::UiBuilder::new().id_salt("tout_off").max_rect(stop), |ui| {
-                    let text = RichText::new("Tout sur OFF").family(theme::semibold()).size(13.0).color(ink);
-                    let keys = RichText::new("Échap").size(11.0).color(if any_active { theme::RED } else { theme::MUTED });
+                    let text = RichText::new(tr!("Tout sur OFF")).family(theme::semibold()).size(13.0).color(ink);
+                    let keys = RichText::new(tr!("Échap")).size(11.0).color(if any_active { theme::RED } else { theme::MUTED });
                     let button = egui::Button::new((text, keys))
                         .fill(fill)
                         .stroke(egui::Stroke::new(1.0, if any_active { theme::tint(theme::RED, 0.5) } else { theme::LINE }))
                         .min_size(stop.size());
                     ui.add_enabled(any_active, button)
                         .on_hover_text(
-                            "Coupe le pilote sur tous les éléments : il n'envoie plus rien (sauf, pour ce qui était en AUTO, l'arrêt \
-                             d'une injection de bore en cours et la fermeture des vannes qu'il avait ouvertes).",
+                            tr!("Coupe le pilote sur tous les éléments : il n'envoie plus rien (sauf, pour ce qui était en AUTO, l'arrêt \
+                             d'une injection de bore en cours et la fermeture des vannes qu'il avait ouvertes)."),
                         )
                         .clicked()
                 })
@@ -454,26 +462,25 @@ impl PilotApp {
             if any_active && (clicked || escape) {
                 self.settings.modes.all_manual();
             }
-            let pause = slot(100.0);
             ui.scope_builder(egui::UiBuilder::new().id_salt("pause").max_rect(pause), |ui| {
                 let (glyph, text, ink) =
-                    if self.paused { (icons::PLAY, "Reprendre", theme::AMBER) } else { (icons::PAUSE, "Pause", theme::TEXT) };
+                    if self.paused { (icons::PLAY, tr!("Reprendre"), theme::AMBER) } else { (icons::PAUSE, tr!("Pause"), theme::TEXT) };
                 let button = egui::Button::new((theme::icon(glyph, 15.0, ink), RichText::new(text).size(13.0).color(ink))).min_size(pause.size());
-                if ui.add(button).on_hover_text("Suspend la lecture du jeu : le pilote n'envoie rien tant que tu ne reprends pas").clicked() {
+                if ui.add(button).on_hover_text(tr!("Suspend la lecture du jeu : le pilote n'envoie rien tant que tu ne reprends pas")).clicked() {
                     self.paused = !self.paused;
                     self.poller.send(PollerCommand::SetPaused(self.paused));
                 }
             });
             let key = self.report.as_ref().map(|r| &r.key);
             let (speed, speed_color) = match key.and_then(|k| k.sim_speed) {
-                Some(0.0) => ("pause".to_string(), theme::AMBER),
+                Some(0.0) => (tr!("pause").to_string(), theme::AMBER),
                 Some(s) if s.fract() == 0.0 => (format!("×{s:.0}"), theme::IVORY),
-                Some(s) => (format!("×{}", french_decimal(s as f32)), theme::IVORY),
+                Some(s) => (format!("×{}", one_decimal(s as f32)), theme::IVORY),
                 None => ("—".to_string(), theme::MUTED),
             };
             let minute = key
                 .and_then(|k| k.secs_per_game_minute)
-                .map_or("Vitesse du jeu".to_string(), |s| format!("Vitesse du jeu. 1 min de jeu = {} s à ×1", french_decimal(s as f32)));
+                .map_or(tr!("Vitesse du jeu").to_string(), |s| tr!("Vitesse du jeu. 1 min de jeu = {} s à ×1", one_decimal(s as f32)));
             right -= 8.0;
             let stat = |ui: &mut egui::Ui, id: &str, zone: Rect, label: &str, value: String, color: Color32, hint: &str| {
                 widgets::fixed(ui, id, zone, |ui| {
@@ -487,13 +494,14 @@ impl PilotApp {
             };
             let top = inner.center().y - 18.0;
             let band = |left: f32, right: f32| Rect::from_min_max(pos2(left, top), pos2(right.max(left + 1.0), top + 40.0));
-            stat(ui, "vitesse", band(right - 64.0, right), "Jeu", speed, speed_color, &minute);
-            right -= 64.0 + 18.0;
+            let speed_width = 64.0;
+            stat(ui, "vitesse", band(right - speed_width, right), tr!("Jeu"), speed, speed_color, &minute);
+            right -= speed_width + 18.0;
 
             let (phase, detail, color) = match key {
                 Some(k) => (
-                    k.phase.phase.label(),
-                    k.phase.detail.as_str(),
+                    k.phase.phase.label().shown().to_string(),
+                    k.phase.detail.shown(),
                     match k.phase.phase {
                         Phase::Unknown => theme::MUTED,
                         Phase::Shutdown => theme::BLUE,
@@ -501,25 +509,25 @@ impl PilotApp {
                         Phase::Power => theme::GREEN,
                     },
                 ),
-                None => ("En attente du jeu", "", theme::MUTED),
+                None => (tr!("En attente du jeu").to_string(), "", theme::MUTED),
             };
             // Ce que conduit le pilote, s'il reste la place de l'écrire à côté de la phase.
             let modes_width = 250.0;
             if right - inner.left() > 420.0 + modes_width {
                 let (text, color) = modes_text(&self.settings.modes);
-                stat(ui, "modes", band(right - modes_width, right), "Pilote", text, color, &modes_detail(&self.settings.modes));
+                stat(ui, "modes", band(right - modes_width, right), tr!("Pilote"), text, color, &modes_detail(&self.settings.modes));
                 right -= modes_width + 18.0;
             }
             let zone = band(inner.left(), right);
             widgets::fixed(ui, "phase", zone, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(theme::overline("Phase"));
+                ui.label(theme::overline(tr!("Phase")));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     ui.label(RichText::new(phase).family(theme::semibold()).size(17.0).color(color));
                     widgets::one_line(ui, RichText::new(detail).size(13.0).color(theme::SOFT)).on_hover_text(
-                        "Déduite des mesures : Arrêt (barres enfoncées à fond), Démarrage (barres qui sortent, cœur pas encore \
-                         chaud), Puissance (cœur à sa température), Baisse (on vient de la puissance et le cœur refroidit).",
+                        tr!("Déduite des mesures : Arrêt (barres enfoncées à fond), Démarrage (barres qui sortent, cœur pas encore \
+                         chaud), Puissance (cœur à sa température), Baisse (on vient de la puissance et le cœur refroidit)."),
                     );
                 });
             });
@@ -554,22 +562,24 @@ impl PilotApp {
             // Les deux colonnes modifient la fenêtre : l'une après l'autre, dans leurs propres zones.
             let zones = widgets::two_columns(ui);
             let left = widgets::column(ui, "reglages_gauche", zones.left(), |ui| {
+                self.language_card(ui);
+                ui.add_space(widgets::GAP);
                 self.link_card(ui);
                 ui.add_space(widgets::GAP);
                 widgets::card(ui, |ui| {
-                    element_view::section(ui, "Format des commandes");
+                    element_view::section(ui, tr!("Format des commandes"));
                     pilot_view::command_format(ui, &mut self.settings);
                 });
                 self.game_errors(ui);
             });
             let right = widgets::column(ui, "reglages_droite", zones.right(left), |ui| {
                 widgets::card(ui, |ui| {
-                    element_view::section(ui, "Journal complet");
+                    element_view::section(ui, tr!("Journal complet"));
                     pilot_view::journal_card(ui, &mut self.settings, &journal);
                 });
                 ui.add_space(widgets::GAP);
                 widgets::card(ui, |ui| {
-                    element_view::section(ui, "Composants améliorés");
+                    element_view::section(ui, tr!("Composants améliorés"));
                     pilot_view::components_card(ui, &mut self.settings, self.report.as_ref());
                 });
             });
@@ -577,15 +587,57 @@ impl PilotApp {
         });
     }
 
+    /// Choix de la langue. En tête de la page et titré aussi en anglais : la première chose à trouver
+    /// pour qui s'est trompé de langue.
+    fn language_card(&mut self, ui: &mut egui::Ui) {
+        const ISSUES: &str = "https://github.com/Bombeos/nucleares-pilot/issues";
+        widgets::card(ui, |ui| {
+            let title = tr!("Langue");
+            element_view::section(ui, &if title == "Language" { title.to_string() } else { format!("{title} · Language") });
+            let mut chosen = self.settings.language;
+            let list = egui::ComboBox::from_id_salt("langue").selected_text(chosen.name()).width(240.0).height(440.0);
+            let open = list
+                .show_ui(ui, |ui| {
+                    for lang in Lang::offered() {
+                        let name = lang.name();
+                        if theme::can_write(lang) {
+                            let entry = ui.selectable_value(&mut chosen, lang, name);
+                            if lang.english_name() != name {
+                                entry.on_hover_text(lang.english_name());
+                            }
+                        } else {
+                            let name = lang.english_name();
+                            ui.add_enabled(false, egui::Button::selectable(false, tr!("{name} (police absente de ce PC)")));
+                        }
+                    }
+                })
+                .inner
+                .is_some();
+            if chosen != self.settings.language {
+                self.settings.language = chosen;
+                lang::set(chosen);
+            }
+            // Liste ouverte : de quoi écrire chaque langue dans son écriture.
+            theme::load_fonts(ui.ctx(), open);
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(tr!("Les textes changent tout de suite. Les journaux restent en français, pour se comparer d'un joueur à l'autre."))
+                    .small()
+                    .color(theme::MUTED),
+            );
+            ui.hyperlink_to(RichText::new(tr!("Une traduction fausse ou bizarre ? Dis-le sur GitHub")).small(), ISSUES);
+        });
+    }
+
     fn link_card(&mut self, ui: &mut egui::Ui) {
         widgets::card(ui, |ui| {
-            element_view::section(ui, "Liaison avec le jeu");
+            element_view::section(ui, tr!("Liaison avec le jeu"));
             ui.horizontal_wrapped(|ui| {
-                ui.label("Adresse");
+                ui.label(tr!("Adresse"));
                 let edit = ui.add(egui::TextEdit::singleline(&mut self.url_input).desired_width(240.0));
                 self.typing |= edit.has_focus();
                 let submitted = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Appliquer").clicked() || submitted {
+                if ui.button(tr!("Appliquer")).clicked() || submitted {
                     self.apply_url();
                 }
             });
@@ -593,29 +645,29 @@ impl PilotApp {
             let t = &self.telemetry;
             let s = t.stats.unwrap_or_default();
             let commands = match s.last_post_ms {
-                Some(post) => format!("{} en attente · réponse {post:.0} ms", s.queued_commands),
-                None => format!("{} en attente", s.queued_commands),
+                Some(post) => tr!("{} en attente · réponse {post:.0} ms", s.queued_commands),
+                None => tr!("{} en attente", s.queued_commands),
             };
             let rows = [
-                ("Variables lues", t.values.len().to_string()),
+                (tr!("Variables lues"), t.values.len().to_string()),
                 (
-                    "Lectures",
+                    tr!("Lectures"),
                     if s.reads_per_s > 0.0 {
-                        format!("{} par seconde (visé : toutes les {:.0} ms)", french_decimal(s.reads_per_s as f32), s.target_ms)
+                        tr!("{} par seconde (visé : toutes les {:.0} ms)", one_decimal(s.reads_per_s as f32), s.target_ms)
                     } else {
                         "—".into()
                     },
                 ),
-                ("Réponse du jeu", t.latency.map_or("—".into(), |_| format!("{:.0} ms", s.latency_ms))),
+                (tr!("Réponse du jeu"), t.latency.map_or("—".into(), |_| format!("{:.0} ms", s.latency_ms))),
                 (
-                    "Âge des valeurs",
+                    tr!("Âge des valeurs"),
                     t.age().map_or("—".into(), |a| {
                         if a < Duration::from_secs(10) { format!("{} ms", a.as_millis()) } else { format!("{} s", a.as_secs()) }
                     }),
                 ),
-                ("Calcul du pilote", format!("{} ms", french_decimal(s.compute_ms as f32))),
-                ("Commandes", commands),
-                ("Lectures réussies", s.reads.to_string()),
+                (tr!("Calcul du pilote"), format!("{} ms", one_decimal(s.compute_ms as f32))),
+                (tr!("Commandes"), commands),
+                (tr!("Lectures réussies"), s.reads.to_string()),
             ];
             egui::Grid::new("liaison").num_columns(2).spacing([18.0, 6.0]).show(ui, |ui| {
                 for (label, value) in rows {
@@ -627,10 +679,10 @@ impl PilotApp {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 let clicked = ui
-                    .add_enabled(!self.export_running, egui::Button::new("Enregistrer la liste des variables"))
+                    .add_enabled(!self.export_running, egui::Button::new(tr!("Enregistrer la liste des variables")))
                     .on_hover_text(
-                        "Lit WEBSERVER_LIST_VARIABLES et WEBSERVER_BATCH_GET, puis enregistre les réponses \
-                         dans le dossier data/ (lecture seule, aucune commande envoyée au jeu).",
+                        tr!("Lit WEBSERVER_LIST_VARIABLES et WEBSERVER_BATCH_GET, puis enregistre les réponses \
+                         dans le dossier data/ (lecture seule, aucune commande envoyée au jeu)."),
                     )
                     .clicked();
                 if clicked {
@@ -639,7 +691,7 @@ impl PilotApp {
                 }
                 if self.export_running {
                     ui.spinner();
-                    ui.label("Interrogation du jeu…");
+                    ui.label(tr!("Interrogation du jeu…"));
                 } else if let Some((ok, message)) = &self.export_message {
                     ui.label(RichText::new(message).color(if *ok { theme::GREEN } else { theme::RED }));
                 }
@@ -654,7 +706,7 @@ impl PilotApp {
         }
         ui.add_space(widgets::GAP);
         widgets::card(ui, |ui| {
-            element_view::section(ui, "Erreurs signalées par le jeu");
+            element_view::section(ui, tr!("Erreurs signalées par le jeu"));
             for (name, message) in errors {
                 ui.label(RichText::new(name).monospace().color(theme::AMBER));
                 ui.label(RichText::new(message).small().color(theme::SOFT));
@@ -667,18 +719,18 @@ impl PilotApp {
             ui.horizontal_wrapped(|ui| {
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
-                        .hint_text("Filtrer : CORE TEMP, CONDENSER, ROD…")
+                        .hint_text(tr!("Filtrer : CORE TEMP, CONDENSER, ROD…"))
                         .desired_width(300.0),
                 );
                 self.typing |= edit.has_focus();
-                if !self.filter.is_empty() && ui.small_button("Effacer").clicked() {
+                if !self.filter.is_empty() && ui.small_button(tr!("Effacer")).clicked() {
                     self.filter.clear();
                 }
-                ui.checkbox(&mut self.only_moving, "Seulement les valeurs qui bougent");
-                if ui.button("Tout déplier").clicked() {
+                ui.checkbox(&mut self.only_moving, tr!("Seulement les valeurs qui bougent"));
+                if ui.button(tr!("Tout déplier")).clicked() {
                     self.expand_all = Some(true);
                 }
-                if ui.button("Tout replier").clicked() {
+                if ui.button(tr!("Tout replier")).clicked() {
                     self.expand_all = Some(false);
                 }
             });
@@ -692,7 +744,7 @@ impl PilotApp {
             let groups = self.matching_groups();
             let shown: usize = groups.values().map(Vec::len).sum();
             ui.label(
-                RichText::new(format!(
+                RichText::new(tr!(
                     "{shown} variable(s) affichée(s) sur {}, dans {} groupe(s)",
                     self.telemetry.values.len(),
                     groups.len()
@@ -785,7 +837,7 @@ impl eframe::App for PilotApp {
             self.export_running = false;
             self.export_message = Some(match result {
                 Ok(report) => (true, report.summary()),
-                Err(error) => (false, format!("Échec de l'enregistrement : {error}")),
+                Err(error) => (false, tr!("Échec de l'enregistrement : {error}")),
             });
         }
     }
@@ -833,33 +885,34 @@ impl eframe::App for PilotApp {
 
 /// Ce que le pilote relancé dit de la mise à jour : ce qui est reparti tout seul, ce qui attend le joueur.
 fn resume_text(resume: &Resume, modes: &Modes) -> String {
-    let list = |mode: Mode| -> Vec<&str> {
-        Subsystem::ALL.into_iter().filter(|s| modes.get(*s) == mode).map(Subsystem::short).collect()
+    let list = |mode: Mode| -> Vec<String> {
+        Subsystem::ALL.into_iter().filter(|s| modes.get(*s) == mode).map(|s| s.short().shown().to_string()).collect()
     };
     let mut parts = vec![if resume.rolled_back {
-        "La nouvelle version n'a pas démarré : c'est l'ancienne qui tourne (détail dans data/erreurs.txt)".to_string()
+        tr!("La nouvelle version n'a pas démarré : c'est l'ancienne qui tourne (détail dans data/erreurs.txt)").to_string()
     } else {
-        "Pilote mis à jour".to_string()
+        tr!("Pilote mis à jour").to_string()
     }];
-    for (name, subsystems) in [("AUTO", list(Mode::Auto)), ("ESSAI", list(Mode::Trial))] {
+    for mode in [Mode::Auto, Mode::Trial] {
+        let (name, subsystems) = (widgets::mode_name(mode), list(mode));
         if !subsystems.is_empty() {
-            parts.push(format!("remis en {name} : {}", subsystems.join(", ")));
+            parts.push(tr!("remis en {name} : {}", subsystems.join(", ")));
         }
     }
     parts.extend(resume.pilot.notes.iter().cloned());
-    format!("{}.", parts.join(" ; "))
+    format!("{}.", parts.join(lang::semicolon()))
 }
 
 fn status_badge(status: LinkStatus, paused: bool) -> (Color32, &'static str) {
     if paused {
-        return (theme::MUTED, "En pause");
+        return (theme::MUTED, tr!("En pause"));
     }
     match status {
-        LinkStatus::Waiting => (theme::MUTED, "Connexion…"),
-        LinkStatus::NeverReached => (theme::RED, "Jeu injoignable"),
-        LinkStatus::Connected => (theme::GREEN, "Connecté"),
-        LinkStatus::Unstable => (theme::AMBER, "Liaison instable"),
-        LinkStatus::Lost => (theme::RED, "Liaison perdue"),
+        LinkStatus::Waiting => (theme::MUTED, tr!("Connexion…")),
+        LinkStatus::NeverReached => (theme::RED, tr!("Jeu injoignable")),
+        LinkStatus::Connected => (theme::GREEN, tr!("Connecté")),
+        LinkStatus::Unstable => (theme::AMBER, tr!("Liaison instable")),
+        LinkStatus::Lost => (theme::RED, tr!("Liaison perdue")),
     }
 }
 
@@ -880,7 +933,7 @@ fn brand_mark(ui: &egui::Ui, rect: Rect, full: bool) {
         );
         let galley = painter.layout_job(job);
         painter.galley(pos2(rect.left() + 58.0, rect.center().y - 17.0), galley, theme::IVORY);
-        painter.text(pos2(rect.left() + 58.0, rect.center().y + 9.0), egui::Align2::LEFT_CENTER, "Pilote automatique", egui::FontId::new(11.5, egui::FontFamily::Proportional), theme::MUTED);
+        painter.text(pos2(rect.left() + 58.0, rect.center().y + 9.0), egui::Align2::LEFT_CENTER, tr!("Pilote automatique"), egui::FontId::new(11.5, egui::FontFamily::Proportional), theme::MUTED);
     }
 }
 
@@ -903,20 +956,20 @@ fn modes_text(modes: &Modes) -> (String, Color32) {
     let count = |mode: Mode| Subsystem::ALL.into_iter().filter(|s| modes.get(*s) == mode).count();
     let (auto, trial) = (count(Mode::Auto), count(Mode::Trial));
     match (auto, trial) {
-        (0, 0) => ("Tout est sur OFF".to_string(), theme::SOFT),
-        (a, 0) => (format!("{a} en AUTO"), theme::GREEN),
-        (0, t) => (format!("{t} en ESSAI, rien n'est envoyé"), theme::AMBER),
-        (a, t) => (format!("{a} en AUTO · {t} en ESSAI"), theme::GREEN),
+        (0, 0) => (tr!("Tout est sur OFF").to_string(), theme::SOFT),
+        (a, 0) => (tr!("{a} en AUTO"), theme::GREEN),
+        (0, t) => (tr!("{t} en ESSAI, rien n'est envoyé"), theme::AMBER),
+        (a, t) => (tr!("{a} en AUTO · {t} en ESSAI"), theme::GREEN),
     }
 }
 
 /// Les éléments de chaque mode, au survol.
 fn modes_detail(modes: &Modes) -> String {
-    [(Mode::Auto, "AUTO"), (Mode::Trial, "ESSAI (rien n'est envoyé)"), (Mode::Manual, "OFF")]
+    [(Mode::Auto, "AUTO"), (Mode::Trial, tr!("ESSAI (rien n'est envoyé)")), (Mode::Manual, "OFF")]
         .into_iter()
         .filter_map(|(mode, name)| {
             let list: Vec<&str> = overview::ORDER.into_iter().filter(|s| modes.get(*s) == mode).map(overview::name).collect();
-            (!list.is_empty()).then(|| format!("{name} : {}", list.join(", ")))
+            (!list.is_empty()).then(|| tr!("{name} : {}", list.join(", ")))
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -953,20 +1006,20 @@ fn empty_state(ui: &mut egui::Ui, telemetry: &TelemetryState, config: &Config) {
     ui.vertical_centered(|ui| match telemetry.status() {
         LinkStatus::Waiting => {
             ui.spinner();
-            ui.label(format!("Connexion au jeu sur {}…", config.base_url));
+            ui.label(tr!("Connexion au jeu sur {}…", config.base_url));
         }
         LinkStatus::Connected | LinkStatus::Unstable => {
-            ui.label(RichText::new("Le jeu répond, mais ne renvoie aucune variable").heading().color(theme::AMBER));
-            ui.label("Page Réglages, « Enregistrer la liste des variables » garde sa réponse brute dans data/.");
+            ui.label(RichText::new(tr!("Le jeu répond, mais ne renvoie aucune variable")).heading().color(theme::AMBER));
+            ui.label(tr!("Page Réglages, « Enregistrer la liste des variables » garde sa réponse brute dans data/."));
         }
         LinkStatus::NeverReached | LinkStatus::Lost => {
-            ui.label(RichText::new("Aucune donnée reçue du jeu").heading().color(theme::AMBER));
+            ui.label(RichText::new(tr!("Aucune donnée reçue du jeu")).heading().color(theme::AMBER));
             ui.add_space(8.0);
-            ui.label("1. Lance Nucleares et charge ta partie.");
-            ui.label("2. Sur la tablette du jeu, onglet Status, démarre le serveur web (port 8785 par défaut).");
-            ui.label(format!("3. Vérifie l'adresse du jeu sur la page Réglages : {}", config.base_url));
+            ui.label(tr!("1. Lance Nucleares et charge ta partie."));
+            ui.label(tr!("2. Sur la tablette du jeu, onglet Status, démarre le serveur web (port 8785 par défaut)."));
+            ui.label(tr!("3. Vérifie l'adresse du jeu sur la page Réglages : {}", config.base_url));
             ui.add_space(8.0);
-            ui.label("Le pilote réessaie tout seul chaque seconde.");
+            ui.label(tr!("Le pilote réessaie tout seul chaque seconde."));
         }
     });
 }
@@ -978,9 +1031,9 @@ fn longest_name_width<'a>(ui: &egui::Ui, names: impl Iterator<Item = &'a String>
     ui.painter().layout_no_wrap(longest.clone(), font, Color32::WHITE).size().x
 }
 
-/// « 0.4 » → « 0,4 ».
-fn french_decimal(x: f32) -> String {
-    format!("{x:.1}").replace('.', ",")
+/// « 0.4 », ou « 0,4 » dans les langues qui l'écrivent ainsi.
+fn one_decimal(x: f32) -> String {
+    lang::decimal(&format!("{x:.1}"))
 }
 
 #[cfg(test)]

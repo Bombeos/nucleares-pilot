@@ -25,6 +25,7 @@
 //! puis remet) un banc resté débranché interrupteur sur marche. Les disjoncteurs des alternateurs et
 //! les leviers des transformateurs ne se commandent pas par l'API : ils restent au joueur.
 
+use crate::lang::{Joined, Text, text};
 use super::plant::{BANKS, BankState, LOOPS};
 use super::{Ctx, DriftWatch, Level, LoopState, Subsystem, SubsystemReport, show};
 
@@ -156,16 +157,16 @@ impl GridLoop {
             let text = match l.breaker_open {
                 Some(false) => {
                     coupled_mw += mw.unwrap_or(0.0).max(0.0);
-                    format!("{} fermé ({}, {})", i + 1, show(mw, 1, "MW"), show(l.generator_hz, 1, "Hz"))
+                    text!("{} fermé ({}, {})", i + 1, show(mw, 1, "MW"), show(l.generator_hz, 1, "Hz"))
                 }
                 Some(true) => match mw {
                     Some(mw) if mw > 0.5 => {
                         decoupled_mw += mw;
-                        format!("{} ouvert ({mw:.1} MW à vide, vers les bancs)", i + 1)
+                        text!("{} ouvert ({mw:.1} MW à vide, vers les bancs)", i + 1)
                     }
-                    _ => format!("{} ouvert", i + 1),
+                    _ => text!("{} ouvert", i + 1),
                 },
-                None => format!("{} illisible", i + 1),
+                None => text!("{} illisible", i + 1),
             };
             breakers.push(text);
         }
@@ -192,26 +193,26 @@ impl GridLoop {
         // Capacité d'un banc : mesurée dans le jeu (capacité ÷ bancs branchés, une fois stable : elle dit
         // la classe et les améliorations), sinon le réglage.
         let (bank_mw, bank_source) = match ctx.capacity.bank_mw {
-            Some(mw) => (mw, format!("mesuré dans le jeu ({})", bank_class(mw))),
-            None if connected > 0 => (s.bank_nominal_mw, "réglage, mesure dans un instant".to_string()),
-            None => (s.bank_nominal_mw, "réglage, aucun banc branché pour le mesurer".to_string()),
+            Some(mw) => (mw, text!("mesuré dans le jeu ({})", bank_class(mw))),
+            None if connected > 0 => (s.bank_nominal_mw, text!("réglage, mesure dans un instant")),
+            None => (s.bank_nominal_mw, text!("réglage, aucun banc branché pour le mesurer")),
         };
         let nominal = (built > 0).then_some(built as f64 * bank_mw);
         rep.line(
-            "Capacité max",
+            text!("Capacité max"),
             match nominal {
-                Some(n) => format!("{n:.0} MW ({built} banc{} × {bank_mw:.0} MW, {bank_source})", plural(built)),
-                None if banks.is_some() => "— (aucun banc lisible : réseau interne à l'arrêt ?)".to_string(),
-                None => "— (état des bancs pas encore lu)".to_string(),
+                Some(n) => text!("{n:.0} MW ({built} × {bank_mw:.0} MW, {bank_source})"),
+                None if banks.is_some() => text!("— (aucun banc lisible : réseau interne à l'arrêt ?)"),
+                None => text!("— (état des bancs pas encore lu)"),
             },
         );
         rep.line(
-            "Capacité actuelle",
+            text!("Capacité actuelle"),
             match (available, banks) {
-                (Some(c), Some(_)) if any_rereading => format!("{c:.0} MW branchés (état des bancs en cours de relecture)"),
-                (Some(c), Some(_)) => format!("{c:.0} MW branchés ({connected} banc{} sur {built})", plural(connected)),
-                (Some(c), None) => format!("{c:.0} MW branchés"),
-                (None, _) => "— (le jeu ne la donne pas)".to_string(),
+                (Some(c), Some(_)) if any_rereading => text!("{c:.0} MW branchés (état des bancs en cours de relecture)"),
+                (Some(c), Some(_)) => text!("{c:.0} MW branchés ({connected} sur {built})"),
+                (Some(c), None) => text!("{c:.0} MW branchés"),
+                (None, _) => text!("— (le jeu ne la donne pas)"),
             },
         );
         let load_pct = match (absorbed, available) {
@@ -219,31 +220,31 @@ impl GridLoop {
             _ => None,
         };
         rep.line(
-            "Absorbé maintenant",
+            text!("Absorbé maintenant"),
             match (absorbed, load_pct) {
-                (Some(a), Some(pct)) => format!("{a:.1} MW ({pct:.0} % de la capacité actuelle)"),
-                (Some(a), None) => format!("{a:.1} MW"),
-                (None, _) => "—".to_string(),
+                (Some(a), Some(pct)) => text!("{a:.1} MW ({pct:.0} % de la capacité actuelle)"),
+                (Some(a), None) => text!("{a:.1} MW"),
+                (None, _) => Text::raw("—"),
             },
         );
         if let Some(from) = r.divert_from_mw.filter(|f| f.is_finite()) {
             if total_demand {
                 rep.line(
-                    "Dérivation",
-                    format!(
+                    text!("Dérivation"),
+                    text!(
                         "Demande totale en cours : le jeu n'envoie plus aux bancs le surplus au-delà de {from:.0} MW, tout va au réseau (seul le courant des alternateurs découplés y va encore)"
                     ),
                 );
             } else {
-                rep.line("Dérivation", format!("le surplus au-delà de {from:.0} MW vers le réseau part dans les bancs"));
+                rep.line(text!("Dérivation"), text!("le surplus au-delà de {from:.0} MW vers le réseau part dans les bancs"));
             }
         }
         rep.line(
-            "Interrupteur principal",
+            text!("Interrupteur principal"),
             match r.main_switch {
-                Some(true) => "en marche",
-                Some(false) => "COUPÉ : aucun banc ne peut absorber",
-                None => "illisible",
+                Some(true) => text!("sur marche"),
+                Some(false) => text!("COUPÉ : aucun banc ne peut absorber"),
+                None => text!("illisible"),
             },
         );
         // Part de chaque banc branché, sauf pendant une relecture (le nombre de bancs branchés date d'avant).
@@ -270,38 +271,38 @@ impl GridLoop {
                 self.rearm[i].attempts = 0;
             }
             let switch_text = match switch {
-                Some(true) => "interrupteur en marche",
-                Some(false) => "interrupteur coupé",
-                None => "interrupteur illisible",
+                Some(true) => text!("interrupteur en marche"),
+                Some(false) => text!("interrupteur coupé"),
+                None => text!("interrupteur illisible"),
             };
             let mut text = match bank {
                 Some(b) if rereading[i] => {
-                    format!("réarmé, état relu dans un instant · {} · {switch_text}", show(b.temperature, 0, "°C"))
+                    text!("réarmé, état relu dans un instant · {} · {switch_text}", show(b.temperature, 0, "°C"))
                 }
                 Some(b) if b.connected() => {
                     let share = match (per_bank_capacity, per_bank_absorbed) {
-                        (Some(c), Some(a)) => format!(" ≈ {c:.0} MW, absorbe ≈ {a:.1} MW"),
-                        (Some(c), None) => format!(" ≈ {c:.0} MW"),
-                        _ => String::new(),
+                        (Some(c), Some(a)) => text!(" ≈ {c:.0} MW, absorbe ≈ {a:.1} MW"),
+                        (Some(c), None) => text!(" ≈ {c:.0} MW"),
+                        _ => Text::default(),
                     };
-                    format!("branché{share} · {} · {switch_text}", show(b.temperature, 0, "°C"))
+                    text!("branché{share} · {} · {switch_text}", show(b.temperature, 0, "°C"))
                 }
-                Some(b) if b.present() => format!("débranché · {} · {switch_text}", show(b.temperature, 0, "°C")),
-                Some(b) => format!("{} · {switch_text}", b.label()),
-                None => switch_text.to_string(),
+                Some(b) if b.present() => text!("débranché · {} · {switch_text}", show(b.temperature, 0, "°C")),
+                Some(b) => text!("{} · {switch_text}", b.label()),
+                None => switch_text.clone(),
             };
             match self.rearm[i].step {
-                RearmStep::Off { .. } | RearmStep::On { .. } if trial => text.push_str(" · réarmement en cours (ESSAI, rien n'est envoyé)"),
-                RearmStep::Off { .. } | RearmStep::On { .. } => text.push_str(" · réarmement en cours"),
+                RearmStep::Off { .. } | RearmStep::On { .. } if trial => text.push(text!(" · réarmement en cours (ESSAI, rien n'est envoyé)")),
+                RearmStep::Off { .. } | RearmStep::On { .. } => text.push(text!(" · réarmement en cours")),
                 RearmStep::Idle if self.rearm[i].attempts > 0 && stuck && !trial => {
-                    text.push_str(&format!(" · réarmé {} fois sans effet", self.rearm[i].attempts));
+                    text.push(text!(" · réarmé {} fois sans effet", self.rearm[i].attempts));
                 }
                 RearmStep::Idle => {}
             }
-            rep.line(format!("Banc {}", i + 1), text);
+            rep.line(text!("Banc {}", i + 1), text);
         }
         if !breakers.is_empty() {
-            rep.line("Disjoncteurs", breakers.join(" · "));
+            rep.line(text!("Disjoncteurs"), breakers.joined(" · "));
         }
 
         // --- Transformateurs (estimation) : la production couplée moins le surplus parti dans les bancs.
@@ -313,15 +314,15 @@ impl GridLoop {
             _ => None,
         };
         rep.line(
-            "Transformateurs",
+            text!("Transformateurs"),
             match (to_grid, transformer_load) {
-                (Some(g), Some(pct)) => format!(
+                (Some(g), Some(pct)) => text!(
                     "≈ {g:.0} MW vers le réseau, {pct:.0} % de {} × {:.0} MW (estimation sur ton réglage : le jeu ne donne rien \
                      sur les transformateurs ; abîmés au-delà de {TRANSFORMER_DAMAGE_PCT:.0} %)",
                     s.transformer_count, s.transformer_mw
                 ),
-                (Some(g), None) => format!("≈ {g:.0} MW vers le réseau (nombre de transformateurs non réglé)"),
-                _ => "—".to_string(),
+                (Some(g), None) => text!("≈ {g:.0} MW vers le réseau (nombre de transformateurs non réglé)"),
+                _ => Text::raw("—"),
             },
         );
         self.gauge = GridGauge {
@@ -341,7 +342,7 @@ impl GridLoop {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Grid,
-                format!(
+                text!(
                     "Bancs de résistances chargés à {:.0} % de leur capacité ({:.0} MW sur {:.0}) : vers 90-100 % ils s'usent et \
                      grillent leurs barres. Moins de courant à vide (turbines découplées) ou plus de bancs branchés",
                     load_pct.unwrap_or(0.0),
@@ -354,7 +355,7 @@ impl GridLoop {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Grid,
-                format!(
+                text!(
                     "Transformateurs chargés à ≈ {:.0} % (estimation pour {} × {:.0} MW) : le jeu les abîme au-delà de {TRANSFORMER_DAMAGE_PCT:.0} %",
                     transformer_load.unwrap_or(0.0),
                     s.transformer_count,
@@ -366,24 +367,22 @@ impl GridLoop {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Grid,
-                "Interrupteur principal des bancs de résistances coupé : rien n'absorbe le surplus ni le courant des alternateurs \
-                 découplés (il use les alternateurs)",
+                text!("Interrupteur principal des bancs de résistances coupé : rien n'absorbe le surplus ni le courant des alternateurs \
+                 découplés (il use les alternateurs)"),
             );
         }
         if connected > 0 && available == Some(0.0) && any_spinning {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Grid,
-                format!(
-                    "{connected} banc{} de résistances branché{} mais 0 MW de capacité : barres de résistance absentes ou grillées",
-                    plural(connected),
-                    plural(connected)
+                text!(
+                    "Bancs de résistances branchés : {connected}, mais 0 MW de capacité : barres de résistance absentes ou grillées"
                 ),
             );
         }
         for (i, bank) in banks.iter().flatten().enumerate() {
             if bank.situation == Some(BankState::DESTROYED) {
-                ctx.alert(Level::Info, Subsystem::Grid, format!("Banc de résistances {} détruit : à reconstruire", i + 1));
+                ctx.alert(Level::Info, Subsystem::Grid, text!("Banc de résistances {} détruit : à reconstruire", i + 1));
             }
             if !stuck_long[i] {
                 continue;
@@ -391,16 +390,16 @@ impl GridLoop {
             let rearm = &self.rearm[i];
             if !active || !s.rearm || trial {
                 let hint = if trial && s.rearm {
-                    "en ESSAI, le pilote note la coupure et la remise sans les envoyer"
+                    text!("en ESSAI, le pilote note la coupure et la remise sans les envoyer")
                 } else if !s.rearm {
-                    "le réarmement automatique est désactivé dans les réglages"
+                    text!("le réarmement automatique est désactivé dans les réglages")
                 } else {
-                    "ou passe le transformateur en AUTO"
+                    text!("ou passe le transformateur en AUTO")
                 };
                 ctx.alert(
                     Level::Info,
                     Subsystem::Grid,
-                    format!(
+                    text!(
                         "Banc de résistances {} débranché alors que son interrupteur est sur marche : coupe-le puis remets-le ({hint})",
                         i + 1
                     ),
@@ -409,7 +408,7 @@ impl GridLoop {
                 ctx.alert(
                     Level::Warning,
                     Subsystem::Grid,
-                    format!(
+                    text!(
                         "Banc de résistances {} toujours débranché (réarmé {} fois sans effet) : vérifie dans le jeu ses barres de \
                          résistance, sa porte, une maintenance en cours ou le levier de dérivation du banc",
                         i + 1,
@@ -425,7 +424,7 @@ impl GridLoop {
             return rep;
         }
         if r.main_switch.is_none() && r.switches.iter().all(Option::is_none) {
-            rep.state = LoopState::Waiting("le jeu ne donne pas les interrupteurs des bancs de résistances".into());
+            rep.state = LoopState::Waiting(text!("le jeu ne donne pas les interrupteurs des bancs de résistances"));
             return rep;
         }
 
@@ -482,22 +481,18 @@ impl GridLoop {
 
 /// Classe probable d'un banc de résistances d'après sa capacité mesurée (A 90, B 120, C 250 MW, +10 % par
 /// amélioration, 5 au plus) : A jusqu'à 135 MW, B jusqu'à 180, C au-delà. Entre 120 et 135, A amélioré ou B.
-fn bank_class(mw: f64) -> String {
+fn bank_class(mw: f64) -> Text {
     let guess = |base: f64, class: &str| {
         let steps = ((mw / base - 1.0) / 0.1).round();
-        if steps <= 0.0 { format!("classe {class}") } else { format!("classe {class} améliorée ≈ {steps:.0} fois") }
+        if steps <= 0.0 { text!("classe {class}") } else { text!("classe {class} améliorée ≈ {steps:.0} fois") }
     };
     if mw < 119.0 {
         guess(90.0, "A")
     } else if mw <= 136.0 {
-        "classe A améliorée ou B".to_string()
+        text!("classe A améliorée ou B")
     } else if mw <= 181.0 {
         guess(120.0, "B")
     } else {
         guess(250.0, "C")
     }
-}
-
-fn plural(n: usize) -> &'static str {
-    if n > 1 { "s" } else { "" }
 }

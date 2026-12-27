@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Shape, Stroke, pos2, vec2};
 
+use crate::lang::tr;
 use super::theme;
 use super::widgets::number;
 use crate::control::PilotReport;
@@ -93,11 +94,11 @@ impl Trend {
             painter.text(pos2(plot.right() + 8.0, y(v)), Align2::LEFT_CENTER, number(Some(v), 0), small.clone(), theme::MUTED);
         }
         for (minutes, align) in [(10.0, Align2::LEFT_BOTTOM), (5.0, Align2::CENTER_BOTTOM), (0.0, Align2::RIGHT_BOTTOM)] {
-            let text = if minutes == 0.0 { "maintenant".to_string() } else { format!("−{minutes:.0} min") };
+            let text = if minutes == 0.0 { tr!("maintenant").to_string() } else { tr!("−{minutes:.0} min") };
             painter.text(pos2(x(self.clock - minutes * 60.0), rect.bottom()), align, text, small.clone(), theme::MUTED);
         }
         if self.samples.len() < 2 {
-            painter.text(plot.center(), Align2::CENTER_CENTER, "La courbe se remplit pendant que le jeu tourne", small, theme::MUTED);
+            painter.text(plot.center(), Align2::CENTER_CENTER, tr!("La courbe se remplit pendant que le jeu tourne"), small, theme::MUTED);
             return;
         }
 
@@ -125,11 +126,11 @@ impl Trend {
         painter.vline(x(s.t), plot.y_range(), Stroke::new(1.0, theme::LINE_STRONG));
         painter.circle(pos2(x(s.t), y(s.power)), 4.0, theme::GOLD, Stroke::new(2.0, theme::CARD));
         let ago = (self.clock - s.t).round() as u64;
-        let when = if ago < 60 { format!("il y a {ago} s") } else { format!("il y a {} min {:02} s", ago / 60, ago % 60) };
+        let when = if ago < 60 { tr!("il y a {ago} s") } else { tr!("il y a {} min {:02} s", ago / 60, ago % 60) };
         response.on_hover_ui_at_pointer(|ui| {
             ui.label(egui::RichText::new(when).small().color(theme::MUTED));
-            ui.label(egui::RichText::new(format!("Production  {} MW", number(Some(s.power), 1))).color(theme::IVORY));
-            ui.label(egui::RichText::new(format!("Demande  {} MW", number(s.demand, 1))).color(theme::SOFT));
+            ui.label(egui::RichText::new(tr!("Production  {} MW", number(Some(s.power), 1))).color(theme::IVORY));
+            ui.label(egui::RichText::new(tr!("Demande  {} MW", number(s.demand, 1))).color(theme::SOFT));
         });
     }
 }

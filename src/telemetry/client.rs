@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use reqwest::StatusCode;
 use reqwest::blocking::Client;
 
+use crate::lang::tr;
 use super::values::{BatchData, excerpt, parse_batch};
 
 /// Variable spéciale qui renvoie toutes les variables du jeu en une seule réponse JSON.
@@ -38,16 +39,17 @@ pub enum ClientError {
 
 impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
+        let text = match self {
             ClientError::Unreachable => {
-                f.write_str("jeu injoignable : lance Nucleares et active le serveur web (tablette, onglet Status)")
+                tr!("jeu injoignable : lance Nucleares et active le serveur web (tablette, onglet Status)").to_string()
             }
-            ClientError::Timeout => f.write_str("le jeu ne répond pas (délai dépassé)"),
-            ClientError::HttpStatus(code, body) => write!(f, "le jeu a répondu HTTP {code} : « {body} »"),
-            ClientError::InvalidBody(msg) => write!(f, "réponse illisible : {msg}"),
-            ClientError::Request(msg) => write!(f, "erreur réseau : {msg}"),
-            ClientError::Setup(msg) => write!(f, "impossible de créer le client HTTP : {msg}"),
-        }
+            ClientError::Timeout => tr!("le jeu ne répond pas (délai dépassé)").to_string(),
+            ClientError::HttpStatus(code, body) => tr!("le jeu a répondu HTTP {code} : « {body} »"),
+            ClientError::InvalidBody(msg) => tr!("réponse illisible : {msg}"),
+            ClientError::Request(msg) => tr!("erreur réseau : {msg}"),
+            ClientError::Setup(msg) => tr!("impossible de créer le client HTTP : {msg}"),
+        };
+        f.write_str(&text)
     }
 }
 

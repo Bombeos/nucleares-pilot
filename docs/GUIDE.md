@@ -3,8 +3,6 @@
 To install and start the pilot, see the [home page](../README.md). This guide is also available
 [in French](GUIDE.fr.md).
 
-The interface of the program is still in French for now: this guide uses English names for its buttons and pages.
-
 A dashboard and autopilot for the game **Nucleares** (chemistry mode: boron + xenon), written in Rust
 (`eframe`/`egui`). It talks to the game's built-in web server (`http://localhost:8785`).
 
@@ -119,8 +117,8 @@ do by hand in the real game.
 ## The screen
 
 - **Menu on the left**: the overview, one page per plant system, then Commands (the latest commands worked
-  out), Variables (everything the game provides) and Settings (game address, upgraded components, full log,
-  command format). The green or orange dot to the right of a name means the system is in AUTO or in TEST; a
+  out), Variables (everything the game provides) and Settings (language, game address, upgraded components, full
+  log, command format). The green or orange dot to the right of a name means the system is in AUTO or in TEST; a
   triangle means it has an alert. In a narrow window (under 1,120 px), the menu only keeps its icons and the
   name appears on hover.
 - **Overview**: output and demand with their curve over the last 10 minutes (values on hover), four dials
@@ -147,6 +145,14 @@ do by hand in the real game.
   from two lines back to one, a reading or an alert that disappears), its space is kept for 10 s before being
   released; when it gets longer, the space follows at once. A click, a key press or resizing the window closes
   up everything immediately.
+
+### Language
+
+The pilot starts in English. To change it, open **Settings** in the menu: the **"Language"** card is at the top of
+the page, and the texts change right away. The choice is kept in `data/reglages_pilote.json`.
+
+The logs (`data/journaux/`, `coeur.csv`, `commandes.csv`) stay in French whatever the language, so that sessions
+from different players can be compared.
 
 ### What the pilot can handle for you
 
@@ -298,7 +304,7 @@ and a fully upgraded plant.
   relative to the generator; feedforward of the SG level in **% of steam** (full at 25%).
 - **"Capacity"** line on the Production card: installed power, loops, generators on the grid and their
   maximum. If demand goes above 90% of what the generators on the grid can deliver (for 30 s), an alert says
-  what to do: synchronize the turbine that is spinning, bring a loop into service, tick "In service", or, if
+  what to do: synchronize the turbine that is spinning, bring a loop into service, tick its box under "Turbines in service", or, if
   everything is already on the grid, add a turbine or upgrade the generators. The "Minimum load" line suggests
   taking a turbine off the grid when demand is too low for several.
 - **Still set by hand**: the **transformers** (the game says nothing about their number or class: set them on
@@ -467,7 +473,7 @@ stages, shown on the card:
   stopped until you press **"↺ Reset the turbines"** on the card, after checking.
 - **Loop not in service**: its turbine is left to the player ("loop not in service"), as if its box were
   unticked.
-- **Turbine left to the player**: untick "In service" for a turbine; the pilot no longer touches its MSCV or its
+- **Turbine left to the player**: untick its box under "Turbines in service"; the pilot no longer touches its MSCV or its
   bypass, and the other turbines make up the output.
 - In TEST, nothing is sent. Fine settings (run-up, gains, bypass, overspeed) are in "Advanced settings". The old
   saved turbine settings (`gains`, `bypass_auto`, `min_opening`, `steam_pressure_low`, and since the evening of
@@ -730,7 +736,7 @@ cargo run --release
 cargo test --release
 ```
 
-218 tests (216 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
+226 tests (224 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
 
 - **Core and boron**: complete start-up from cold shutdown and shutdown on order, no restart after a SCRAM, preboration,
   reboration and dilution, runaway core, start-up without hunting or power spikes at 700 and 2,000 ppm then holding
@@ -754,7 +760,8 @@ cargo test --release
 - **Program**: TEST mode sends nothing, smooth change from TEST to AUTO, PID that reaches its limit, same behavior at ×1
   and ×3, everything frozen while paused, full reading loop, log read back identically, limited disk space and slow disk,
   screen areas without overlap from 520 to 2,600 px wide, missing or absurd values shown without crashing, readable text on
-  every background, update offered only when the content of the code has changed or a newer version is published, damaged
+  every background, every text of the code translated into English, settings that fit in their card in every language,
+  update offered only when the content of the code has changed or a newer version is published, damaged
   download refused.
 
 The size of the log over one hour of the mock game is measured separately:
@@ -773,6 +780,7 @@ src/
                        build.rs), compilation by cargo, handover between the old program and the new one
   lib.rs               modules shared by the pilot and the mock game
   config.rs            game address, reading rate, command-line options
+  lang/                languages of the screen: one <code>.json file per language, tr! and text! macros
   pid.rs               generic PID controller (anti-windup, bumpless transfer)
   telemetry/           reading the game, sending commands, reading the valves and the log (journal.rs, logbook.rs), each in its own thread
   control/
@@ -806,3 +814,16 @@ src/
     steady.rs          heights kept for 10 s: the screen does not jump
     update_view.rs     "Update" banner
 ```
+
+### Texts and languages
+
+The texts are written in French in the code, where they are used, with two macros that work like `format!`:
+`tr!("…")` for the screen, and `text!("…")` for what goes both to the screen and to the logs, which stay in French.
+
+- **Changing or adding a text**: add its translation to `src/lang/en.json` (`"French text": "translation"`). The tests
+  list the texts that are missing. In the other languages, a missing text is shown in English.
+- **Placeholders** (`{}`, `{level:.0}`) are copied as they are into the translation. To change their order, give the
+  unnamed ones their number: `{0}`, `{1:.0}`.
+- **Adding a language**: its `.json` file, one line in each list of `src/lang/mod.rs`, and its Windows font in
+  `src/ui/theme.rs` if it does not use the Latin alphabet. Languages written from right to left are not supported by
+  the window library (`egui`).

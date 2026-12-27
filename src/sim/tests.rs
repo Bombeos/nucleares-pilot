@@ -424,14 +424,14 @@ fn quitter_l_auto_arrete_le_bore_pour_de_vrai() {
 fn boron_line(pilot: &Pilot, label: &str) -> String {
     let report = pilot.report();
     let boron = report.subsystems.iter().find(|r| r.subsystem == Subsystem::Boron).unwrap();
-    boron.lines.iter().find(|(l, _)| l == label).map(|(_, v)| v.clone()).unwrap_or_default()
+    boron.lines.iter().find(|(l, _)| l == label).map(|(_, v)| v.to_string()).unwrap_or_default()
 }
 
 /// Phase affichée par le pilote et ligne « Action » de la carte du bore.
 fn boron_status(pilot: &Pilot) -> (crate::control::Phase, String, LoopState) {
     let report = pilot.report();
     let boron = report.subsystems.iter().find(|r| r.subsystem == Subsystem::Boron).unwrap();
-    let action = boron.lines.iter().find(|(label, _)| label == "Action").map(|(_, v)| v.clone()).unwrap_or_default();
+    let action = boron.lines.iter().find(|(label, _)| label == "Action").map(|(_, v)| v.to_string()).unwrap_or_default();
     (report.key.phase.phase, action, boron.state.clone())
 }
 
@@ -847,7 +847,7 @@ fn rods_report(pilot: &Pilot) -> crate::control::SubsystemReport {
 }
 
 fn rods_line(pilot: &Pilot, label: &str) -> String {
-    rods_report(pilot).lines.iter().find(|(l, _)| l == label).map(|(_, v)| v.clone()).unwrap_or_default()
+    rods_report(pilot).lines.iter().find(|(l, _)| l == label).map(|(_, v)| v.to_string()).unwrap_or_default()
 }
 
 #[test]
@@ -938,7 +938,7 @@ fn demarrage_puis_mise_a_l_arret_sur_ordre() {
                 .alerts
                 .iter()
                 .filter(|a| a.level == Level::Critical && (a.subsystem == Subsystem::Rods || a.message.contains("cœur")))
-                .map(|a| a.message.clone()),
+                .map(|a| a.message.to_string()),
         );
     }
     eprintln!("en puissance à {t_power:?} s, max {max_temp:.1} °C, chauffe max sur 30 s {max_rate_30s:.2} °C/s");
@@ -1239,7 +1239,7 @@ fn sg_report(pilot: &Pilot) -> crate::control::SubsystemReport {
 }
 
 fn sg_line(pilot: &Pilot, label: &str) -> String {
-    sg_report(pilot).lines.iter().find(|(l, _)| l == label).map(|(_, v)| v.clone()).unwrap_or_default()
+    sg_report(pilot).lines.iter().find(|(l, _)| l == label).map(|(_, v)| v.to_string()).unwrap_or_default()
 }
 
 fn sg_levels(sim: &Sim) -> [f64; LOOPS] {
@@ -1437,7 +1437,7 @@ fn sg_alerts(pilot: &Pilot) -> Vec<String> {
         .alerts
         .iter()
         .filter(|a| a.subsystem == Subsystem::SteamGen && a.level >= Level::Warning)
-        .map(|a| a.message.clone())
+        .map(|a| a.message.to_string())
         .collect()
 }
 
@@ -1613,7 +1613,7 @@ fn cond_report(pilot: &Pilot) -> crate::control::SubsystemReport {
 }
 
 fn cond_line(pilot: &Pilot, label: &str) -> String {
-    cond_report(pilot).lines.iter().find(|(l, _)| l == label).map(|(_, v)| v.clone()).unwrap_or_default()
+    cond_report(pilot).lines.iter().find(|(l, _)| l == label).map(|(_, v)| v.to_string()).unwrap_or_default()
 }
 
 fn cond_level(sim: &Sim) -> f64 {
@@ -2158,7 +2158,7 @@ fn turb_report(pilot: &Pilot) -> crate::control::SubsystemReport {
 }
 
 fn turb_line(pilot: &Pilot, label: &str) -> String {
-    turb_report(pilot).lines.iter().find(|(l, _)| l == label).map(|(_, v)| v.clone()).unwrap_or_default()
+    turb_report(pilot).lines.iter().find(|(l, _)| l == label).map(|(_, v)| v.to_string()).unwrap_or_default()
 }
 
 fn turb_alert(pilot: &Pilot, text: &str) -> Option<crate::control::Alert> {
@@ -3219,7 +3219,7 @@ fn profils_de_demarrage_lent_moyen_rapide() {
             let st = startup_with(&mut pilot, &mut settings, &mut sim, 2400.0);
             for a in pilot.report().alerts {
                 if a.level >= Level::Warning && matches!(a.subsystem, Subsystem::Rods | Subsystem::Boron | Subsystem::Safety) {
-                    alerts.push(a.message);
+                    alerts.push(a.message.to_string());
                 }
             }
             eprintln!("{ppm} ppm, profil {} ({rate:.2} °C/s) : {st:?}", profile.label());
@@ -3374,7 +3374,7 @@ fn demarrage_complet_a_froid_avec_un_seul_circuit() {
                 .alerts
                 .iter()
                 .filter(|a| a.level == Level::Critical && matches!(a.subsystem, Subsystem::SteamGen | Subsystem::Condenser))
-                .map(|a| a.message.clone()),
+                .map(|a| a.message.to_string()),
         );
     }
     let report = pilot.report();
@@ -3419,7 +3419,7 @@ fn grid_report(pilot: &Pilot) -> crate::control::SubsystemReport {
 }
 
 fn grid_line(pilot: &Pilot, label: &str) -> String {
-    grid_report(pilot).lines.iter().find(|(l, _)| l == label).map(|(_, v)| v.clone()).unwrap_or_default()
+    grid_report(pilot).lines.iter().find(|(l, _)| l == label).map(|(_, v)| v.to_string()).unwrap_or_default()
 }
 
 fn grid_alerts(pilot: &Pilot, level: Level) -> Vec<String> {
@@ -3428,7 +3428,7 @@ fn grid_alerts(pilot: &Pilot, level: Level) -> Vec<String> {
         .alerts
         .iter()
         .filter(|a| a.subsystem == Subsystem::Grid && a.level == level)
-        .map(|a| a.message.clone())
+        .map(|a| a.message.to_string())
         .collect()
 }
 
@@ -3450,9 +3450,9 @@ fn transfo_auto_rearme_les_bancs_restes_debranches() {
     let settings = grid_auto();
     run(&mut sim, &mut pilot, &settings, 5.0, 0.5, |_, _| {});
     let line = grid_line(&pilot, "Capacité actuelle");
-    assert!(line.starts_with("500 MW branchés (2 bancs sur 4)"), "{line}");
+    assert!(line.starts_with("500 MW branchés (2 sur 4)"), "{line}");
     let line = grid_line(&pilot, "Capacité max");
-    assert!(line.starts_with("1000 MW (4 bancs × 250 MW, "), "{line}");
+    assert!(line.starts_with("1000 MW (4 × 250 MW, "), "{line}");
     assert_eq!(sim.banks.as_ref().unwrap().toggles, 0, "pas de réarmement avant le délai");
     run(&mut sim, &mut pilot, &settings, 60.0, 0.5, |_, _| {});
     let banks = sim.banks.as_ref().unwrap();
@@ -3460,9 +3460,9 @@ fn transfo_auto_rearme_les_bancs_restes_debranches() {
     assert_eq!(banks.switch, [true; BANKS]);
     assert_eq!(banks.toggles, 4, "une coupure et une remise par banc débranché");
     let line = grid_line(&pilot, "Capacité actuelle");
-    assert!(line.starts_with("1000 MW branchés (4 bancs sur 4)"), "{line}");
+    assert!(line.starts_with("1000 MW branchés (4 sur 4)"), "{line}");
     assert!(grid_line(&pilot, "Banc 1").starts_with("branché ≈ 250 MW"), "{}", grid_line(&pilot, "Banc 1"));
-    assert_eq!(grid_line(&pilot, "Capacité max"), "1000 MW (4 bancs × 250 MW, mesuré dans le jeu (classe C))");
+    assert_eq!(grid_line(&pilot, "Capacité max"), "1000 MW (4 × 250 MW, mesuré dans le jeu (classe C))");
     assert!(grid_alerts(&pilot, Level::Warning).is_empty(), "{:?}", grid_alerts(&pilot, Level::Warning));
     assert!(grid_alerts(&pilot, Level::Info).is_empty(), "{:?}", grid_alerts(&pilot, Level::Info));
     let key = pilot.report().key.grid;
@@ -3507,7 +3507,7 @@ fn run_with_slow_panel(
 #[test]
 fn transfo_rearmement_reussi_jamais_annonce_sans_effet_si_l_etat_des_bancs_tarde() {
     // Chez l'auteur le 18/12 : réarmement réussi (1000 MW tout de suite), mais l'état des bancs, relu
-    // à part, disait encore « débranché » : la carte affichait « 1000 MW branchés (0 banc sur 4) »
+    // à part, disait encore « débranché » : la carte affichait « 1000 MW branchés (0 sur 4) »
     // et « réarmé 1 fois sans effet ». Relu toutes les secondes (2 cycles) puis toutes les 5 s (10).
     for every in [2, 10] {
         let mut sim = sim_with_stuck_banks(&[0, 1, 2, 3]);
@@ -3533,7 +3533,7 @@ fn transfo_rearmement_reussi_jamais_annonce_sans_effet_si_l_etat_des_bancs_tarde
         assert!((0..BANKS).all(|i| banks.connected(i)), "{banks:?}");
         assert_eq!(banks.toggles, 8, "un seul réarmement par banc (coupure + remise)");
         let line = grid_line(&pilot, "Capacité actuelle");
-        assert!(line.starts_with("1000 MW branchés (4 bancs sur 4)"), "relu tous les {every} cycles : {line}");
+        assert!(line.starts_with("1000 MW branchés (4 sur 4)"), "relu tous les {every} cycles : {line}");
         assert!(grid_line(&pilot, "Banc 1").starts_with("branché ≈ 250 MW"), "{}", grid_line(&pilot, "Banc 1"));
     }
 }

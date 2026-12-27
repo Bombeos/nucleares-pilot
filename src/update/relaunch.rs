@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::lang::tr;
 use crate::control::Handover;
 
 /// Durée pendant laquelle l'ancien programme surveille le nouveau (une erreur au démarrage attend que
@@ -54,7 +55,7 @@ impl Resume {
     pub fn parse(text: &str) -> Self {
         let mut resume: Self = serde_json::from_str(text).unwrap_or_default();
         if unix_now().abs_diff(resume.at_unix_s) > RESUME_MAX_AGE_S {
-            resume.pilot = Handover { notes: vec!["reprise périmée : tout est resté sur OFF".into()], ..Handover::default() };
+            resume.pilot = Handover { notes: vec![tr!("reprise périmée : tout est resté sur OFF").into()], ..Handover::default() };
         }
         resume
     }
@@ -84,7 +85,7 @@ impl Relaunch {
                 let started = Instant::now();
                 loop {
                     match child.try_wait() {
-                        Ok(Some(status)) if !status.success() => break format!("arrêt au démarrage, {status}"),
+                        Ok(Some(status)) if !status.success() => break tr!("arrêt au démarrage, {status}"),
                         // Fermé normalement par le joueur, ou surveillance impossible.
                         Ok(Some(_)) | Err(_) => return Ok(()),
                         Ok(None) if started.elapsed() >= WATCH_FOR => return Ok(()),
@@ -93,7 +94,7 @@ impl Relaunch {
                 }
             }
         };
-        log(&format!("La nouvelle version du pilote n'a pas démarré ({why}) : l'ancienne est relancée."));
+        log(&tr!("La nouvelle version du pilote n'a pas démarré ({why}) : l'ancienne est relancée."));
         self.restore();
         let resume = Resume { rolled_back: true, ..self.resume.clone() };
         self.spawn(&self.previous, &resume).map(|_| ())
@@ -115,7 +116,7 @@ impl Relaunch {
             .arg("--reprise")
             .arg(text)
             .spawn()
-            .map_err(|e| format!("{} ne se lance pas : {e}", exe.display()))
+            .map_err(|e| tr!("{} ne se lance pas : {e}", exe.display()))
     }
 }
 

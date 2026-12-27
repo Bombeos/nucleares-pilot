@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::lang::{self, tr};
 use super::client::{BATCH_GET, ClientError, GameClient};
 use super::values::{Value, parse_batch};
 
@@ -46,7 +47,7 @@ impl Spread {
     }
 
     fn describe(&self) -> String {
-        format!(
+        tr!(
             "médiane {} ms · moyenne {} ms · min {} · 95 % sous {} · max {} ({} mesures)",
             ms(self.median),
             ms(self.mean),
@@ -59,7 +60,7 @@ impl Spread {
 }
 
 fn ms(x: f64) -> String {
-    if x < 10.0 { format!("{x:.1}").replace('.', ",") } else { format!("{x:.0}") }
+    if x < 10.0 { lang::decimal(&format!("{x:.1}")) } else { format!("{x:.0}") }
 }
 
 fn elapsed_ms(t: Instant) -> f64 {
@@ -83,11 +84,11 @@ pub struct Findings {
 pub fn measure(base_url: &str, watch: Duration, progress: &mut dyn FnMut(&str)) -> Result<(String, Findings), ClientError> {
     let mut out = String::new();
     let mut findings = Findings::default();
-    let _ = writeln!(out, "Mesure de la liaison avec le jeu sur {base_url}");
-    let _ = writeln!(out, "(lectures seulement, aucune commande envoyée)\n");
+    let _ = writeln!(out, "{}", tr!("Mesure de la liaison avec le jeu sur {base_url}"));
+    let _ = writeln!(out, "{}\n", tr!("(lectures seulement, aucune commande envoyée)"));
 
     // 1. Résolution du nom et connexions TCP brutes.
-    progress("Adresses du jeu…");
+    progress(tr!("Adresses du jeu…"));
     if let Ok(url) = reqwest::Url::parse(base_url)
         && let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default())
     {
@@ -96,35 +97,33 @@ pub fn measure(base_url: &str, watch: Duration, progress: &mut dyn FnMut(&str)) 
         match (host.as_str(), port).to_socket_addrs() {
             Ok(addrs) => {
                 let addrs: Vec<_> = addrs.collect();
-                let _ = writeln!(out, "Résolution de « {host} » : {} ms → {addrs:?}", ms(elapsed_ms(started)));
+                let _ = writeln!(out, "{}", tr!("Résolution de « {host} » : {} ms → {addrs}", ms(elapsed_ms(started)), addrs = format!("{addrs:?}")));
                 for addr in addrs {
                     let started = Instant::now();
                     let result = TcpStream::connect_timeout(&addr, Duration::from_millis(1500));
                     let verdict = match result {
-                        Ok(_) => "accepte".to_string(),
-                        Err(e) => format!("refuse ({e})"),
+                        Ok(_) => tr!("accepte").to_string(),
+                        Err(e) => tr!("refuse ({e})"),
                     };
-                    let _ = writeln!(out, "  connexion à {addr} : {verdict} en {} ms", ms(elapsed_ms(started)));
+                    let _ = writeln!(out, "{}", tr!("  connexion à {addr} : {verdict} en {} ms", ms(elapsed_ms(started)), addr = addr.to_string()));
                 }
             }
             Err(e) => {
-                let _ = writeln!(out, "Résolution de « {host} » impossible : {e}");
+                let _ = writeln!(out, "{}", tr!("Résolution de « {host} » impossible : {e}"));
             }
         }
     }
 
     // 2. Client gardé ouvert : comme la boucle du pilote.
-    progress("Lectures avec connexion gardée…");
+    progress(tr!("Lectures avec connexion gardée…"));
     let client = Arc::new(GameClient::new(base_url, TIMEOUT)?);
     let (body, first) = client.fetch_batch()?;
     let _ = client.fetch_batch()?;
     if let Ok((version, connection, size)) = client.probe(BATCH_GET) {
         let _ = writeln!(
-            out,
-            "\nRéponse de {BATCH_GET} : {} variables, {size} octets, {version}, en-tête Connection : {}",
+            out, "\n{}", tr!("Réponse de {BATCH_GET} : {} variables, {size} octets, {version}, en-tête Connection : {}",
             first.values.len(),
-            connection.as_deref().unwrap_or("absent (connexion gardée ouverte)")
-        );
+            connection.as_deref().unwrap_or(tr!("absent (connexion gardée ouverte)"))));
     }
     let mut persistent = Vec::new();
     for _ in 0..40 {
@@ -139,12 +138,12 @@ pub fn measure(base_url: &str, watch: Duration, progress: &mut dyn FnMut(&str)) 
     let parse_ms = elapsed_ms(parse_started) / 20.0;
     if let Some(s) = Spread::of_ms(&persistent) {
         findings.batch_median_ms = Some(s.median);
-        let _ = writeln!(out, "BATCH_GET, connexion gardée : {}", s.describe());
+        let _ = writeln!(out, "{}", tr!("BATCH_GET, connexion gardée : {}", s.describe()));
     }
-    let _ = writeln!(out, "  dont lecture du JSON par le pilote : {} ms", ms(parse_ms));
+    let _ = writeln!(out, "{}", tr!("  dont lecture du JSON par le pilote : {} ms", ms(parse_ms)));
 
     // 3. Nouvelle connexion à chaque fois (ce que coûte une connexion refermée par le jeu).
-    progress("Lectures avec une nouvelle connexion à chaque fois…");
+    progress(tr!("Lectures avec une nouvelle connexion à chaque fois…"));
     let mut fresh = Vec::new();
     for _ in 0..10 {
         let started = Instant::now();
@@ -153,11 +152,11 @@ pub fn measure(base_url: &str, watch: Duration, progress: &mut dyn FnMut(&str)) 
         fresh.push(elapsed_ms(started));
     }
     if let Some(s) = Spread::of_ms(&fresh) {
-        let _ = writeln!(out, "BATCH_GET, nouvelle connexion : {}", s.describe());
+        let _ = writeln!(out, "{}", tr!("BATCH_GET, nouvelle connexion : {}", s.describe()));
     }
 
     // 4. Deux lectures en même temps : le jeu les sert-il en parallèle ?
-    progress("Lectures simultanées…");
+    progress(tr!("Lectures simultanées…"));
     let started = Instant::now();
     let workers: Vec<_> = (0..2)
         .map(|_| {
@@ -174,21 +173,19 @@ pub fn measure(base_url: &str, watch: Duration, progress: &mut dyn FnMut(&str)) 
         .collect();
     let mut parallel = Vec::new();
     for worker in workers {
-        parallel.extend(worker.join().map_err(|_| ClientError::Setup("thread de mesure".into()))??);
+        parallel.extend(worker.join().map_err(|_| ClientError::Setup(tr!("thread de mesure").into()))??);
     }
     let parallel_wall = elapsed_ms(started);
     if let Some(s) = Spread::of_ms(&parallel) {
         let _ = writeln!(
-            out,
-            "BATCH_GET, 2 lectures à la fois : {} ; 30 lectures en {} ms (seules, il faudrait ~{} ms)",
+            out, "{}", tr!("BATCH_GET, 2 lectures à la fois : {} ; 30 lectures en {} ms (seules, il faudrait ~{} ms)",
             s.describe(),
             ms(parallel_wall),
-            ms(30.0 * findings.batch_median_ms.unwrap_or(0.0))
-        );
+            ms(30.0 * findings.batch_median_ms.unwrap_or(0.0))));
     }
 
     // 5. Tableau des vannes (réponse volumineuse).
-    progress("Tableau des vannes…");
+    progress(tr!("Tableau des vannes…"));
     let mut valves = Vec::new();
     let mut valve_bytes = 0;
     for _ in 0..3 {
@@ -205,11 +202,11 @@ pub fn measure(base_url: &str, watch: Duration, progress: &mut dyn FnMut(&str)) 
         }
     }
     if let Some(s) = Spread::of_ms(&valves) {
-        let _ = writeln!(out, "VALVE_PANEL_JSON ({valve_bytes} octets) : {}", s.describe());
+        let _ = writeln!(out, "{}", tr!("VALVE_PANEL_JSON ({valve_bytes} octets) : {}", s.describe()));
     }
 
     // 6. Rythme de rafraîchissement des valeurs du jeu : lecture sans pause pendant `watch`.
-    progress(&format!("Observation du jeu pendant {} s…", watch.as_secs()));
+    progress(&tr!("Observation du jeu pendant {} s…", watch.as_secs()));
     let mut reads = 0usize;
     let mut changes: Vec<f64> = Vec::new();
     let mut core_changes: Vec<f64> = Vec::new();
@@ -257,24 +254,22 @@ pub fn measure(base_url: &str, watch: Duration, progress: &mut dyn FnMut(&str)) 
     findings.reads_per_s = Some(reads as f64 / seconds);
     findings.sim_speeds = speeds.iter().map(|b| f64::from_bits(*b)).collect();
     let _ = writeln!(
-        out,
-        "\nObservation : {reads} lectures en {} s, soit {} lectures par seconde en lisant sans pause",
+        out, "\n{}", tr!("Observation : {reads} lectures en {} s, soit {} lectures par seconde en lisant sans pause",
         ms(seconds),
-        ms(reads as f64 / seconds)
-    );
-    let _ = writeln!(out, "Vitesse du jeu (GAME_SIM_SPEED) vue : {:?}", findings.sim_speeds);
-    let _ = writeln!(out, "Minutes de jeu (TIME_STAMP) vues : {}", stamps.len());
+        ms(reads as f64 / seconds)));
+    let _ = writeln!(out, "{}", tr!("Vitesse du jeu (GAME_SIM_SPEED) vue : {}", format!("{:?}", findings.sim_speeds)));
+    let _ = writeln!(out, "{}", tr!("Minutes de jeu (TIME_STAMP) vues : {}", stamps.len()));
     match Spread::of_ms(&changes) {
         Some(s) => {
             findings.refresh_median_ms = Some(s.median);
-            let _ = writeln!(out, "Intervalle entre deux changements des valeurs du jeu : {}", s.describe());
+            let _ = writeln!(out, "{}", tr!("Intervalle entre deux changements des valeurs du jeu : {}", s.describe()));
         }
         None => {
-            let _ = writeln!(out, "Aucune valeur n'a bougé pendant l'observation (jeu en pause ?)");
+            let _ = writeln!(out, "{}", tr!("Aucune valeur n'a bougé pendant l'observation (jeu en pause ?)"));
         }
     }
     if let Some(s) = Spread::of_ms(&core_changes) {
-        let _ = writeln!(out, "Intervalle entre deux changements de CORE_TEMP : {}", s.describe());
+        let _ = writeln!(out, "{}", tr!("Intervalle entre deux changements de CORE_TEMP : {}", s.describe()));
     }
 
     let _ = writeln!(out, "\n{}", conclusion(&findings));
@@ -284,15 +279,15 @@ pub fn measure(base_url: &str, watch: Duration, progress: &mut dyn FnMut(&str)) 
 /// Phrase de conclusion pour régler la cadence de lecture.
 fn conclusion(f: &Findings) -> String {
     match (f.batch_median_ms, f.refresh_median_ms) {
-        (Some(batch), Some(refresh)) => format!(
+        (Some(batch), Some(refresh)) => tr!(
             "Conclusion : une lecture prend ~{} ms et le jeu change ses valeurs toutes les ~{} ms ; \
              lire plus souvent que toutes les {} ms n'apporte rien.",
             ms(batch),
             ms(refresh),
             ms(refresh.max(batch))
         ),
-        (Some(batch), None) => format!("Conclusion : une lecture prend ~{} ms (jeu en pause pendant l'observation).", ms(batch)),
-        _ => "Conclusion : pas assez de mesures.".to_string(),
+        (Some(batch), None) => tr!("Conclusion : une lecture prend ~{} ms (jeu en pause pendant l'observation).", ms(batch)),
+        _ => tr!("Conclusion : pas assez de mesures.").to_string(),
     }
 }
 

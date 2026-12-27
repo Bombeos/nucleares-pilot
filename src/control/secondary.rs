@@ -37,6 +37,7 @@
 //!
 //! Les turbines, le contournement et la production sont dans [`super::turbine`].
 
+use crate::lang::{Joined, Text, text};
 use super::outbox::ValveAction;
 use super::phase::{Phase, PhaseInfo};
 use super::plant::{LOOPS, PUMP_MIN_ORDER};
@@ -200,8 +201,8 @@ impl SteamGenLoop {
             if !l.in_service {
                 idle.push(n);
                 lines.push((
-                    format!("GV {n}"),
-                    format!(
+                    text!("GV {n}"),
+                    text!(
                         "circuit pas en service (pompes primaire et secondaire {n} arrêtées) · niveau {}",
                         show(level, 1, "%")
                     ),
@@ -210,7 +211,7 @@ impl SteamGenLoop {
                     ctx.alert(
                         Level::Info,
                         Subsystem::SteamGen,
-                        format!(
+                        text!(
                             "GV {n} vide (circuit pas en service) : le jeu affiche « faible volume » pour lui. Sans danger ; pour \
                              l'effacer, allume sa pompe secondaire {n} un moment, le pilote le remplira"
                         ),
@@ -262,16 +263,16 @@ impl SteamGenLoop {
                 let short = level.is_none_or(|lv| lv < s.ready_level);
                 let lvl = if core_live && short { Level::Critical } else { Level::Warning };
                 let missing =
-                    if short { format!(" ({} pour {:.0} % avant de démarrer)", show(level, 0, "%"), s.ready_level) } else { String::new() };
+                    if short { text!(" ({} pour {:.0} % avant de démarrer)", show(level, 0, "%"), s.ready_level) } else { Text::default() };
                 if (active && self.stuck_off[i]) || (!active && !parked) {
                     pumps_off.push(n);
                     ctx.alert(
                         lvl,
                         Subsystem::SteamGen,
-                        format!(
+                        text!(
                             "Circuit {n} en service ({}) mais pompe secondaire {n} arrêtée : {}. Sans elle, le GV {n} ne \
                              reçoit pas d'eau{missing}",
-                            l.service_reason.unwrap_or("?"),
+                            l.service_reason.clone().unwrap_or(Text::raw("?")),
                             l.pump_off_reason(),
                         ),
                     );
@@ -280,7 +281,7 @@ impl SteamGenLoop {
                     ctx.alert(
                         lvl,
                         Subsystem::SteamGen,
-                        format!(
+                        text!(
                             "Pompe secondaire {n} à 0 % : le GV {n} ne reçoit pas d'eau{missing}. Donne-lui de la vitesse, \
                              ou passe les GV en AUTO"
                         ),
@@ -291,23 +292,23 @@ impl SteamGenLoop {
                 ctx.alert(
                     Level::Critical,
                     Subsystem::SteamGen,
-                    format!("Pompe secondaire {n} : tourne à sec (condenseur vide ?)"),
+                    text!("Pompe secondaire {n} : tourne à sec (condenseur vide ?)"),
                 );
             }
             if l.pump_overload {
-                ctx.alert(Level::Warning, Subsystem::SteamGen, format!("Pompe secondaire {n} : surcharge"));
+                ctx.alert(Level::Warning, Subsystem::SteamGen, text!("Pompe secondaire {n} : surcharge"));
             }
             if let Some(level) = level {
                 if hot && level < s.low_limit {
-                    ctx.alert(Level::Warning, Subsystem::SteamGen, format!("GV {n} : niveau bas ({level:.0} %, limite {:.0} %)", s.low_limit));
+                    ctx.alert(Level::Warning, Subsystem::SteamGen, text!("GV {n} : niveau bas ({level:.0} %, limite {:.0} %)", s.low_limit));
                 } else if level > s.high_limit {
-                    ctx.alert(Level::Warning, Subsystem::SteamGen, format!("GV {n} : niveau haut ({level:.0} %, limite {:.0} %)", s.high_limit));
+                    ctx.alert(Level::Warning, Subsystem::SteamGen, text!("GV {n} : niveau haut ({level:.0} %, limite {:.0} %)", s.high_limit));
                 }
                 if ph == Phase::Startup && !hot && level < s.ready_level && pump_on {
                     ctx.alert(
                         Level::Warning,
                         Subsystem::SteamGen,
-                        format!("GV {n} encore bas au démarrage ({level:.0} %) : il devrait être à {:.0} % avant que le cœur chauffe", s.ready_level),
+                        text!("GV {n} encore bas au démarrage ({level:.0} %) : il devrait être à {:.0} % avant que le cœur chauffe", s.ready_level),
                     );
                 }
             }
@@ -318,17 +319,17 @@ impl SteamGenLoop {
                     ctx.alert(
                         Level::Warning,
                         Subsystem::SteamGen,
-                        format!("GV {n} : pression basse ({pressure:.0} bar) : il manque de vapeur pour les turbines"),
+                        text!("GV {n} : pression basse ({pressure:.0} bar) : il manque de vapeur pour les turbines"),
                     );
                 } else if pressure > s.pressure_high_alert {
-                    ctx.alert(Level::Warning, Subsystem::SteamGen, format!("GV {n} : pression haute ({pressure:.0} bar)"));
+                    ctx.alert(Level::Warning, Subsystem::SteamGen, text!("GV {n} : pression haute ({pressure:.0} bar)"));
                 }
             }
             if l.vent_open == Some(true) && matches!(ph, Phase::Startup | Phase::Power) && !(active && s.vent_control) {
                 ctx.alert(
                     Level::Info,
                     Subsystem::SteamGen,
-                    format!("GV {n} : évent ouvert, la vapeur part à l'air libre (la pression monte mal et l'eau se perd)"),
+                    text!("GV {n} : évent ouvert, la vapeur part à l'air libre (la pression monte mal et l'eau se perd)"),
                 );
             }
             // Vannes du circuit secondaire (sortie et retour du condenseur).
@@ -340,25 +341,25 @@ impl SteamGenLoop {
                 ctx.alert(
                     Level::Warning,
                     Subsystem::SteamGen,
-                    format!("Circuit {n} : {} pas ouverte(s) : l'eau ne passe pas du condenseur au GV", closed_valves.join(", ")),
+                    text!("Circuit {n} : {} pas ouverte(s) : l'eau ne passe pas du condenseur au GV", closed_valves.join(", ")),
                 );
             }
 
             let vent = match l.vent_open {
-                Some(true) => "évent ouvert",
-                Some(false) => "évent fermé",
-                None => "évent ?",
+                Some(true) => text!("évent ouvert"),
+                Some(false) => text!("évent fermé"),
+                None => text!("évent ?"),
             };
             let flows = match (l.sg_outlet, l.sg_inlet) {
-                (None, None) => String::new(),
-                (steam, water) => format!(" · vapeur {} / eau {}", show(steam, 0, ""), show(water, 0, "")),
+                (None, None) => Text::default(),
+                (steam, water) => text!(" · vapeur {} / eau {}", show(steam, 0, ""), show(water, 0, "")),
             };
             let pump_state = if pump_on {
-                String::new()
+                Text::default()
             } else if parked {
-                " (à 0 %, le jeu l'affiche arrêtée)".to_string()
+                text!(" (à 0 %, le jeu l'affiche arrêtée)")
             } else {
-                format!(" (pompe arrêtée : {})", l.pump_off_short())
+                text!(" (pompe arrêtée : {})", l.pump_off_short())
             };
 
             if !active {
@@ -367,8 +368,8 @@ impl SteamGenLoop {
                     forced.push(i);
                 }
                 lines.push((
-                    format!("GV {n}"),
-                    format!(
+                    text!("GV {n}"),
+                    text!(
                         "niveau {} (visé {target:.0} %) · pompe {}{pump_state}{flows} · {} · {vent}",
                         show(level, 1, "%"),
                         show(l.pump_speed, 0, "%"),
@@ -384,7 +385,7 @@ impl SteamGenLoop {
                     ctx.out.valve(Subsystem::SteamGen, valve, ValveAction::Open, p.valves.get(valve), ctx.clock);
                 }
                 if !closed_valves.is_empty() {
-                    guards.push(format!("circuit {n} : ouverture de {}", closed_valves.join(", ")));
+                    guards.push(text!("circuit {n} : ouverture de {}", closed_valves.join(", ")));
                 }
             }
 
@@ -418,11 +419,11 @@ impl SteamGenLoop {
                 ctx.out.switch(Subsystem::SteamGen, &vent_var(i), open, l.vent_open, ctx.clock);
             }
             if self.relief[i] {
-                guards.push(format!("GV {n} : évent ouvert (pression ≥ {:.0} bar)", s.vent_open_above));
+                guards.push(text!("GV {n} : évent ouvert (pression ≥ {:.0} bar)", s.vent_open_above));
                 ctx.alert(
                     Level::Warning,
                     Subsystem::SteamGen,
-                    format!("GV {n} : surpression ({}), évent ouvert par le pilote", show(l.sg_pressure, 0, "bar")),
+                    text!("GV {n} : surpression ({}), évent ouvert par le pilote", show(l.sg_pressure, 0, "bar")),
                 );
             }
 
@@ -446,13 +447,13 @@ impl SteamGenLoop {
                 ctx.out.valve(Subsystem::SteamGen, &valve, action, state, ctx.clock);
             }
             if self.drain[i] {
-                guards.push(format!("GV {n} : purge ouverte (niveau ≥ {:.0} %)", s.drain_above));
+                guards.push(text!("GV {n} : purge ouverte (niveau ≥ {:.0} %)", s.drain_above));
             }
 
             // --- Pompe secondaire : anticipation sur la vapeur + PID sur le niveau.
             let (Some(level), Some(ordered)) = (level, l.pump_ordered) else {
-                waiting.push(format!("GV {n} illisible"));
-                lines.push((format!("GV {n}"), format!("niveau {} · pompe {}", show(level, 1, "%"), show(l.pump_ordered, 0, "%"))));
+                waiting.push(text!("GV {n} illisible"));
+                lines.push((text!("GV {n}"), text!("niveau {} · pompe {}", show(level, 1, "%"), show(l.pump_ordered, 0, "%"))));
                 continue;
             };
             // Bornes selon la phase : remplissage limité à l'arrêt ; en puissance, la pompe ne s'arrête
@@ -479,10 +480,10 @@ impl SteamGenLoop {
                 };
                 self.last_out[i] = Some(out);
                 ctx.out.number(Subsystem::SteamGen, &sg_pump_var(i), out, 0.5, ctx.clock);
-                waiting.push(format!("pompe secondaire {n} à allumer"));
+                waiting.push(text!("pompe secondaire {n} à allumer"));
                 lines.push((
-                    format!("GV {n}"),
-                    format!(
+                    text!("GV {n}"),
+                    text!(
                         "niveau {level:.1} % → {target:.0} % · pompe ARRÊTÉE ({}), vitesse préparée {out:.0} %{flows} · {} · {vent}",
                         l.pump_off_short(),
                         show(l.sg_pressure, 1, "bar")
@@ -509,12 +510,12 @@ impl SteamGenLoop {
             if hot && level < s.low_limit {
                 let ratio = ((s.low_limit - level) / LIMIT_SPAN).clamp(0.0, 1.0);
                 out += (s.max_speed - out).max(0.0) * ratio;
-                guards.push(format!("GV {n} sous {:.0} % : pompe poussée", s.low_limit));
+                guards.push(text!("GV {n} sous {:.0} % : pompe poussée", s.low_limit));
             } else if level > s.high_limit {
                 // Comme le niveau très haut d'un vrai REP : l'alimentation est réduite jusqu'à l'arrêt.
                 let ratio = ((level - s.high_limit) / LIMIT_SPAN).clamp(0.0, 1.0);
                 out = (out * (1.0 - ratio)).max(s.min_speed).min(out);
-                guards.push(format!("GV {n} au-dessus de {:.0} % : pompe réduite", s.high_limit));
+                guards.push(text!("GV {n} au-dessus de {:.0} % : pompe réduite", s.high_limit));
             }
             // Variation limitée.
             if let Some(prev) = self.last_out[i]
@@ -535,74 +536,74 @@ impl SteamGenLoop {
             let min_step = 0.5 / ctx.factors.sg_pumps[i].max(1.0);
             ctx.out.number(Subsystem::SteamGen, &sg_pump_var(i), out, min_step, ctx.clock);
             if self.drift[i].check((level - sp).abs() > 15.0, ctx.clock, 60.0) {
-                ctx.alert(Level::Warning, Subsystem::SteamGen, format!("GV {n} loin de sa consigne : {level:.0} % pour {sp:.0} %"));
+                ctx.alert(Level::Warning, Subsystem::SteamGen, text!("GV {n} loin de sa consigne : {level:.0} % pour {sp:.0} %"));
             }
-            let anticipation = if ff > 0.05 { format!(" (anticipation {ff:.0} %)") } else { String::new() };
+            let anticipation = if ff > 0.05 { text!(" (anticipation {ff:.0} %)") } else { Text::default() };
             let pump_text = if pump_on {
-                format!("pompe {out:.0} %{anticipation}")
+                text!("pompe {out:.0} %{anticipation}")
             } else if out < PUMP_MIN_ORDER {
                 // Mise à 0 % par le pilote : le jeu l'affiche arrêtée, ce n'est pas une panne.
-                "pompe à 0 % : arrêtée par le pilote, niveau atteint (elle repart d'elle-même quand le niveau baisse)".to_string()
+                text!("pompe à 0 % : arrêtée par le pilote, niveau atteint (elle repart d'elle-même quand le niveau baisse)")
             } else {
-                format!("pompe {out:.0} % demandée : elle redémarre{anticipation}")
+                text!("pompe {out:.0} % demandée : elle redémarre{anticipation}")
             };
             lines.push((
-                format!("GV {n}"),
-                format!("niveau {level:.1} % → {sp:.0} % · {pump_text}{flows} · {} · {vent}", show(l.sg_pressure, 1, "bar")),
+                text!("GV {n}"),
+                text!("niveau {level:.1} % → {sp:.0} % · {pump_text}{flows} · {} · {vent}", show(l.sg_pressure, 1, "bar")),
             ));
         }
 
         let regime = if !s.feedforward {
-            "niveau seul (anticipation coupée)"
+            text!("niveau seul (anticipation coupée)")
         } else if max_weight >= 0.999 {
-            "trois éléments : vapeur, eau et niveau"
+            text!("trois éléments : vapeur, eau et niveau")
         } else if max_weight > 0.0 {
-            "passage progressif aux trois éléments"
+            text!("passage progressif aux trois éléments")
         } else {
-            "niveau seul (peu de vapeur)"
+            text!("niveau seul (peu de vapeur)")
         };
-        rep.line("Circuits en service", p.loops_in_service_text());
+        rep.line(text!("Circuits en service"), p.loops_in_service_text());
         rep.line(
-            "Phase",
-            format!("{} : niveau visé {target:.0} % (limites {:.0}-{:.0} %), {regime}", ph.label(), s.low_limit, s.high_limit),
+            text!("Phase"),
+            text!("{} : niveau visé {target:.0} % (limites {:.0}-{:.0} %), {regime}", ph.label(), s.low_limit, s.high_limit),
         );
         for (label, value) in lines {
             rep.line(label, value);
         }
         rep.line(
-            "Pression",
-            format!(
+            text!("Pression"),
+            text!(
                 "visée vers {:.0} bar (tenue par le cœur et les turbines) · {}",
                 s.pressure_target,
                 if s.vent_control {
-                    format!("évents fermés en marche, ouverts au-delà de {:.0} bar", s.vent_open_above)
+                    text!("évents fermés en marche, ouverts au-delà de {:.0} bar", s.vent_open_above)
                 } else {
-                    "évents laissés au joueur".to_string()
+                    text!("évents laissés au joueur")
                 }
             ),
         );
         if !guards.is_empty() {
-            rep.line("Sauvegardes", guards.join(" ; "));
+            rep.line(text!("Sauvegardes"), guards.joined(" ; "));
         }
         let idle_text = if idle.is_empty() {
-            String::new()
+            Text::default()
         } else {
-            let list: Vec<String> = idle.iter().map(|n| n.to_string()).collect();
-            format!(" (circuit {} pas en service)", list.join(", "))
+            let list: Vec<Text> = idle.iter().map(|n| Text::raw(n.to_string())).collect();
+            text!(" (circuit {} pas en service)", list.joined(", "))
         };
         rep.state = if !forced.is_empty() {
-            let list: Vec<String> = forced.iter().map(|i| format!("GV {}", i + 1)).collect();
-            LoopState::Forced(format!("sécurité : pompe à 100 % ({})", list.join(", ")))
+            let list: Vec<Text> = forced.iter().map(|i| text!("GV {}", i + 1)).collect();
+            LoopState::Forced(text!("sécurité : pompe à 100 % ({})", list.joined(", ")))
         } else if !active {
             LoopState::Manual
         } else if !any {
             LoopState::Waiting(if idle.is_empty() {
-                "aucun GV installé ou lisible".into()
+                text!("aucun GV installé ou lisible")
             } else {
-                "aucun circuit en service : allume la pompe primaire (et la pompe secondaire) du circuit à démarrer".into()
+                text!("aucun circuit en service : allume la pompe primaire (et la pompe secondaire) du circuit à démarrer")
             })
         } else if !waiting.is_empty() {
-            LoopState::Waiting(format!("{}{idle_text}", waiting.join(", ")))
+            LoopState::Waiting(text!("{}{idle_text}", waiting.joined(", ")))
         } else {
             LoopState::Active
         };

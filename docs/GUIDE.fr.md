@@ -124,7 +124,7 @@ main dans le vrai jeu.
 ## L'écran
 
 - **Menu à gauche** : la vue d'ensemble, une page par élément de la centrale, puis Commandes (les
-  dernières commandes calculées), Variables (tout ce que le jeu donne) et Réglages (adresse du jeu,
+  dernières commandes calculées), Variables (tout ce que le jeu donne) et Réglages (langue, adresse du jeu,
   composants améliorés, journal complet, format des commandes). Le point vert ou orange à droite
   d'un nom : l'élément est en AUTO ou en ESSAI ; un triangle : il a une alerte. Fenêtre étroite
   (moins de 1 120 px) : le menu ne garde que ses pictogrammes, le nom s'affiche au survol.
@@ -156,6 +156,15 @@ main dans le vrai jeu.
   raccourcit (texte qui repasse de deux lignes à une, mesure ou alerte qui disparaît), sa place est
   gardée 10 s avant de se libérer ; quand elle s'allonge, la place suit tout de suite. Un clic, une
   touche ou une fenêtre redimensionnée resserrent tout aussitôt.
+
+### Langue
+
+Le pilote démarre en anglais. Pour le passer en français, ouvre **« Settings »** dans le menu : la carte
+**« Language »** est en haut de la page, et les textes changent tout de suite. Le choix est gardé dans
+`data/reglages_pilote.json`.
+
+Les journaux (`data/journaux/`, `coeur.csv`, `commandes.csv`) restent en français quelle que soit la
+langue, pour comparer les parties d'un joueur à l'autre.
 
 ### Ce que le pilote peut gérer pour toi
 
@@ -315,8 +324,8 @@ vaut pour une nouvelle partie à une turbine non améliorée et pour une central
 - Ligne **« Capacité »** sur la carte Production : puissance installée, circuits, alternateurs
   couplés et leur maximum. Si la demande dépasse 90 % de ce que les alternateurs couplés peuvent
   donner (30 s), une alerte dit quoi faire : coupler la turbine qui tourne, mettre en service un
-  circuit, cocher « En service », ou, tout étant couplé, ajouter une turbine ou améliorer les
-  alternateurs. La ligne « Charge minimale » propose de découpler une turbine quand la demande est
+  circuit, cocher la turbine sous « Turbines en service », ou, tout étant couplé, ajouter une turbine
+  ou améliorer les alternateurs. La ligne « Charge minimale » propose de découpler une turbine quand la demande est
   trop basse pour plusieurs.
 - **Restent réglés à la main** : les **transformateurs** (le jeu ne dit rien de leur nombre ni de
   leur classe : règle-les sur la carte du transformateur, 3 × 350 MW par défaut, ce qui est sans
@@ -502,8 +511,8 @@ affichées sur la carte :
   tu appuies sur **« ↺ Réarmer les turbines »** sur la carte, après avoir vérifié.
 - **Circuit pas en service** : sa turbine est laissée au joueur (« circuit pas en service »), comme
   si sa case était décochée.
-- **Turbine laissée au joueur** : décoche « En service » pour une turbine ; le pilote ne touche plus
-  à son admission ni à son contournement, et les autres turbines complètent la production.
+- **Turbine laissée au joueur** : décoche-la sous « Turbines en service » ; le pilote ne touche
+  plus à son admission ni à son contournement, et les autres turbines complètent la production.
 - En ESSAI, rien n'est envoyé. Réglages fins (montée en vitesse, gains, contournement, survitesse)
   dans « Réglages avancés ». Les anciens réglages enregistrés des turbines (`gains`, `bypass_auto`,
   `min_opening`, `steam_pressure_low`, et depuis le 17/12 au soir les gains de vitesse
@@ -798,7 +807,7 @@ cargo run --release
 cargo test --release
 ```
 
-218 tests (216 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
+226 tests (224 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
 pendant une heure de jeu, bore par phases avec un démarrage complet depuis l'arrêt à froid,
 démarrage et mise à l'arrêt du cœur sur ordre, pas de redémarrage après un SCRAM, préborication
 et reborication, dilution, emballement du cœur, cœur qui réagit comme dans le vrai jeu (allumage à 96,46 %
@@ -827,8 +836,8 @@ remis, banc détruit laissé et banc en maintenance abandonné après deux essai
 annoncé « sans effet » quand l'état des bancs est relu en retard, bancs trop chargés, charge estimée
 des transformateurs, vue d'ensemble : zones sans recouvrement ni
 débordement, de 520 à 2 600 px de large, valeurs absentes ou folles affichées sans planter, textes
-lisibles sur tous les fonds, consignes et réglages avancés qui tiennent dans la colonne la plus
-étroite, production et mise à l'arrêt qui continuent après une mise à jour, mise à jour proposée
+lisibles sur tous les fonds, consignes et réglages qui tiennent dans la colonne la plus
+étroite dans chaque langue, tous les textes du code traduits en anglais, production et mise à l'arrêt qui continuent après une mise à jour, mise à jour proposée
 seulement quand le contenu du code a changé ou qu'une version plus récente est publiée, téléchargement
 abîmé refusé…). La taille du journal sur une heure de faux jeu se mesure à part :
 
@@ -847,6 +856,7 @@ src/
                        le nouveau
   lib.rs               modules partagés par le pilote et le faux jeu
   config.rs            adresse du jeu, cadence, options de la ligne de commande
+  lang/                langues de l'écran : un fichier <code>.json par langue, macros tr! et text!
   pid.rs               régulateur PID générique (anti-emballement, reprise sans à-coup)
   telemetry/           lecture du jeu, envoi des commandes, relecture des vannes et journal (journal.rs, logbook.rs), chacun dans son thread
   control/
@@ -880,3 +890,18 @@ src/
     steady.rs          hauteurs gardées 10 s : l'écran ne saute pas
     update_view.rs     bandeau « Mettre à jour »
 ```
+
+### Textes et langues
+
+Les textes s'écrivent en français dans le code, à l'endroit où ils servent, avec deux macros qui
+s'emploient comme `format!` : `tr!("…")` pour l'écran, et `text!("…")` pour ce qui va à la fois à l'écran
+et dans les journaux, qui restent en français.
+
+- **Changer ou ajouter un texte** : ajoute sa traduction dans `src/lang/en.json`
+  (`"texte français": "traduction"`). Les tests donnent la liste de ce qui manque. Dans les autres
+  langues, un texte absent s'affiche en anglais.
+- **Les places** (`{}`, `{level:.0}`) se recopient telles quelles dans la traduction. Pour changer leur
+  ordre, donne leur numéro à celles qui n'ont pas de nom : `{0}`, `{1:.0}`.
+- **Ajouter une langue** : son fichier `.json`, une ligne dans chaque liste de `src/lang/mod.rs`, et sa
+  police de Windows dans `src/ui/theme.rs` si elle n'utilise pas l'alphabet latin. Les langues qui
+  s'écrivent de droite à gauche ne sont pas gérées par la bibliothèque de la fenêtre (`egui`).

@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::lang::{text, tr};
 use super::client::{ClientError, GameClient};
 use super::journal::{Journal, JournalMonitor, JournalStatus};
 use super::logbook::Logbook;
@@ -92,7 +93,7 @@ fn guarded<R>(f: impl FnOnce() -> R) -> Result<R, String> {
             .downcast_ref::<String>()
             .cloned()
             .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
-            .unwrap_or_else(|| "plantage sans message".to_string())
+            .unwrap_or_else(|| tr!("plantage sans message").to_string())
     })
 }
 
@@ -111,13 +112,13 @@ impl Caught {
         let last = self.last.filter(|at| at.elapsed() <= CAUGHT_ALERT_FOR)?;
         let ago = last.elapsed().as_secs();
         let message = if self.streak >= 2 {
-            format!(
+            text!(
                 "Erreur interne du pilote à chaque cycle ({} fois d'affilée) : les automatismes n'envoient plus rien, \
                  reprends la main. Détail : {} (voir data/erreurs.txt)",
                 self.streak, self.message
             )
         } else {
-            format!(
+            text!(
                 "Erreur interne du pilote rattrapée il y a {ago} s ({} depuis le lancement) : automatismes relancés depuis \
                  les valeurs du jeu, vérifie la centrale. Détail : {} (voir data/erreurs.txt)",
                 self.total, self.message
@@ -522,12 +523,12 @@ impl Worker {
         let due = now || self.components_saved.elapsed() >= COMPONENTS_SAVE_INTERVAL;
         if let Some(book) = self.pilot.components_to_save(due) {
             self.components_saved = Instant::now();
-            let message = book.save(&self.data_dir).err().map(|e| format!("composants.json non enregistré : {e}"));
+            let message = book.save(&self.data_dir).err().map(|e| tr!("composants.json non enregistré : {e}"));
             self.pilot.components_file_message(message);
         }
         if let Some(model) = self.pilot.core_model_to_save(due) {
             self.components_saved = Instant::now();
-            let message = model.save(&self.data_dir).err().map(|e| format!("modele_coeur.json non enregistré : {e}"));
+            let message = model.save(&self.data_dir).err().map(|e| tr!("modele_coeur.json non enregistré : {e}"));
             self.pilot.core_model_file_message(message);
         }
     }

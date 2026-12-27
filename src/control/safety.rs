@@ -14,6 +14,7 @@
 //!   - SCRAM automatique (option cochée par défaut) au seuil de SCRAM ou si le jeu annonce une
 //!     fusion imminente. Sécurités sur OFF ou ESSAI : rien n'est envoyé, une alerte le rappelle.
 
+use crate::lang::{Joined, Text, text};
 use super::outbox::ValveAction;
 use super::plant::LOOPS;
 use super::{Ctx, Level, LoopState, Subsystem, SubsystemReport, show};
@@ -72,8 +73,8 @@ impl SafetyLoop {
         let core_hot = p.core_temp.is_some_and(|t| t > 150.0);
 
         rep.line(
-            "Température cœur",
-            format!(
+            text!("Température cœur"),
+            text!(
                 "{} (alarme {:.0}, insertion {:.0}, SCRAM {:.0}, max du jeu {:.0} °C)",
                 show(p.core_temp, 1, "°C"),
                 s.alarm_temp,
@@ -82,62 +83,62 @@ impl SafetyLoop {
                 temp_max
             ),
         );
-        rep.line("Variation", format!("{} (action au-delà de {:.1} °C/s)", show(ctx.temp_rate, 2, "°C/s"), s.temp_rate_act));
+        rep.line(text!("Variation"), text!("{} (action au-delà de {:.1} °C/s)", show(ctx.temp_rate, 2, "°C/s"), s.temp_rate_act));
 
         // --- Alertes, toujours actives.
         for alarm in &p.game_alarms {
-            ctx.alert(Level::Critical, Subsystem::Safety, format!("Alarme du jeu : {alarm}"));
+            ctx.alert(Level::Critical, Subsystem::Safety, text!("Alarme du jeu : {alarm}"));
         }
         let temp_alarm = p.game_alarms.iter().any(|a| is_core_temp_alarm(a));
         if let Some(status) = &p.rods_status {
-            ctx.alert(Level::Warning, Subsystem::Safety, format!("Barres : {status}"));
+            ctx.alert(Level::Warning, Subsystem::Safety, text!("Barres : {status}"));
         }
         if let Some(deformed) = &p.rods_deformed {
-            ctx.alert(Level::Warning, Subsystem::Safety, format!("Barres déformées : {deformed}"));
+            ctx.alert(Level::Warning, Subsystem::Safety, text!("Barres déformées : {deformed}"));
         }
         if p.rods_slowed_hot {
-            ctx.alert(Level::Warning, Subsystem::Safety, "Barres ralenties par la chaleur");
+            ctx.alert(Level::Warning, Subsystem::Safety, text!("Barres ralenties par la chaleur"));
         }
         if let Some(integrity) = p.core_integrity
             && integrity < 99.5
         {
-            ctx.alert(Level::Warning, Subsystem::Safety, format!("Intégrité du cœur : {integrity:.1} %"));
+            ctx.alert(Level::Warning, Subsystem::Safety, text!("Intégrité du cœur : {integrity:.1} %"));
         }
         if let Some(t) = p.core_temp {
             if t >= s.scram_temp {
-                ctx.alert(Level::Critical, Subsystem::Safety, format!("Cœur à {t:.0} °C : seuil de SCRAM atteint ({:.0} °C)", s.scram_temp));
+                ctx.alert(Level::Critical, Subsystem::Safety, text!("Cœur à {t:.0} °C : seuil de SCRAM atteint ({:.0} °C)", s.scram_temp));
             } else if t >= s.action_temp {
                 ctx.alert(
                     Level::Critical,
                     Subsystem::Safety,
-                    format!("Cœur trop chaud : {t:.0} °C (insertion de sécurité dès {:.0} °C, SCRAM à {:.0} °C)", s.action_temp, s.scram_temp),
+                    text!("Cœur trop chaud : {t:.0} °C (insertion de sécurité dès {:.0} °C, SCRAM à {:.0} °C)", s.action_temp, s.scram_temp),
                 );
             } else if t >= s.alarm_temp {
-                ctx.alert(Level::Critical, Subsystem::Safety, format!("ALARME cœur chaud : {t:.0} °C (alarme à {:.0} °C)", s.alarm_temp));
+                ctx.alert(Level::Critical, Subsystem::Safety, text!("ALARME cœur chaud : {t:.0} °C (alarme à {:.0} °C)", s.alarm_temp));
             }
         }
         if rate >= s.temp_rate_act {
-            ctx.alert(Level::Critical, Subsystem::Safety, format!("La température du cœur monte vite : +{rate:.1} °C/s"));
+            ctx.alert(Level::Critical, Subsystem::Safety, text!("La température du cœur monte vite : +{rate:.1} °C/s"));
         }
         if p.core_imminent_fusion {
-            ctx.alert(Level::Critical, Subsystem::Safety, "FUSION IMMINENTE signalée par le jeu");
+            ctx.alert(Level::Critical, Subsystem::Safety, text!("FUSION IMMINENTE signalée par le jeu"));
         }
         if p.core_high_steam {
-            ctx.alert(Level::Critical, Subsystem::Safety, "Beaucoup de vapeur dans le cœur");
+            ctx.alert(Level::Critical, Subsystem::Safety, text!("Beaucoup de vapeur dans le cœur"));
         } else if p.core_steam {
-            ctx.alert(Level::Warning, Subsystem::Safety, "Vapeur présente dans le cœur");
+            ctx.alert(Level::Warning, Subsystem::Safety, text!("Vapeur présente dans le cœur"));
         }
         if let (Some(cp), Some(cmax)) = (p.core_pressure, p.core_pressure_max)
             && cmax > 0.0
             && cp >= s.core_pressure_alert.min(0.95 * cmax)
         {
-            ctx.alert(Level::Critical, Subsystem::Safety, format!("Pression du cœur à {cp:.0} bar (maximum {cmax:.0} bar)"));
+            ctx.alert(Level::Critical, Subsystem::Safety, text!("Pression du cœur à {cp:.0} bar (maximum {cmax:.0} bar)"));
         }
         let pz_dev = p.pressurizer_pressure.map(|pp| pp - operative);
         if let (Some(pp), Some(dev)) = (p.pressurizer_pressure, pz_dev)
             && dev >= s.relief_open_above
         {
-            ctx.alert(Level::Critical, Subsystem::Safety, format!("Surpression du pressuriseur : {pp:.1} bar (service {operative:.0} bar)"));
+            ctx.alert(Level::Critical, Subsystem::Safety, text!("Surpression du pressuriseur : {pp:.1} bar (service {operative:.0} bar)"));
         }
         let sg_capacity = ctx.settings.steam_gen.capacity;
         for i in 0..LOOPS {
@@ -150,11 +151,11 @@ impl SafetyLoop {
                 && level < s.sg_low_level
             {
                 let pump = if p.loops[i].pump_running() {
-                    String::new()
+                    Text::default()
                 } else {
-                    format!(" et sa pompe secondaire est arrêtée ({})", p.loops[i].pump_off_reason())
+                    text!(" et sa pompe secondaire est arrêtée ({})", p.loops[i].pump_off_reason())
                 };
-                ctx.alert(Level::Critical, Subsystem::Safety, format!("GV {} presque vide : {level:.0} %{pump}", i + 1));
+                ctx.alert(Level::Critical, Subsystem::Safety, text!("GV {} presque vide : {level:.0} %{pump}", i + 1));
                 ov.sg_pump_full[i] = active;
             }
         }
@@ -165,11 +166,11 @@ impl SafetyLoop {
                 ctx.alert(
                     Level::Critical,
                     Subsystem::Safety,
-                    "Seuil de SCRAM atteint mais « Sécurités » est sur OFF : le pilote n'appuie pas sur le SCRAM, fais-le toi-même",
+                    text!("Seuil de SCRAM atteint mais « Sécurités » est sur OFF : le pilote n'appuie pas sur le SCRAM, fais-le toi-même"),
                 );
             }
             rep.state = LoopState::Manual;
-            rep.line("Actions automatiques", "aucune (OFF) : alertes seulement");
+            rep.line(text!("Actions automatiques"), text!("aucune (OFF) : alertes seulement"));
             return (ov, rep);
         }
 
@@ -188,7 +189,7 @@ impl SafetyLoop {
                 let cap = (base - s.insert_step).max(0.0);
                 self.cap = Some(cap);
                 self.next_insert = ctx.clock + s.insert_interval_s.max(1.0);
-                ctx.alert(Level::Critical, Subsystem::Safety, format!("Sécurité : insertion des barres jusqu'à {cap:.0} % d'extraction"));
+                ctx.alert(Level::Critical, Subsystem::Safety, text!("Sécurité : insertion des barres jusqu'à {cap:.0} % d'extraction"));
             }
         } else if p.core_temp.is_some_and(|t| t < s.action_temp - 5.0) && rate < s.temp_rate_act / 2.0 && !temp_alarm {
             self.cap = None;
@@ -218,35 +219,35 @@ impl SafetyLoop {
             self.scram_sent = true;
         }
         if self.scram_sent {
-            ctx.alert(Level::Critical, Subsystem::Safety, format!("SCRAM automatique envoyé par le pilote (seuil {:.0} °C)", s.scram_temp));
+            ctx.alert(Level::Critical, Subsystem::Safety, text!("SCRAM automatique envoyé par le pilote (seuil {:.0} °C)", s.scram_temp));
             if !p.core_imminent_fusion && p.core_temp.is_some_and(|t| t < s.alarm_temp - 10.0) {
                 self.scram_sent = false;
             }
         } else if scram_needed && !s.auto_scram {
-            ctx.alert(Level::Critical, Subsystem::Safety, "Seuil de SCRAM atteint, SCRAM automatique décoché : appuie sur le SCRAM toi-même");
+            ctx.alert(Level::Critical, Subsystem::Safety, text!("Seuil de SCRAM atteint, SCRAM automatique décoché : appuie sur le SCRAM toi-même"));
         }
 
         rep.state = LoopState::Active;
         rep.line(
-            "Bridage des barres",
-            self.cap.map_or("aucun".to_string(), |c| format!("extraction limitée à {c:.0} %")),
+            text!("Bridage des barres"),
+            self.cap.map_or(text!("aucun"), |c| text!("extraction limitée à {c:.0} %")),
         );
-        rep.line("Vanne de décharge", if self.relief_open { "ouverte par le pilote" } else { "fermée / laissée au jeu" });
+        rep.line(text!("Vanne de décharge"), if self.relief_open { text!("ouverte par le pilote") } else { text!("fermée / laissée au jeu") });
         rep.line(
-            "Alarmes du jeu",
+            text!("Alarmes du jeu"),
             if p.game_alarms.is_empty() {
-                "aucune".to_string()
+                text!("aucune")
             } else if alarm_trigger {
-                format!("{} (température : insertion des barres)", p.game_alarms.join(", "))
+                text!("{} (température : insertion des barres)", p.game_alarms.join(", "))
             } else {
-                p.game_alarms.join(", ")
+                Text::raw(p.game_alarms.join(", "))
             },
         );
-        let forced: Vec<String> = (0..LOOPS).filter(|&i| ov.sg_pump_full[i]).map(|i| format!("GV {}", i + 1)).collect();
-        rep.line("Pompes GV forcées", if forced.is_empty() { "aucune".to_string() } else { forced.join(", ") });
+        let forced: Vec<Text> = (0..LOOPS).filter(|&i| ov.sg_pump_full[i]).map(|i| text!("GV {}", i + 1)).collect();
+        rep.line(text!("Pompes GV forcées"), if forced.is_empty() { text!("aucune") } else { forced.joined(", ") });
         rep.line(
-            "SCRAM automatique",
-            if s.auto_scram { format!("armé (à {:.0} °C ou fusion imminente)", s.scram_temp) } else { "désactivé".into() },
+            text!("SCRAM automatique"),
+            if s.auto_scram { text!("armé (à {:.0} °C ou fusion imminente)", s.scram_temp) } else { text!("désactivé") },
         );
         (ov, rep)
     }

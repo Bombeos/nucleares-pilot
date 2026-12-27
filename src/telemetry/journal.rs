@@ -337,7 +337,7 @@ impl Journal {
         let phase = report.key.phase.phase;
         if self.last_phase != Some(phase) {
             if let Some(from) = self.last_phase {
-                let detail = report.key.phase.detail.clone();
+                let detail = report.key.phase.detail.french().to_string();
                 self.sender.send(Msg::Event(stamp, Event::Phase { from, to: phase, detail }));
             }
             self.last_phase = Some(phase);
@@ -970,8 +970,8 @@ fn state_text(state: &LoopState) -> String {
     match state {
         LoopState::Manual => "OFF".into(),
         LoopState::Active => "actif".into(),
-        LoopState::Waiting(why) => format!("attente : {why}"),
-        LoopState::Forced(why) => format!("forcé : {why}"),
+        LoopState::Waiting(why) => format!("attente : {}", why.french()),
+        LoopState::Forced(why) => format!("forcé : {}", why.french()),
     }
 }
 
@@ -993,7 +993,8 @@ fn flatten_pilot(p: &PilotState, out: &mut BTreeMap<String, Json>) {
         out.insert(format!("etat.{c}"), json!(state_text(&rep.state)));
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for (label, value) in &rep.lines {
-            let n = seen.entry(label.as_str()).or_insert(0);
+            let label = label.french();
+            let n = seen.entry(label).or_insert(0);
             *n += 1;
             let key = if *n == 1 { format!("{c}.{label}") } else { format!("{c}.{label} #{n}") };
             out.insert(key, json!(value));
@@ -1019,7 +1020,7 @@ fn flatten_pilot(p: &PilotState, out: &mut BTreeMap<String, Json>) {
     put("commandes_envoyees", json!(p.commands_sent));
 
     let alerts: Vec<String> =
-        p.alerts.iter().map(|a| format!("{} [{}] {}", level_name(a.level), code(a.subsystem), a.message)).collect();
+        p.alerts.iter().map(|a| format!("{} [{}] {}", level_name(a.level), code(a.subsystem), a.message.french())).collect();
     out.insert("alertes".into(), json!(alerts));
 
     for (name, s) in &p.pids {
@@ -1053,8 +1054,8 @@ fn flatten_pilot(p: &PilotState, out: &mut BTreeMap<String, Json>) {
     out.insert("modele.mesures_allumage".into(), json!(onset_samples));
     out.insert("modele.mesures_pente".into(), json!(slope_samples));
     for row in &p.components.rows {
-        out.insert(format!("composant.{}.source", row.name), json!(row.source));
-        out.insert(format!("composant.{}.mesure", row.name), json!(row.detail));
+        out.insert(format!("composant.{}.source", row.name.french()), json!(row.source));
+        out.insert(format!("composant.{}.mesure", row.name.french()), json!(row.detail));
     }
 
     let s = &p.stats;

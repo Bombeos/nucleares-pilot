@@ -7,8 +7,9 @@
 
 use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 
+use crate::lang::tr;
 use super::trend::Trend;
-use super::widgets::{self, Bar, CARD_MARGIN, Dial, GAP, METRIC_HEIGHT, Metric, SWITCH_WIDTH, number};
+use super::widgets::{self, Bar, CARD_MARGIN, Dial, GAP, METRIC_HEIGHT, Metric, number};
 use super::{icons, theme};
 use crate::control::{
     CoreOrder, CoreProgram, KeyValues, Level, LoopState, Mode, Phase, PilotReport, SUBSYSTEMS, Settings, Subsystem, SubsystemReport,
@@ -44,15 +45,15 @@ const ALERTS_HEIGHT: f32 = 128.0;
 /// Nom d'un élément, à l'écran.
 pub fn name(sub: Subsystem) -> &'static str {
     match sub {
-        Subsystem::Rods => "Cœur",
-        Subsystem::Turbine => "Production",
-        Subsystem::SteamGen => "Générateurs de vapeur",
-        Subsystem::Condenser => "Condenseur",
-        Subsystem::Grid => "Poste électrique",
-        Subsystem::Boron => "Bore et xénon",
-        Subsystem::Primary => "Pompes primaires",
-        Subsystem::Pressurizer => "Pressuriseur",
-        Subsystem::Safety => "Sécurités",
+        Subsystem::Rods => tr!("Cœur"),
+        Subsystem::Turbine => tr!("Production"),
+        Subsystem::SteamGen => tr!("Générateurs de vapeur"),
+        Subsystem::Condenser => tr!("Condenseur"),
+        Subsystem::Grid => tr!("Poste électrique"),
+        Subsystem::Boron => tr!("Bore et xénon"),
+        Subsystem::Primary => tr!("Pompes primaires"),
+        Subsystem::Pressurizer => tr!("Pressuriseur"),
+        Subsystem::Safety => tr!("Sécurités"),
     }
 }
 
@@ -68,7 +69,7 @@ pub struct Notice {
 impl Notice {
     pub fn from_report(report: Option<&PilotReport>) -> Vec<Self> {
         report.map_or(Vec::new(), |r| {
-            r.alerts.iter().map(|a| Self { level: a.level, subsystem: Some(a.subsystem), message: a.message.clone() }).collect()
+            r.alerts.iter().map(|a| Self { level: a.level, subsystem: Some(a.subsystem), message: a.message.shown().to_string() }).collect()
         })
     }
 }
@@ -183,7 +184,7 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
     let (power, demand) = (k.and_then(|k| k.power_mw), k.and_then(|k| k.demand_mw));
     widgets::fixed(ui, "production", rect, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(theme::overline("Production"));
+        ui.label(theme::overline(tr!("Production")));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(RichText::new(number(power, 0)).family(theme::display()).size(46.0).color(theme::IVORY));
@@ -205,7 +206,7 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
                             // Le trait gris de la courbe, en guise de légende.
                             let (mark, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                             ui.painter().hline(mark.x_range(), mark.center().y, Stroke::new(1.4, theme::SOFT));
-                            ui.label(RichText::new(format!("Demande {} MW", number(demand, 0))).size(13.0).color(theme::SOFT));
+                            ui.label(RichText::new(tr!("Demande {} MW", number(demand, 0))).size(13.0).color(theme::SOFT));
                         });
                         ui.label(RichText::new(text).size(13.0).family(theme::medium()).color(color));
                     });
@@ -223,7 +224,7 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
 fn gap(power: f64, demand: f64, absorbed: Option<f64>) -> (String, Color32) {
     let surplus = power - demand;
     if surplus >= 0.5 && absorbed.is_some_and(|a| a >= surplus * 0.8 - 0.5) {
-        return (format!("surplus {surplus:.0} MW, aux bancs"), theme::SOFT);
+        return (tr!("surplus {surplus:.0} MW, aux bancs"), theme::SOFT);
     }
     (gap_text(power, demand), gap_color(power, demand))
 }
@@ -237,11 +238,11 @@ fn signed(x: f64) -> String {
 fn gap_text(power: f64, demand: f64) -> String {
     let gap = power - demand;
     if gap.abs() < 0.5 {
-        "à la demande".to_string()
+        tr!("à la demande").to_string()
     } else if demand.abs() >= 1.0 {
-        format!("écart {gap:+.0} MW ({:+.1} %)", gap / demand * 100.0)
+        tr!("écart {gap:+.0} MW ({:+.1} %)", gap / demand * 100.0)
     } else {
-        format!("écart {gap:+.0} MW")
+        tr!("écart {gap:+.0} MW")
     }
 }
 
@@ -274,17 +275,17 @@ fn instruments(ui: &mut egui::Ui, rect: Rect, settings: &Settings, report: Optio
         _ => theme::GOLD,
     };
     let temperature = Dial {
-        label: "Température du cœur",
-        short: "Cœur",
+        label: tr!("Température du cœur"),
+        short: tr!("Cœur"),
         value: k.core_temp,
         decimals: 0,
         unit: "°C",
-        note: format!("visée {:.0} °C", settings.rods.target_temp),
+        note: tr!("visée {:.0} °C", settings.rods.target_temp),
         range,
         target: Some(settings.rods.target_temp),
         zones: vec![(s.scram_temp, range.1, theme::RED), (s.alarm_temp, s.scram_temp, theme::AMBER)],
         color: temp_color,
-        hint: "Repère champagne : température visée. Graduations orange : alarme ; rouges : SCRAM. Ces seuils se règlent sur la page du cœur.",
+        hint: tr!("Repère champagne : température visée. Graduations orange : alarme ; rouges : SCRAM. Ces seuils se règlent sur la page du cœur."),
     };
     // Barres dans le sens du jeu (100 % = enfoncées à fond, sauf réglage contraire).
     let inserted = settings.commands.rods_100_is_inserted;
@@ -299,17 +300,17 @@ fn instruments(ui: &mut egui::Ui, rect: Rect, settings: &Settings, report: Optio
     // Centrale à l'arrêt : barres enfoncées et condenseur à l'air sont normaux, rien à signaler.
     let stopped = k.phase.phase == Phase::Shutdown;
     let rods = Dial {
-        label: if inserted { "Insertion des barres" } else { "Sortie des barres" },
-        short: "Barres",
+        label: if inserted { tr!("Insertion des barres") } else { tr!("Sortie des barres") },
+        short: tr!("Barres"),
         value: if inserted { k.rods_game } else { k.rods_extraction },
         decimals: 1,
         unit: "%",
-        note: if inserted { format!("sorties à {} %", number(k.rods_extraction, 1)) } else { format!("valeur du jeu {} %", number(k.rods_game, 1)) },
+        note: if inserted { tr!("sorties à {} %", number(k.rods_extraction, 1)) } else { tr!("valeur du jeu {} %", number(k.rods_game, 1)) },
         range: (0.0, 100.0),
         target: None,
         zones,
         color: rods_color(k, settings),
-        hint: "Graduations champagne : plage idéale en puissance ; orange : le bore corrige (réglages sur la page du bore).",
+        hint: tr!("Graduations champagne : plage idéale en puissance ; orange : le bore corrige (réglages sur la page du bore)."),
     };
     let service = k.pressurizer_operative.unwrap_or(settings.pressurizer.default_operative);
     let pressure_alert = settings.pressurizer.low_alert.max(settings.pressurizer.high_alert);
@@ -319,17 +320,17 @@ fn instruments(ui: &mut egui::Ui, rect: Rect, settings: &Settings, report: Optio
         _ => theme::GOLD,
     };
     let pressure = Dial {
-        label: "Pression pressuriseur",
-        short: "Pressuriseur",
+        label: tr!("Pression pressuriseur"),
+        short: tr!("Pressuriseur"),
         value: k.pressurizer_pressure,
         decimals: 1,
         unit: "bar",
-        note: format!("service {service:.0} bar"),
+        note: tr!("service {service:.0} bar"),
         range: (0.0, (service * 1.25 / 20.0).ceil().max(1.0) * 20.0),
         target: Some(service),
         zones: vec![(service + settings.pressurizer.high_alert, f64::INFINITY, theme::AMBER)],
         color: pressure_color,
-        hint: "Repère champagne : pression de service du jeu.",
+        hint: tr!("Repère champagne : pression de service du jeu."),
     };
     let vacuum_ready = k.condenser_ready == Some(true) || k.vacuum.is_some_and(|v| v >= 99.0);
     let vacuum_color = match k.vacuum {
@@ -339,21 +340,21 @@ fn instruments(ui: &mut egui::Ui, rect: Rect, settings: &Settings, report: Optio
         None => theme::GOLD,
     };
     let vacuum = Dial {
-        label: "Vide du condenseur",
-        short: "Vide",
+        label: tr!("Vide du condenseur"),
+        short: tr!("Vide"),
         value: k.vacuum,
         decimals: 1,
         unit: "%",
         note: match k.condenser_ready {
-            Some(true) => "prêt pour la vapeur".to_string(),
-            Some(false) => "pas prêt pour la vapeur".to_string(),
+            Some(true) => tr!("prêt pour la vapeur").to_string(),
+            Some(false) => tr!("pas prêt pour la vapeur").to_string(),
             None => String::new(),
         },
         range: (0.0, 100.0),
         target: None,
         zones: vec![(0.0, settings.condenser.vacuum_low_alert, theme::tint(theme::AMBER, 0.6))],
         color: vacuum_color,
-        hint: "Graduations orange : vide trop faible pour envoyer la vapeur.",
+        hint: tr!("Graduations orange : vide trop faible pour envoyer la vapeur."),
     };
     widgets::fixed(ui, "instruments", rect, |ui| {
         let dials = [temperature, rods, pressure, vacuum];
@@ -386,7 +387,7 @@ fn alerts(ui: &mut egui::Ui, rect: Rect, has_report: bool, notices: &[Notice]) -
     widgets::card_background(ui.painter(), rect, line);
     let mut open = None;
     widgets::fixed(ui, "alertes", rect.shrink(CARD_MARGIN), |ui| {
-        let title = ui.label(theme::overline("Alertes")).rect;
+        let title = ui.label(theme::overline(tr!("Alertes"))).rect;
         if !notices.is_empty() {
             let color = worst.map_or(theme::MUTED, |l| level_style(l).1);
             let font = egui::FontId::new(12.0, theme::semibold());
@@ -398,9 +399,9 @@ fn alerts(ui: &mut egui::Ui, rect: Rect, has_report: bool, notices: &[Notice]) -
             ui.allocate_ui_with_layout(vec2(ui.available_width(), height), Layout::top_down(Align::Center), |ui| {
                 ui.add_space((height / 2.0 - 34.0).max(0.0));
                 let (glyph, color, text) = if has_report {
-                    (icons::CHECK_CIRCLE, theme::GREEN, "Aucune alerte")
+                    (icons::CHECK_CIRCLE, theme::GREEN, tr!("Aucune alerte"))
                 } else {
-                    (icons::INFO, theme::MUTED, "En attente des premières mesures du jeu…")
+                    (icons::INFO, theme::MUTED, tr!("En attente des premières mesures du jeu…"))
                 };
                 ui.label(theme::icon(glyph, 26.0, color));
                 ui.label(RichText::new(text).color(theme::SOFT));
@@ -428,7 +429,7 @@ pub fn alert_row(ui: &mut egui::Ui, notice: &Notice, with_name: bool) -> bool {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 if with_name {
-                    let title = notice.subsystem.map_or("Pilote", name);
+                    let title = notice.subsystem.map_or(tr!("Pilote"), name);
                     ui.label(RichText::new(title).family(theme::semibold()).size(12.5).color(color));
                 }
                 ui.add(egui::Label::new(RichText::new(&notice.message).size(13.0).color(theme::TEXT)).wrap());
@@ -447,7 +448,7 @@ pub fn alert_row(ui: &mut egui::Ui, notice: &Notice, with_name: bool) -> bool {
 fn card(ui: &mut egui::Ui, rect: Rect, sub: Subsystem, settings: &mut Settings, report: Option<&PilotReport>, alert: Option<Level>) -> bool {
     // La carte entière s'ouvre d'un clic ; ce qui est dessiné ensuite (interrupteur, boutons) passe devant.
     let response = ui.interact(rect, egui::Id::unique(("carte", sub.index())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Ouvrir la page {}", name(sub))));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr!("Ouvrir la page {}", name(sub))));
     let line = match alert {
         Some(Level::Critical) => theme::tint(theme::RED, 0.55),
         Some(Level::Warning) => theme::tint(theme::AMBER, 0.40),
@@ -459,7 +460,8 @@ fn card(ui: &mut egui::Ui, rect: Rect, sub: Subsystem, settings: &mut Settings, 
     widgets::fixed(ui, ("carte", sub.index()), rect.shrink(CARD_MARGIN), |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let inner = ui.max_rect();
-        let switch = Rect::from_min_size(pos2(inner.right() - SWITCH_WIDTH, inner.top()), vec2(SWITCH_WIDTH, 26.0));
+        let switch_width = widgets::switch_width(ui);
+        let switch = Rect::from_min_size(pos2(inner.right() - switch_width, inner.top()), vec2(switch_width, 26.0));
         widgets::fixed(ui, "interrupteur", switch, |ui| {
             if let Some(mode) = widgets::mode_switch(ui, settings.modes.get(sub)) {
                 settings.modes.set(sub, mode);
@@ -476,7 +478,7 @@ fn card(ui: &mut egui::Ui, rect: Rect, sub: Subsystem, settings: &mut Settings, 
         let order = widgets::fixed(ui, "ordre", Rect::from_min_max(pos2(left, inner.top() + 31.0), pos2(inner.right(), inner.top() + 56.0)), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| quick_order(ui, sub, settings, report)).inner
         });
-        let right = order.map_or(if state.width() > SWITCH_WIDTH + 160.0 { switch.left() - 10.0 } else { state.right() }, |r| r.left() - 10.0);
+        let right = order.map_or(if state.width() > switch_width + 160.0 { switch.left() - 10.0 } else { state.right() }, |r| r.left() - 10.0);
         widgets::fixed(ui, "etat", Rect::from_min_max(state.min, pos2(right.max(left + 40.0), state.bottom())), |ui| {
             state_line(ui, settings.modes.get(sub), rep);
         });
@@ -504,13 +506,13 @@ pub fn emblem(ui: &egui::Ui, rect: Rect, sub: Subsystem, mode: Mode) {
 /// État de l'automatisme en une ligne.
 pub fn state_text(mode: Mode, rep: Option<&SubsystemReport>) -> (String, Color32) {
     match (mode, rep.map(|r| &r.state)) {
-        (_, Some(LoopState::Forced(reason))) => (format!("Forcé par les sécurités : {reason}"), theme::RED),
-        (Mode::Manual, _) => ("Tu gardes la main".to_string(), theme::MUTED),
-        (Mode::Trial, Some(LoopState::Active)) => ("Calcule sans rien envoyer".to_string(), theme::AMBER),
-        (Mode::Trial, Some(LoopState::Waiting(reason))) => (format!("Essai, en attente : {reason}"), theme::AMBER),
-        (Mode::Auto, Some(LoopState::Active)) => ("En régulation".to_string(), theme::GREEN),
-        (Mode::Auto, Some(LoopState::Waiting(reason))) => (format!("En attente : {reason}"), theme::SOFT),
-        (Mode::Trial | Mode::Auto, _) => ("Se met en route…".to_string(), theme::AMBER),
+        (_, Some(LoopState::Forced(reason))) => (tr!("Forcé par les sécurités : {reason}"), theme::RED),
+        (Mode::Manual, _) => (tr!("Tu gardes la main").to_string(), theme::MUTED),
+        (Mode::Trial, Some(LoopState::Active)) => (tr!("Calcule sans rien envoyer").to_string(), theme::AMBER),
+        (Mode::Trial, Some(LoopState::Waiting(reason))) => (tr!("Essai, en attente : {reason}"), theme::AMBER),
+        (Mode::Auto, Some(LoopState::Active)) => (tr!("En régulation").to_string(), theme::GREEN),
+        (Mode::Auto, Some(LoopState::Waiting(reason))) => (tr!("En attente : {reason}"), theme::SOFT),
+        (Mode::Trial | Mode::Auto, _) => (tr!("Se met en route…").to_string(), theme::AMBER),
     }
 }
 
@@ -527,27 +529,27 @@ pub fn quick_order(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: 
         Subsystem::Rods => {
             let (text, fill, ink, order, hint) = match key.core_program? {
                 CoreProgram::Shutdown => (
-                    "Démarrer le réacteur",
+                    tr!("Démarrer le réacteur"),
                     theme::AUTO_FILL,
                     theme::GREEN,
                     CoreOrder::Start,
-                    "Vérifie les pompes primaires (et la dose de bore si le bore est en AUTO), sort les barres par paliers \
-                     jusqu'à ce que le cœur chauffe, puis monte en température à la vitesse de chauffe réglée.",
+                    tr!("Vérifie les pompes primaires (et la dose de bore si le bore est en AUTO), sort les barres par paliers \
+                     jusqu'à ce que le cœur chauffe, puis monte en température à la vitesse de chauffe réglée."),
                 ),
                 CoreProgram::Run => (
-                    "Mettre à l'arrêt",
+                    tr!("Mettre à l'arrêt"),
                     theme::STOP_FILL,
                     theme::IVORY,
                     CoreOrder::Stop,
-                    "Baisse progressive de la température jusqu'au seuil réglé, puis insertion de toutes les barres. \
-                     Ce n'est pas un SCRAM : en cas d'urgence, utilise le bouton du jeu.",
+                    tr!("Baisse progressive de la température jusqu'au seuil réglé, puis insertion de toutes les barres. \
+                     Ce n'est pas un SCRAM : en cas d'urgence, utilise le bouton du jeu."),
                 ),
                 CoreProgram::Stop => (
-                    "Reprendre la production",
+                    tr!("Reprendre la production"),
                     theme::FIELD,
                     theme::IVORY,
                     CoreOrder::Start,
-                    "Annule la mise à l'arrêt : le pilote remonte à la température visée",
+                    tr!("Annule la mise à l'arrêt : le pilote remonte à la température visée"),
                 ),
             };
             let response = ui.add(widgets::tinted_button(text, fill, ink)).on_hover_text(hint);
@@ -557,9 +559,9 @@ pub fn quick_order(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: 
             Some(response.rect)
         }
         Subsystem::Turbine if key.turbine_tripped => {
-            let response = ui.add(widgets::tinted_button("Réarmer les turbines", theme::STOP_FILL, theme::IVORY)).on_hover_text(
-                "Après une survitesse : vérifie les turbines dans le jeu, puis réarme. Le pilote relancera la montée en \
-                 vitesse si les conditions sont bonnes.",
+            let response = ui.add(widgets::tinted_button(tr!("Réarmer les turbines"), theme::STOP_FILL, theme::IVORY)).on_hover_text(
+                tr!("Après une survitesse : vérifie les turbines dans le jeu, puis réarme. Le pilote relancera la montée en \
+                 vitesse si les conditions sont bonnes."),
             );
             if response.clicked() {
                 s.turbine.rearm();
@@ -579,62 +581,62 @@ pub fn metrics(sub: Subsystem, settings: &Settings, report: Option<&PilotReport>
         Subsystem::Rods => {
             let margin = k.core_temp.map(|t| settings.safety.alarm_temp - t);
             [
-                Metric::new("Variation", k.temp_rate.map_or("—".into(), signed), "°C/s", "de la température")
-                    .hint("Vitesse de variation de la température du cœur"),
-                Metric::new("Avant l'alarme", number(margin, 0), "°C", format!("alarme à {:.0} °C", settings.safety.alarm_temp))
+                Metric::new(tr!("Variation"), k.temp_rate.map_or("—".into(), signed), "°C/s", tr!("de la température"))
+                    .hint(tr!("Vitesse de variation de la température du cœur")),
+                Metric::new(tr!("Avant l'alarme"), number(margin, 0), "°C", tr!("alarme à {:.0} °C", settings.safety.alarm_temp))
                     .bar(Bar { fill: margin.map(|m| m / settings.safety.alarm_temp.max(1.0)), ..Bar::default() })
                     .color(match margin {
                         Some(m) if m <= 0.0 => theme::RED,
                         Some(m) if m <= 15.0 => theme::AMBER,
                         _ => theme::GOLD,
                     }),
-                Metric::new("Barres sorties", number(k.rods_extraction, 1), "%", format!("insertion {} %", number(k.rods_extraction.map(|e| 100.0 - e), 1)))
+                Metric::new(tr!("Barres sorties"), number(k.rods_extraction, 1), "%", tr!("insertion {} %", number(k.rods_extraction.map(|e| 100.0 - e), 1)))
                     .bar(Bar::percent(k.rods_extraction)),
             ]
         }
         Subsystem::Turbine => std::array::from_fn(|i| {
             let l = &g.loops[i];
-            let label = format!("Turbine {}", i + 1);
+            let label = tr!("Turbine {}", i + 1);
             if !l.turbine_installed {
-                return Metric::new(label, "—".into(), "MW", if report.is_some() { "absente" } else { "" });
+                return Metric::new(label, "—".into(), "MW", if report.is_some() { tr!("absente") } else { "" });
             }
             let note = if l.coupled {
-                format!("couplée · couple {} %", number(l.torque, 0))
+                tr!("couplée · couple {} %", number(l.torque, 0))
             } else if l.rpm.is_some_and(|r| r >= 1.0) {
-                format!("découplée · {} tr/min", number(l.rpm, 0))
+                tr!("découplée · {} tr/min", number(l.rpm, 0))
             } else {
-                "à l'arrêt".to_string()
+                tr!("arrêtée").to_string()
             };
             Metric::new(label, number(l.grid_mw, 0), "MW", note)
                 .bar(Bar::percent(l.torque))
                 .color(if l.torque.is_some_and(|t| t > 100.5) { theme::AMBER } else { theme::GOLD })
-                .hint("Puissance envoyée au réseau. Jauge : couple de la turbine, en % de son maximum.")
+                .hint(tr!("Puissance envoyée au réseau. Jauge : couple de la turbine, en % de son maximum."))
         }),
         Subsystem::SteamGen => std::array::from_fn(|i| {
             let (l, s) = (&g.loops[i], &settings.steam_gen);
-            let label = format!("GV {}", i + 1);
+            let label = tr!("GV {}", i + 1);
             if !l.installed {
-                return Metric::new(label, "—".into(), "%", if report.is_some() { "absent" } else { "" });
+                return Metric::new(label, "—".into(), "%", if report.is_some() { tr!("absent") } else { "" });
             }
             let outside = l.in_service && l.sg_level.is_some_and(|v| v < s.low_limit || v > s.high_limit);
-            let note = format!("{} bar · pompe {} %", number(l.sg_pressure, 0), number(l.pump_speed, 0));
+            let note = tr!("{} bar · pompe {} %", number(l.sg_pressure, 0), number(l.pump_speed, 0));
             Metric::new(label, number(l.sg_level, 1), "%", note)
                 .bar(Bar::percent(l.sg_level).band_percent(s.low_limit, s.high_limit))
                 .color(if outside { theme::AMBER } else { theme::GOLD })
-                .hint("Niveau d'eau. Plage claire : entre la limite basse et la limite haute réglées.")
+                .hint(tr!("Niveau d'eau. Plage claire : entre la limite basse et la limite haute réglées."))
         }),
         Subsystem::Condenser => {
             let s = &settings.condenser;
             let level_out = g.condenser_level.is_some_and(|v| v < s.level_low_alert || v > s.level_high_alert);
             [
-                Metric::new("Température", number(g.condenser_temp, 1), "°C", format!("visée {:.0} °C · circ. {} %", s.temp_target, number(g.circulation, 0)))
-                    .hint("Précision : température visée et vitesse de la pompe de circulation"),
-                Metric::new("Niveau d'eau", number(g.condenser_level, 1), "%", format!("alerte sous {:.0} %", s.level_low_alert))
+                Metric::new(tr!("Température"), number(g.condenser_temp, 1), "°C", tr!("visée {:.0} °C · circ. {} %", s.temp_target, number(g.circulation, 0)))
+                    .hint(tr!("Précision : température visée et vitesse de la pompe de circulation")),
+                Metric::new(tr!("Niveau d'eau"), number(g.condenser_level, 1), "%", tr!("alerte sous {:.0} %", s.level_low_alert))
                     .bar(Bar::percent(g.condenser_level).band_percent(s.level_low_alert, s.level_high_alert))
                     .color(if level_out { theme::AMBER } else { theme::GOLD }),
-                Metric::new("Rétention", number(g.retention, 1), "%", format!("tenue à {:.0} %", s.retention_target))
+                Metric::new(tr!("Rétention"), number(g.retention, 1), "%", tr!("tenue à {:.0} %", s.retention_target))
                     .bar(Bar::percent(g.retention).target_percent(s.retention_target))
-                    .hint("Réservoir dont la pompe à vide tire son eau"),
+                    .hint(tr!("Réservoir dont la pompe à vide tire son eau")),
             ]
         }
         Subsystem::Grid => {
@@ -653,22 +655,22 @@ pub fn metrics(sub: Subsystem, settings: &Settings, report: Option<&PilotReport>
                 _ => None,
             };
             [
-                Metric::new("Bancs branchés", number(grid.available_mw, 0), "MW", format!("{} sur {} · max {} MW", grid.banks_connected, grid.banks_built, number(grid.nominal_mw, 0)))
+                Metric::new(tr!("Bancs branchés"), number(grid.available_mw, 0), "MW", tr!("{} sur {} · max {} MW", grid.banks_connected, grid.banks_built, number(grid.nominal_mw, 0)))
                     .bar(Bar { fill: share, ..Bar::default() })
                     .color(match (grid.available_mw, share) {
                         (Some(a), _) if a <= 0.5 => theme::RED,
                         (_, Some(s)) if s < 0.5 => theme::AMBER,
                         _ => theme::GOLD,
                     })
-                    .hint("Ce que les bancs de résistances branchés peuvent absorber"),
-                Metric::new("Absorbé", number(grid.absorbed_mw, 0), "MW", format!("{} % des bancs", number(load, 0)))
+                    .hint(tr!("Ce que les bancs de résistances branchés peuvent absorber")),
+                Metric::new(tr!("Absorbé"), number(grid.absorbed_mw, 0), "MW", tr!("{} % des bancs", number(load, 0)))
                     .bar(Bar::percent(load))
                     .color(alarm(load, settings.grid.load_alert_pct, 70.0))
-                    .hint("Surplus parti dans les bancs. Vers 90-100 % de leur capacité, ils chauffent, s'usent et grillent leurs barres."),
-                Metric::new("Transformateurs", number(grid.transformer_load_pct, 0), "%", format!("≈ {} / {} MW", number(grid.to_grid_mw, 0), number(grid.transformer_capacity_mw, 0)))
+                    .hint(tr!("Surplus parti dans les bancs. Vers 90-100 % de leur capacité, ils chauffent, s'usent et grillent leurs barres.")),
+                Metric::new(tr!("Transformateurs"), number(grid.transformer_load_pct, 0), "%", tr!("≈ {} / {} MW", number(grid.to_grid_mw, 0), number(grid.transformer_capacity_mw, 0)))
                     .bar(Bar::percent(grid.transformer_load_pct))
                     .color(alarm(grid.transformer_load_pct, settings.grid.transformer_alert_pct, 80.0))
-                    .hint("Charge estimée d'après la capacité réglée sur la page du poste électrique (le jeu ne la donne pas)"),
+                    .hint(tr!("Charge estimée d'après la capacité réglée sur la page du poste électrique (le jeu ne la donne pas)")),
             ]
         }
         Subsystem::Boron => {
@@ -677,26 +679,26 @@ pub fn metrics(sub: Subsystem, settings: &Settings, report: Option<&PilotReport>
             let shown = |e: f64| if inserted { 100.0 - e } else { e };
             let (x, y) = (shown(b.band_low), shown(b.band_high));
             [
-                Metric::new("Bore", number(k.boron_ppm, 0), "ppm", format!("max {:.0} ppm", b.max_ppm))
+                Metric::new(tr!("Bore"), number(k.boron_ppm, 0), "ppm", tr!("max {:.0} ppm", b.max_ppm))
                     .bar(Bar { fill: k.boron_ppm.filter(|_| b.max_ppm > 0.0).map(|p| p / b.max_ppm), ..Bar::default() }),
-                Metric::new("Xénon", number(k.xenon, 1), "%", k.xenon_forecast.map_or("pas de prévision".to_string(), |f| format!("prévu {f:.0} %")))
+                Metric::new(tr!("Xénon"), number(k.xenon, 1), "%", k.xenon_forecast.map_or(tr!("pas de prévision").to_string(), |f| tr!("prévu {f:.0} %")))
                     .bar(Bar { target: k.xenon_forecast.map(|f| f / 100.0), ..Bar::percent(k.xenon) })
-                    .hint("Repère champagne : niveau vers lequel le xénon va, à la chaleur et au bore du moment"),
-                Metric::new(if inserted { "Barres, insertion" } else { "Barres, sortie" }, number(k.rods_extraction.map(shown), 1), "%", format!("idéal {:.0} à {:.0} %", x.min(y), x.max(y)))
+                    .hint(tr!("Repère champagne : niveau vers lequel le xénon va, à la chaleur et au bore du moment")),
+                Metric::new(if inserted { tr!("Barres, insertion") } else { tr!("Barres, sortie") }, number(k.rods_extraction.map(shown), 1), "%", tr!("idéal {:.0} à {:.0} %", x.min(y), x.max(y)))
                     .bar(Bar::percent(k.rods_extraction.map(shown)).band_percent(x.min(y), x.max(y)))
                     .color(rods_color(k, settings))
-                    .hint("Plage claire : là où le bore cherche à garder les barres en puissance"),
+                    .hint(tr!("Plage claire : là où le bore cherche à garder les barres en puissance")),
             ]
         }
         Subsystem::Primary => std::array::from_fn(|i| {
             let p = &g.primary[i];
-            let label = format!("Pompe {}", i + 1);
+            let label = tr!("Pompe {}", i + 1);
             if !p.installed {
-                return Metric::new(label, "—".into(), "%", if report.is_some() { "absente" } else { "" });
+                return Metric::new(label, "—".into(), "%", if report.is_some() { tr!("absente") } else { "" });
             }
-            Metric::new(label, number(p.speed, 0), "%", if p.running { "en marche" } else { "arrêtée" })
+            Metric::new(label, number(p.speed, 0), "%", if p.running { tr!("en marche") } else { tr!("arrêtée") })
                 .bar(Bar::percent(p.speed).target_percent(settings.primary.speed))
-                .hint("Vitesse de la pompe. Repère champagne : vitesse réglée.")
+                .hint(tr!("Vitesse de la pompe. Repère champagne : vitesse réglée."))
         }),
         Subsystem::Pressurizer => {
             let gap = match (k.pressurizer_pressure, k.pressurizer_operative) {
@@ -710,26 +712,26 @@ pub fn metrics(sub: Subsystem, settings: &Settings, report: Option<&PilotReport>
                 _ => theme::GOLD,
             };
             [
-                Metric::new("Pression", number(k.pressurizer_pressure, 1), "bar", format!("service {} bar", number(k.pressurizer_operative, 0))),
-                Metric::new("Écart au service", gap.map_or("—".into(), |d| format!("{}{}", if d >= 0.05 { "+" } else { "" }, number(Some(d), 1))), "bar", format!("alerte à −{:.0} / +{:.0}", s.low_alert, s.high_alert)).color(color),
-                Metric::new("Niveau", number(g.pressurizer_level, 1), "%", "").bar(Bar::percent(g.pressurizer_level)),
+                Metric::new(tr!("Pression"), number(k.pressurizer_pressure, 1), "bar", tr!("service {} bar", number(k.pressurizer_operative, 0))),
+                Metric::new(tr!("Écart au service"), gap.map_or("—".into(), |d| format!("{}{}", if d >= 0.05 { "+" } else { "" }, number(Some(d), 1))), "bar", tr!("alerte à −{:.0} / +{:.0}", s.low_alert, s.high_alert)).color(color),
+                Metric::new(tr!("Niveau"), number(g.pressurizer_level, 1), "%", "").bar(Bar::percent(g.pressurizer_level)),
             ]
         }
         Subsystem::Safety => {
             let s = &settings.safety;
             let margin = k.core_temp.map(|t| s.scram_temp - t);
             [
-                Metric::new("Avant le SCRAM", number(margin, 0), "°C", format!("{} à {:.0} °C", if s.auto_scram { "automatique" } else { "seuil" }, s.scram_temp))
+                Metric::new(tr!("Avant le SCRAM"), number(margin, 0), "°C", if s.auto_scram { tr!("automatique à {:.0} °C", s.scram_temp) } else { tr!("seuil à {:.0} °C", s.scram_temp) })
                     .bar(Bar { fill: margin.map(|m| m / s.scram_temp.max(1.0)), ..Bar::default() })
                     .color(match margin {
                         Some(m) if m <= 0.0 => theme::RED,
                         Some(m) if m <= s.scram_temp - s.alarm_temp => theme::AMBER,
                         _ => theme::GOLD,
                     }),
-                Metric::new("Pression du cœur", number(g.core_pressure, 0), "bar", format!("alerte à {:.0} bar", s.core_pressure_alert))
+                Metric::new(tr!("Pression du cœur"), number(g.core_pressure, 0), "bar", tr!("alerte à {:.0} bar", s.core_pressure_alert))
                     .bar(Bar { fill: g.core_pressure.map(|p| p / s.core_pressure_alert.max(1.0)), ..Bar::default() })
                     .color(if g.core_pressure.is_some_and(|p| p > s.core_pressure_alert) { theme::RED } else { theme::GOLD }),
-                Metric::new("Intégrité du cœur", number(g.core_integrity, 0), "%", "")
+                Metric::new(tr!("Intégrité du cœur"), number(g.core_integrity, 0), "%", "")
                     .bar(Bar::percent(g.core_integrity))
                     .color(if g.core_integrity.is_some_and(|i| i < 99.5) { theme::AMBER } else { theme::GOLD }),
             ]

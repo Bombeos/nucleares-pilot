@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::journal::JournalSender;
-use crate::control::plant::{num, text};
+use crate::control::plant::{num, string};
 use crate::control::{Command, Level, Mode, Outcome, PilotReport, Settings, Subsystem, Values};
 
 /// Dossier des journaux, dans le dossier des données.
@@ -113,7 +113,7 @@ impl Logbook {
     pub fn observe(&mut self, values: &Values) {
         self.link_lost = false;
         let day = num(values, "TIME_DAY").map_or(String::new(), |d| format!("{d:.0}"));
-        let time = text(values, "TIME").unwrap_or_default().to_string();
+        let time = string(values, "TIME").unwrap_or_default().to_string();
         let speed = num(values, "GAME_SIM_SPEED").map_or(String::new(), |s| decimal(s, 1));
         self.game_time = (day, time, speed);
     }
@@ -129,8 +129,8 @@ impl Logbook {
                 .subsystems
                 .iter()
                 .find(|r| r.subsystem == sub)
-                .and_then(|r| r.lines.iter().find(|(l, _)| l == label))
-                .map_or(String::new(), |(_, v)| v.clone())
+                .and_then(|r| r.lines.iter().find(|(l, _)| *l == *label))
+                .map_or(String::new(), |(_, v)| v.french().to_string())
         };
         let k = &report.key;
         let mode = |sub: Subsystem| match settings.modes.get(sub) {
@@ -139,14 +139,14 @@ impl Logbook {
             Mode::Auto => "AUTO",
         };
         let alerts: Vec<&str> =
-            report.alerts.iter().filter(|a| a.level != Level::Info).map(|a| a.message.as_str()).collect();
+            report.alerts.iter().filter(|a| a.level != Level::Info).map(|a| a.message.french()).collect();
         let (day, time, speed) = &self.game_time;
         let fields = [
             self.secs(),
             day.clone(),
             time.clone(),
             speed.clone(),
-            format!("{}{}", k.phase.phase.label(), if k.phase.stable { " (stable)" } else { "" }),
+            format!("{}{}", k.phase.phase.label().french(), if k.phase.stable { " (stable)" } else { "" }),
             line(Subsystem::Rods, "Programme"),
             k.core_temp.map_or(String::new(), |t| decimal(t, 2)),
             k.temp_rate.map_or(String::new(), |r| decimal(r, 3)),
@@ -174,7 +174,7 @@ impl Logbook {
             self.secs(),
             day.clone(),
             time.clone(),
-            command.subsystem.label().to_string(),
+            command.subsystem.label().french().to_string(),
             command.variable.clone(),
             value.to_string(),
             result,

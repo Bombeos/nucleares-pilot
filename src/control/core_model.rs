@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::lang::tr;
 use super::phase::SHUTDOWN_EXTRACTION;
 use super::plant::Plant;
 use super::settings::Settings;
@@ -160,7 +161,7 @@ impl CoreModel {
                     model.sanitize();
                     (model, None)
                 }
-                Err(e) => (Self::default(), Some(format!("{} illisible ({e}) : modèle du cœur à réapprendre", path.display()))),
+                Err(e) => (Self::default(), Some(tr!("{} illisible ({e}) : modèle du cœur à réapprendre", path.display()))),
             },
             Err(_) => (Self::default(), None),
         }

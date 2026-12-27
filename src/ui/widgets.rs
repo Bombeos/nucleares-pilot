@@ -8,6 +8,7 @@ use std::f32::consts::TAU;
 
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Vec2, WidgetInfo, Role, pos2, vec2};
 
+use crate::lang::{Text, tr};
 use super::theme;
 use crate::control::Mode;
 
@@ -212,12 +213,12 @@ pub fn dial(ui: &mut egui::Ui, size: Vec2, dial: &Dial<'_>) -> Response {
         let galley = painter.layout_job(job);
         painter.galley(pos2(center.x, label_y + dy) - galley.size() / 2.0, galley, color);
     }
-    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{} : {} {}", dial.label, number(dial.value, dial.decimals), dial.unit)));
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, tr!("{} : {} {}", dial.label, number(dial.value, dial.decimals), dial.unit)));
     response.on_hover_text(dial.hint)
 }
 
 /// Largeur d'un texte d'une ligne (px).
-fn text_width(painter: &egui::Painter, text: &str, font: FontId) -> f32 {
+pub fn text_width(painter: &egui::Painter, text: &str, font: FontId) -> f32 {
     painter.layout_no_wrap(text.to_owned(), font, theme::TEXT).size().x
 }
 
@@ -350,32 +351,53 @@ pub fn metrics(ui: &mut egui::Ui, items: &[Metric]) {
         }
         text(zone.min + vec2(0.0, 58.0), shorten(&painter, &m.note, &small(11.5), column), small(11.5), theme::MUTED, column);
         let response = ui.interact(zone, ui.scope_id().with(("mesure", i)), Sense::hover());
-        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{} : {} {}", m.label, m.value, m.unit)));
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, tr!("{} : {} {}", m.label, m.value, m.unit)));
         if !m.hint.is_empty() {
             response.on_hover_text(m.hint);
         }
     }
 }
 
-/// Largeur de l'interrupteur OFF / ESSAI / AUTO (px).
-pub const SWITCH_WIDTH: f32 = 144.0;
+/// Nom d'un mode à l'écran (les journaux gardent le nom français).
+pub fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Manual => "OFF",
+        Mode::Trial => tr!("ESSAI"),
+        Mode::Auto => "AUTO",
+    }
+}
+
 const SWITCH_HEIGHT: f32 = 26.0;
+
+/// Largeur de l'interrupteur OFF / ESSAI / AUTO (px) : trois cases égales, à la mesure du plus long
+/// des trois noms dans la langue de l'écran.
+pub fn switch_width(ui: &egui::Ui) -> f32 {
+    let longest = [Mode::Manual, Mode::Trial, Mode::Auto]
+        .into_iter()
+        .map(|mode| text_width(ui.painter(), mode_name(mode), mode_font()))
+        .fold(0.0, f32::max);
+    (3.0 * (longest.ceil() + 14.0)).max(144.0)
+}
+
+fn mode_font() -> FontId {
+    FontId::new(11.5, theme::semibold())
+}
 
 /// Interrupteur à trois positions OFF | ESSAI | AUTO. Rend la position cliquée.
 pub fn mode_switch(ui: &mut egui::Ui, current: Mode) -> Option<Mode> {
-    let (rect, _) = ui.allocate_exact_size(vec2(SWITCH_WIDTH, SWITCH_HEIGHT), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(switch_width(ui), SWITCH_HEIGHT), Sense::hover());
     let radius = SWITCH_HEIGHT / 2.0;
     ui.painter().rect(rect, radius, theme::RAIL, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
     let segments = [
-        (Mode::Manual, "OFF", theme::OFF_FILL, theme::IVORY, "Pilote coupé pour cet élément : tu gardes la main, il n'envoie rien"),
+        (Mode::Manual, "OFF", theme::OFF_FILL, theme::IVORY, tr!("Pilote coupé pour cet élément : tu gardes la main, il n'envoie rien")),
         (
             Mode::Trial,
-            "ESSAI",
+            mode_name(Mode::Trial),
             theme::TRIAL_FILL,
             theme::AMBER,
-            "Le pilote calcule comme en AUTO et note ce qu'il ferait dans le journal, sans rien envoyer au jeu",
+            tr!("Le pilote calcule comme en AUTO et note ce qu'il ferait dans le journal, sans rien envoyer au jeu"),
         ),
-        (Mode::Auto, "AUTO", theme::AUTO_FILL, theme::GREEN, "Le pilote régule cet élément et envoie ses commandes au jeu"),
+        (Mode::Auto, "AUTO", theme::AUTO_FILL, theme::GREEN, tr!("Le pilote régule cet élément et envoie ses commandes au jeu")),
     ];
     let width = rect.width() / segments.len() as f32;
     let mut clicked = None;
@@ -397,7 +419,7 @@ pub fn mode_switch(ui: &mut egui::Ui, current: Mode) -> Option<Mode> {
         } else {
             theme::MUTED
         };
-        ui.painter().text(zone.center(), Align2::CENTER_CENTER, text, FontId::new(11.5, theme::semibold()), color);
+        ui.painter().text(zone.center(), Align2::CENTER_CENTER, text, mode_font(), color);
         if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint).clicked() {
             clicked = Some(mode);
         }
@@ -414,17 +436,18 @@ pub fn tinted_button(text: &str, fill: Color32, ink: Color32) -> egui::Button<'_
 }
 
 /// Choix entre quelques valeurs, en boutons collés.
-pub fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str, &str)]) {
+pub fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, Text, &str)]) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (option, text, hint) in options {
+            let text = text.shown();
             let on = *value == *option;
-            let button = egui::Button::new(RichText::new(*text).family(theme::medium()).color(if on { theme::GOLD } else { theme::SOFT }))
+            let button = egui::Button::new(RichText::new(text).family(theme::medium()).color(if on { theme::GOLD } else { theme::SOFT }))
                 .fill(if on { theme::GOLD_FILL } else { theme::FIELD })
                 .stroke(Stroke::new(1.0, if on { theme::GOLD_DIM } else { theme::LINE }))
                 .corner_radius(theme::BUTTON_RADIUS);
             let response = ui.add(button);
-            response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *text));
+            response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, text));
             if response.on_hover_text(*hint).clicked() {
                 *value = *option;
             }

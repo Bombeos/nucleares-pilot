@@ -19,6 +19,7 @@ use reqwest::blocking::Client;
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 
+use crate::lang::tr;
 use super::compile::{Built, file_name, files, probe};
 
 /// Page de la dernière version, pour la télécharger à la main.
@@ -74,14 +75,14 @@ pub struct Release {
 impl Release {
     /// Lit la réponse de GitHub. `Ok(None)` : la version n'a pas (encore) de programme à télécharger.
     fn parse(json: &Json) -> Result<Option<Self>, String> {
-        let tag = json["tag_name"].as_str().ok_or("la réponse de GitHub n'indique pas de version")?;
-        let version = Version::parse(tag).ok_or_else(|| format!("numéro de version inattendu : « {tag} »"))?;
+        let tag = json["tag_name"].as_str().ok_or(tr!("la réponse de GitHub n'indique pas de version"))?;
+        let version = Version::parse(tag).ok_or_else(|| tr!("numéro de version inattendu : « {tag} »"))?;
         let assets = json["assets"].as_array().map(Vec::as_slice).unwrap_or_default();
         let Some(asset) = assets.iter().find(|a| a["name"] == ASSET && a["state"] == "uploaded") else { return Ok(None) };
         let sha256 = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:"));
         let (Some(url), Some(size), Some(sha256)) = (asset["browser_download_url"].as_str(), asset["size"].as_u64(), sha256)
         else {
-            return Err(format!("GitHub ne donne pas l'adresse, la taille ou l'empreinte de la version {version}"));
+            return Err(tr!("GitHub ne donne pas l'adresse, la taille ou l'empreinte de la version {version}"));
         };
         Ok(Some(Self { version, url: url.into(), size, sha256: sha256.to_ascii_lowercase() }))
     }
@@ -126,23 +127,23 @@ impl Channel {
             StatusCode::OK => {}
             // Rien n'est encore publié.
             StatusCode::NOT_FOUND => return Ok(None),
-            status => return Err(format!("GitHub a répondu {status}")),
+            status => return Err(tr!("GitHub a répondu {status}")),
         }
         let text = response.text().map_err(|e| network(&e))?;
-        let json = serde_json::from_str(&text).map_err(|e| format!("réponse de GitHub illisible ({e})"))?;
+        let json = serde_json::from_str(&text).map_err(|e| tr!("réponse de GitHub illisible ({e})"))?;
         Ok(Release::parse(&json)?.filter(|release| release.version > self.current))
     }
 
     /// Télécharge `release`, la vérifie et la met à la place du programme en marche, qui continue sous un
     /// autre nom. `progress` reçoit la part déjà téléchargée, en %.
     pub fn install(&mut self, release: &Release, progress: impl FnMut(u8)) -> Result<Built, String> {
-        let place = Place::of(&self.running).ok_or("Le dossier du pilote est introuvable.")?;
+        let place = Place::of(&self.running).ok_or(tr!("Le dossier du pilote est introuvable."))?;
         let incoming = place.file(INCOMING);
         let result = self
             .download(release, &incoming, progress)
             .and_then(|()| check_version(&incoming, release.version))
             .and_then(|()| {
-                place.swap(&self.running, &incoming).map_err(|e| format!("Impossible de remplacer le programme ({e})."))
+                place.swap(&self.running, &incoming).map_err(|e| tr!("Impossible de remplacer le programme ({e})."))
             });
         match result {
             Ok(previous) => {
@@ -158,15 +159,15 @@ impl Channel {
 
     fn download(&self, release: &Release, to: &Path, mut progress: impl FnMut(u8)) -> Result<(), String> {
         if release.size > MAX_SIZE {
-            return Err(format!("Le fichier publié est trop gros pour être le pilote ({} octets).", release.size));
+            return Err(tr!("Le fichier publié est trop gros pour être le pilote ({} octets).", release.size));
         }
-        let interrupted = |why: String| format!("Téléchargement interrompu ({why}).");
+        let interrupted = |why: String| tr!("Téléchargement interrompu ({why}).");
         let mut response = self.http.get(&release.url).send().map_err(|e| interrupted(network(&e)))?;
         if !response.status().is_success() {
-            return Err(interrupted(format!("GitHub a répondu {}", response.status())));
+            return Err(interrupted(tr!("GitHub a répondu {}", response.status())));
         }
         let unwritable =
-            |e: io::Error| format!("Impossible d'écrire dans le dossier du pilote ({e}). Déplace-le par exemple dans tes Documents.");
+            |e: io::Error| tr!("Impossible d'écrire dans le dossier du pilote ({e}). Déplace-le par exemple dans tes Documents.");
         let mut file = File::create(to).map_err(unwritable)?;
         let mut hash = Sha256::new();
         let mut done = 0;
@@ -178,7 +179,7 @@ impl Channel {
             }
             done += read as u64;
             if done > release.size {
-                return Err("Le fichier reçu est plus gros que celui publié sur GitHub.".into());
+                return Err(tr!("Le fichier reçu est plus gros que celui publié sur GitHub.").into());
             }
             hash.update(&buffer[..read]);
             file.write_all(&buffer[..read]).map_err(unwritable)?;
@@ -186,11 +187,11 @@ impl Channel {
         }
         file.sync_all().map_err(unwritable)?;
         if done != release.size {
-            return Err(interrupted(format!("{done} octets reçus sur {}", release.size)));
+            return Err(interrupted(tr!("{done} octets reçus sur {}", release.size)));
         }
         let received: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
         if received != release.sha256 {
-            return Err("Le fichier reçu n'est pas celui publié sur GitHub (empreinte différente).".into());
+            return Err(tr!("Le fichier reçu n'est pas celui publié sur GitHub (empreinte différente).").into());
         }
         Ok(())
     }
@@ -214,7 +215,7 @@ fn check_version(exe: &Path, wanted: Version) -> Result<(), String> {
     if Version::parse(&answer) == Some(wanted) {
         Ok(())
     } else {
-        Err(format!("Le programme téléchargé se dit en version « {answer} » au lieu de {wanted}."))
+        Err(tr!("Le programme téléchargé se dit en version « {answer} » au lieu de {wanted}."))
     }
 }
 
@@ -253,7 +254,7 @@ impl Place {
             .map(|n| self.file(&if n == 1 { PREVIOUS.to_string() } else { format!("{PREVIOUS}-{n}") }))
             // Un ancien programme encore ouvert (mise à jour toute récente) garde son nom.
             .find(|path| fs::remove_file(path).is_ok() || !path.exists())
-            .ok_or_else(|| io::Error::other("trop d'anciennes versions encore ouvertes"))?;
+            .ok_or_else(|| io::Error::other(tr!("trop d'anciennes versions encore ouvertes")))?;
         when_free(|| fs::rename(running, &previous))?;
         if let Err(e) = when_free(|| fs::rename(incoming, &usual)) {
             let _ = when_free(|| fs::rename(&previous, &usual));
@@ -282,11 +283,11 @@ fn when_free<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 
 fn network(error: &reqwest::Error) -> String {
     if error.is_timeout() {
-        "GitHub ne répond pas".into()
+        tr!("GitHub ne répond pas").into()
     } else if error.is_connect() {
-        "GitHub est injoignable".into()
+        tr!("GitHub est injoignable").into()
     } else {
-        format!("erreur réseau : {error}")
+        tr!("erreur réseau : {error}")
     }
 }
 

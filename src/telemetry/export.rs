@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value as Json;
 
+use crate::lang::tr;
 use super::client::{BATCH_GET, GameClient, LIST_VARIABLES};
 use super::values::BatchData;
 
@@ -42,10 +43,10 @@ impl ExportReport {
             .map(|(name, count)| format!("{count} {name}"))
             .collect::<Vec<_>>()
             .join(", ");
-        format!(
+        tr!(
             "Enregistré dans {} : liste ({}), {} valeurs lues, {} fichier(s) annexes",
             self.dir.display(),
-            if sections.is_empty() { "format non reconnu, voir variables_list.txt".to_string() } else { sections },
+            if sections.is_empty() { tr!("format non reconnu, voir variables_list.txt").to_string() } else { sections },
             self.batch.values.len(),
             self.extras_saved.len()
         )
@@ -65,25 +66,25 @@ struct CatalogFile<'a> {
 /// - `batch_snapshot.json` : réponse de `WEBSERVER_BATCH_GET` (mise en forme) ;
 /// - `extra/*` : autres variables spéciales de lecture, si le jeu les connaît.
 pub fn export_all(client: &GameClient, dir: &Path) -> Result<ExportReport, String> {
-    let io_error = |path: &Path, e: std::io::Error| format!("écriture de {} impossible : {e}", path.display());
+    let io_error = |path: &Path, e: std::io::Error| tr!("écriture de {} impossible : {e}", path.display());
     fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
     let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
 
-    let list_raw = client.list_variables().map_err(|e| format!("{LIST_VARIABLES} : {e}"))?;
+    let list_raw = client.list_variables().map_err(|e| tr!("{LIST_VARIABLES} : {e}"))?;
     let path = dir.join("variables_list.txt");
     fs::write(&path, &list_raw).map_err(|e| io_error(&path, e))?;
 
     let catalog = parse_variable_list(&list_raw);
     let catalog_json = serde_json::to_string_pretty(&CatalogFile {
         source: LIST_VARIABLES,
-        note: "Découpage automatique de variables_list.txt (GET = lecture, POST = commande).",
+        note: tr!("Découpage automatique de variables_list.txt (GET = lecture, POST = commande)."),
         sections: &catalog,
     })
     .map_err(|e| e.to_string())?;
     let path = dir.join("variables.json");
     fs::write(&path, catalog_json).map_err(|e| io_error(&path, e))?;
 
-    let (batch_raw, batch) = client.fetch_batch().map_err(|e| format!("{BATCH_GET} : {e}"))?;
+    let (batch_raw, batch) = client.fetch_batch().map_err(|e| tr!("{BATCH_GET} : {e}"))?;
     let path = dir.join("batch_snapshot.json");
     fs::write(&path, pretty_json(&batch_raw)).map_err(|e| io_error(&path, e))?;
 

@@ -2,9 +2,10 @@
 
 use eframe::egui::{self, Align, Layout, Rect, RichText, Sense, Stroke, pos2, vec2};
 
+use crate::lang::tr;
 use super::overview::{self, Notice};
 use super::steady::{self, steady};
-use super::widgets::{self, CARD_MARGIN, GAP, SWITCH_WIDTH};
+use super::widgets::{self, CARD_MARGIN, GAP};
 use super::{pilot_view, theme};
 use crate::control::{PilotReport, Settings, Subsystem};
 
@@ -42,7 +43,8 @@ fn header(ui: &mut egui::Ui, sub: Subsystem, settings: &mut Settings, report: Op
     let inner = rect.shrink(CARD_MARGIN);
     let mode = settings.modes.get(sub);
     overview::emblem(ui, Rect::from_min_size(inner.min, vec2(44.0, 44.0)), sub, mode);
-    let switch = Rect::from_min_size(pos2(inner.right() - SWITCH_WIDTH, inner.top() + 9.0), vec2(SWITCH_WIDTH, 26.0));
+    let switch_width = widgets::switch_width(ui);
+    let switch = Rect::from_min_size(pos2(inner.right() - switch_width, inner.top() + 9.0), vec2(switch_width, 26.0));
     widgets::fixed(ui, "interrupteur", switch, |ui| {
         if let Some(mode) = widgets::mode_switch(ui, mode) {
             settings.modes.set(sub, mode);
@@ -67,26 +69,29 @@ fn columns(ui: &mut egui::Ui, sub: Subsystem, settings: &mut Settings, report: O
     let zones = widgets::two_columns(ui);
     let left = widgets::column(ui, ("mesures", sub.index()), zones.left(), |ui| {
         widgets::card(ui, |ui| {
-            section(ui, "Mesures");
+            section(ui, tr!("Mesures"));
             // Garde sa hauteur un moment quand le contenu rétrécit : en une colonne, les réglages
             // ne remontent pas pour redescendre aussitôt.
             steady(ui, ("page_mesures", sub.index()), |ui| match overview::subsystem_report(report, sub) {
-                Some(rep) => measures(ui, sub, &rep.lines),
+                Some(rep) => {
+                    let lines: Vec<_> = rep.lines.iter().map(|(l, v)| (l.shown().to_string(), v.shown().to_string())).collect();
+                    measures(ui, sub, &lines);
+                }
                 None => {
-                    ui.label(RichText::new("En attente des premières mesures du jeu…").color(theme::MUTED));
+                    ui.label(RichText::new(tr!("En attente des premières mesures du jeu…")).color(theme::MUTED));
                 }
             });
             ui.add_space(10.0);
-            section(ui, "Ce que fait le pilote");
-            ui.add(egui::Label::new(RichText::new(sub.description()).size(13.0).color(theme::SOFT)).wrap());
+            section(ui, tr!("Ce que fait le pilote"));
+            ui.add(egui::Label::new(RichText::new(sub.description().shown()).size(13.0).color(theme::SOFT)).wrap());
         });
     });
     let right = widgets::column(ui, ("reglages", sub.index()), zones.right(left), |ui| {
         widgets::card(ui, |ui| {
-            section(ui, "Réglages");
+            section(ui, tr!("Réglages"));
             pilot_view::setpoints(ui, sub, settings, report);
             ui.add_space(6.0);
-            egui::CollapsingHeader::new(RichText::new("Réglages avancés").family(theme::medium()).color(theme::TEXT))
+            egui::CollapsingHeader::new(RichText::new(tr!("Réglages avancés")).family(theme::medium()).color(theme::TEXT))
                 .id_salt(("avance", sub.index()))
                 .show(ui, |ui| pilot_view::advanced(ui, sub, settings));
         });

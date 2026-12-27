@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use eframe::egui::{self, Color32, RichText};
 
+use crate::lang::tr;
 use super::theme;
 use crate::update::{RELEASE, UpdateState, release};
 
@@ -40,62 +41,62 @@ pub fn banner(ui: &mut egui::Ui, state: &UpdateState, blocker: Option<&str>, not
     match state {
         UpdateState::Unknown | UpdateState::UpToDate => {}
         UpdateState::Published { version } => frame(ui, theme::AMBER, |ui| {
-            if ui.add(button("Mettre à jour")).clicked() {
+            if ui.add(button(tr!("Mettre à jour"))).clicked() {
                 action = Some(Action::Update);
             }
-            if ui.button("Voir les nouveautés").clicked() {
+            if ui.button(tr!("Voir les nouveautés")).clicked() {
                 action = Some(Action::OpenPage(release::LATEST_PAGE));
             }
-            ui.label(strong(format!("La version {version} est sortie.")));
-            ui.label(RichText::new("Le pilote continue pendant le téléchargement, puis redémarre avec les mêmes modes.").color(theme::SOFT));
+            ui.label(strong(tr!("La version {version} est sortie.")));
+            ui.label(RichText::new(tr!("Le pilote continue pendant le téléchargement, puis redémarre avec les mêmes modes.")).color(theme::SOFT));
         }),
         UpdateState::Downloading { version, percent } => frame(ui, theme::BLUE, |ui| {
             ui.spinner();
-            ui.label(strong(format!("Téléchargement de la version {version}… {percent} %.")));
-            ui.label(RichText::new("Le pilote continue de conduire la centrale.").color(theme::SOFT));
+            ui.label(strong(tr!("Téléchargement de la version {version}… {percent} %.")));
+            ui.label(RichText::new(tr!("Le pilote continue de conduire la centrale.")).color(theme::SOFT));
         }),
         UpdateState::Arriving => frame(ui, theme::MUTED, |ui| {
             ui.spinner();
-            ui.label(strong("Le code du pilote est en train de changer…"));
+            ui.label(strong(tr!("Le code du pilote est en train de changer…")));
         }),
         UpdateState::Changed { modified } => frame(ui, theme::AMBER, |ui| {
-            if ui.add(button("Mettre à jour")).clicked() {
+            if ui.add(button(tr!("Mettre à jour"))).clicked() {
                 action = Some(Action::Update);
             }
-            ui.label(strong(format!("Nouvelle version du code ({}).", ago(*modified))));
-            ui.label(RichText::new("Le pilote continue pendant la compilation, puis redémarre avec les mêmes modes.").color(theme::SOFT));
+            ui.label(strong(tr!("Nouvelle version du code ({}).", ago(*modified))));
+            ui.label(RichText::new(tr!("Le pilote continue pendant la compilation, puis redémarre avec les mêmes modes.")).color(theme::SOFT));
         }),
         UpdateState::Compiling { since } => frame(ui, theme::BLUE, |ui| {
             ui.spinner();
-            ui.label(strong(format!("Compilation de la nouvelle version… {} s.", since.elapsed().as_secs())));
-            ui.label(RichText::new("Le pilote continue de conduire la centrale.").color(theme::SOFT));
+            ui.label(strong(tr!("Compilation de la nouvelle version… {} s.", since.elapsed().as_secs())));
+            ui.label(RichText::new(tr!("Le pilote continue de conduire la centrale.")).color(theme::SOFT));
         }),
         UpdateState::Ready { .. } => frame(ui, theme::BLUE, |ui| match blocker {
             Some(alert) => {
-                if ui.add(button("Redémarrer maintenant")).clicked() {
+                if ui.add(button(tr!("Redémarrer maintenant"))).clicked() {
                     action = Some(Action::RestartNow);
                 }
-                ui.label(strong(format!("Nouvelle version prête. Elle démarre à la fin de cette alerte, ou dans une minute au plus : {alert}")));
+                ui.label(strong(tr!("Nouvelle version prête. Elle démarre à la fin de cette alerte, ou dans une minute au plus : {alert}")));
             }
             None => {
                 ui.spinner();
-                ui.label(strong("Redémarrage sur la nouvelle version…"));
+                ui.label(strong(tr!("Redémarrage sur la nouvelle version…")));
             }
         }),
         UpdateState::Failed { message, detail } => frame(ui, theme::RED, |ui| {
-            if ui.button("Réessayer").clicked() {
+            if ui.button(tr!("Réessayer")).clicked() {
                 action = Some(Action::Update);
             }
-            if RELEASE.is_some() && ui.button("Télécharger à la main").clicked() {
+            if RELEASE.is_some() && ui.button(tr!("Télécharger à la main")).clicked() {
                 action = Some(Action::OpenPage(release::LATEST_PAGE));
             }
-            if ui.button("Copier l'erreur").clicked() {
+            if ui.button(tr!("Copier l'erreur")).clicked() {
                 ui.ctx().copy_text(detail.clone());
             }
-            ui.label(RichText::new(format!("Mise à jour ratée. {message}")).color(theme::RED).strong());
-            ui.label(RichText::new("La version actuelle continue normalement.").color(theme::SOFT));
+            ui.label(RichText::new(tr!("Mise à jour ratée. {message}")).color(theme::RED).strong());
+            ui.label(RichText::new(tr!("La version actuelle continue normalement.")).color(theme::SOFT));
             ui.end_row();
-            egui::CollapsingHeader::new("Voir l'erreur (aussi dans data/mise_a_jour.txt)").id_salt("erreur_mise_a_jour").show(ui, |ui| {
+            egui::CollapsingHeader::new(tr!("Voir l'erreur (aussi dans data/mise_a_jour.txt)")).id_salt("erreur_mise_a_jour").show(ui, |ui| {
                 egui::ScrollArea::both().max_height(ERROR_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(detail).monospace()).extend());
                 });
@@ -126,9 +127,9 @@ fn strong(text: impl Into<String>) -> RichText {
 fn ago(time: SystemTime) -> String {
     let seconds = time.elapsed().map_or(0, |age| age.as_secs());
     match seconds {
-        0..60 => "modifiée à l'instant".to_string(),
-        60..3600 => format!("modifiée il y a {} min", seconds / 60),
-        3600..86_400 => format!("modifiée il y a {} h", seconds / 3600),
-        _ => format!("modifiée il y a {} j", seconds / 86_400),
+        0..60 => tr!("modifiée à l'instant").to_string(),
+        60..3600 => tr!("modifiée il y a {} min", seconds / 60),
+        3600..86_400 => tr!("modifiée il y a {} h", seconds / 3600),
+        _ => tr!("modifiée il y a {} j", seconds / 86_400),
     }
 }

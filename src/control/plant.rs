@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use serde_json::Value as Json;
 
+use crate::lang::{Joined, Text, text};
 use crate::telemetry::Value;
 
 pub type Values = BTreeMap<String, Value>;
@@ -54,7 +55,7 @@ pub fn flag(values: &Values, name: &str) -> Option<bool> {
     }
 }
 
-pub fn text<'a>(values: &'a Values, name: &str) -> Option<&'a str> {
+pub fn string<'a>(values: &'a Values, name: &str) -> Option<&'a str> {
     match values.get(name)? {
         Value::Text(t) => Some(t.as_str()),
         _ => None,
@@ -67,7 +68,7 @@ fn status(values: &Values, name: &str) -> Option<i64> {
 
 /// Texte d'une variable, s'il n'est pas vide.
 fn non_empty(values: &Values, name: &str) -> Option<String> {
-    let t = text(values, name)?.trim();
+    let t = string(values, name)?.trim();
     (!t.is_empty() && !t.eq_ignore_ascii_case("null")).then(|| t.to_string())
 }
 
@@ -126,34 +127,34 @@ pub fn pump_parked(status: Option<i64>, ordered: Option<f64>, panel: Option<&Pum
 /// Pourquoi une pompe de circulation ne tourne pas, d'après le tableau des pompes et la vitesse
 /// demandée (lue dans le jeu). Le jeu met « EnergySufficent » à faux dès qu'une pompe ne tourne pas
 /// (interrupteur sur arrêt ou 0 % demandé) : seul « Active » vrai sans courant dit une vraie coupure.
-pub fn pump_off_reason(panel: Option<&PumpPanelState>, ordered: Option<f64>) -> &'static str {
+pub fn pump_off_reason(panel: Option<&PumpPanelState>, ordered: Option<f64>) -> Text {
     match panel {
-        Some(p) if p.destroyed == Some(true) => "détruite",
-        Some(p) if p.construction == Some(true) => "en construction",
-        Some(p) if p.flooded == Some(true) => "noyée",
-        Some(p) if p.maintenance == Some(true) => "en maintenance",
+        Some(p) if p.destroyed == Some(true) => text!("détruite"),
+        Some(p) if p.construction == Some(true) => text!("en construction"),
+        Some(p) if p.flooded == Some(true) => text!("noyée"),
+        Some(p) if p.maintenance == Some(true) => text!("en maintenance"),
         _ if ordered.is_some_and(|o| o < PUMP_MIN_ORDER) => {
-            "à 0 % : le jeu l'affiche arrêtée tant qu'on ne lui demande pas au moins 1 %, elle repart d'elle-même dès qu'on lui redonne de la vitesse"
+            text!("à 0 % : le jeu l'affiche arrêtée tant qu'on ne lui demande pas au moins 1 %, elle repart d'elle-même dès qu'on lui redonne de la vitesse")
         }
         Some(p) if p.active == Some(true) && p.energy == Some(false) => {
-            "sans courant (vérifie l'alimentation électrique de la salle des pompes)"
+            text!("sans courant (vérifie l'alimentation électrique de la salle des pompes)")
         }
         _ => {
-            "interrupteur sur arrêt (ou pas de courant) : allume-la toi-même sur le panneau des pompes de circulation (le pilote ne peut pas, l'API ne règle que sa vitesse)"
+            text!("interrupteur sur arrêt (ou pas de courant) : allume-la toi-même sur le panneau des pompes de circulation (le pilote ne peut pas, l'API ne règle que sa vitesse)")
         }
     }
 }
 
 /// Version courte de [`pump_off_reason`].
-pub fn pump_off_short(panel: Option<&PumpPanelState>, ordered: Option<f64>) -> &'static str {
+pub fn pump_off_short(panel: Option<&PumpPanelState>, ordered: Option<f64>) -> Text {
     match panel {
-        Some(p) if p.destroyed == Some(true) => "détruite",
-        Some(p) if p.construction == Some(true) => "en construction",
-        Some(p) if p.flooded == Some(true) => "noyée",
-        Some(p) if p.maintenance == Some(true) => "en maintenance",
-        _ if ordered.is_some_and(|o| o < PUMP_MIN_ORDER) => "à 0 %",
-        Some(p) if p.active == Some(true) && p.energy == Some(false) => "sans courant",
-        _ => "interrupteur sur arrêt ou sans courant",
+        Some(p) if p.destroyed == Some(true) => text!("détruite"),
+        Some(p) if p.construction == Some(true) => text!("en construction"),
+        Some(p) if p.flooded == Some(true) => text!("noyée"),
+        Some(p) if p.maintenance == Some(true) => text!("en maintenance"),
+        _ if ordered.is_some_and(|o| o < PUMP_MIN_ORDER) => text!("à 0 %"),
+        Some(p) if p.active == Some(true) && p.energy == Some(false) => text!("sans courant"),
+        _ => text!("interrupteur sur arrêt ou sans courant"),
     }
 }
 
@@ -187,7 +188,7 @@ impl PrimaryPump {
     }
 
     /// Pourquoi elle ne tourne pas (voir [`pump_off_reason`]).
-    pub fn off_reason(&self) -> &'static str {
+    pub fn off_reason(&self) -> Text {
         pump_off_reason(self.panel.as_ref(), self.ordered)
     }
 }
@@ -202,7 +203,7 @@ pub struct SteamLoop {
     /// ([`LoopTracker`]).
     pub in_service: bool,
     /// Ce qui montre que le circuit est en service (pour l'affichage).
-    pub service_reason: Option<&'static str>,
+    pub service_reason: Option<Text>,
     /// COOLANT_SEC_CIRCULATION_PUMP_x_STATUS : 0 arrêtée (interrupteur, courant, ou 0 % demandé…),
     /// 1 en montée, 2 à sa vitesse, 3 maintenance, 4 absente, 6 surcharge.
     pub pump_status: Option<i64>,
@@ -268,12 +269,12 @@ impl SteamLoop {
     }
 
     /// Pourquoi la pompe secondaire ne tourne pas (voir [`pump_off_reason`]).
-    pub fn pump_off_reason(&self) -> &'static str {
+    pub fn pump_off_reason(&self) -> Text {
         pump_off_reason(self.pump_panel.as_ref(), self.pump_ordered)
     }
 
     /// Version courte de [`Self::pump_off_reason`].
-    pub fn pump_off_short(&self) -> &'static str {
+    pub fn pump_off_short(&self) -> Text {
         pump_off_short(self.pump_panel.as_ref(), self.pump_ordered)
     }
 }
@@ -405,14 +406,14 @@ impl BankState {
         matches!(self.situation, Some(Self::CONNECTED | Self::DISCONNECTED))
     }
 
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> Text {
         match self.situation {
-            Some(Self::CONNECTED) => "branché",
-            Some(Self::DESTROYED) => "détruit",
-            Some(Self::DISCONNECTED) => "débranché",
-            Some(Self::ABSENT_OR_OFF) => "absent (ou réseau interne à l'arrêt)",
-            Some(_) => "état inconnu",
-            None => "état illisible",
+            Some(Self::CONNECTED) => text!("branché"),
+            Some(Self::DESTROYED) => text!("détruit"),
+            Some(Self::DISCONNECTED) => text!("débranché"),
+            Some(Self::ABSENT_OR_OFF) => text!("absent (ou réseau interne à l'arrêt)"),
+            Some(_) => text!("état inconnu"),
+            None => text!("état illisible"),
         }
     }
 }
@@ -529,10 +530,10 @@ impl LoopTracker {
             } else if *parked_on {
                 *last = Some(clock);
                 l.in_service = true;
-                l.service_reason = Some("pompe secondaire à 0 %, prête à repartir");
+                l.service_reason = Some(text!("pompe secondaire à 0 %, prête à repartir"));
             } else if last.is_some_and(|t| clock - t < LOOP_HOLD_S) {
                 l.in_service = true;
-                l.service_reason = Some("vient de s'arrêter");
+                l.service_reason = Some(text!("vient de s'arrêter"));
             }
         }
     }
@@ -694,7 +695,7 @@ impl Plant {
             core_high_steam: flag(values, "CORE_HIGH_STEAM_PRESENT").unwrap_or(false),
             core_integrity: num(values, "CORE_INTEGRITY"),
             core_ready_for_start: flag(values, "CORE_READY_FOR_START"),
-            game_alarms: text(values, "ALARMS_ACTIVE").map(parse_alarms).unwrap_or_default(),
+            game_alarms: string(values, "ALARMS_ACTIVE").map(parse_alarms).unwrap_or_default(),
             rods_status: non_empty(values, "RODS_STATUS"),
             rods_deformed: non_empty(values, "RODS_DEFORMED"),
             rods_slowed_hot: flag(values, "RODS_MOVEMENT_SPEED_DECREASED_HIGH_TEMPERATURE").unwrap_or(false),
@@ -744,7 +745,7 @@ impl Plant {
                 circ_speed: num(values, "CONDENSER_CIRCULATION_PUMP_SPEED"),
                 circ_overload: flag(values, "CONDENSER_CIRCULATION_PUMP_OVERLOAD_STATUS").unwrap_or(false),
                 vacuum_pump_active: flag(values, "CONDENSER_VACUUM_PUMP_ACTIVE"),
-                vacuum_pump_mode: text(values, "CONDENSER_VACUUM_PUMP_MODE").map(str::to_string),
+                vacuum_pump_mode: string(values, "CONDENSER_VACUUM_PUMP_MODE").map(str::to_string),
                 makeup_switch: flag(values, "FREIGHT_PUMP_CONDENSER_SWITCH"),
                 ejector_operational_ordered: num(values, "STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE_ORDERED"),
                 circ_active: flag(values, "CONDENSER_CIRCULATION_PUMP_ACTIVE"),
@@ -762,32 +763,32 @@ impl Plant {
         for i in 0..LOOPS {
             let reason = plant.loop_activity(i);
             let l = &mut plant.loops[i];
-            l.service_reason = reason;
+            l.service_reason = reason.clone();
             l.in_service = l.installed && reason.is_some();
         }
         plant
     }
 
     /// Ce qui montre, à cet instant, qu'un circuit est en service ; `None` s'il est à l'arrêt.
-    pub fn loop_activity(&self, i: usize) -> Option<&'static str> {
+    pub fn loop_activity(&self, i: usize) -> Option<Text> {
         let l = &self.loops[i];
         if self.primary[i].installed && self.primary[i].running() {
-            Some("pompe primaire en marche")
+            Some(text!("pompe primaire en marche"))
         } else if l.pump_running() {
-            Some("pompe secondaire en marche")
+            Some(text!("pompe secondaire en marche"))
         } else if l.generator_kw.is_some_and(|kw| kw > 1000.0) || l.rpm.is_some_and(|r| r > 100.0) {
-            Some("turbine en marche")
+            Some(text!("turbine en marche"))
         } else if l.sg_pressure.is_some_and(|p| p > LOOP_STEAM_BAR) {
-            Some("GV sous pression")
+            Some(text!("GV sous pression"))
         } else {
             None
         }
     }
 
     /// Numéros (1 à 3) des circuits en service, pour l'affichage.
-    pub fn loops_in_service_text(&self) -> String {
-        let list: Vec<String> = (0..LOOPS).filter(|&i| self.loops[i].in_service).map(|i| (i + 1).to_string()).collect();
-        if list.is_empty() { "aucun".to_string() } else { list.join(", ") }
+    pub fn loops_in_service_text(&self) -> Text {
+        let list: Vec<Text> = (0..LOOPS).filter(|&i| self.loops[i].in_service).map(|i| Text::raw((i + 1).to_string())).collect();
+        if list.is_empty() { text!("aucun") } else { list.joined(", ") }
     }
 
     /// Convertit une extraction (%) en position à envoyer au jeu.

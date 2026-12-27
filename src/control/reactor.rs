@@ -46,6 +46,7 @@
 //! Toutes les positions sont exprimées en % d'extraction (0 = barres enfoncées à fond). Dans le
 //! jeu, 100 % = barres enfoncées : 40 % d'extraction = 60 % d'insertion affichée par le jeu.
 
+use crate::lang::{Joined, Text, text};
 use super::core_model::{Chemistry, CoreView};
 use super::phase::{Phase, PhaseInfo, SHUTDOWN_EXTRACTION};
 use super::plant::{Plant, pump_running};
@@ -129,11 +130,11 @@ pub enum CoreProgram {
 }
 
 impl CoreProgram {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            CoreProgram::Shutdown => "Arrêt",
-            CoreProgram::Run => "Démarrage et production",
-            CoreProgram::Stop => "Mise à l'arrêt",
+            CoreProgram::Shutdown => text!("Arrêt"),
+            CoreProgram::Run => text!("Démarrage et production"),
+            CoreProgram::Stop => text!("Mise à l'arrêt"),
         }
     }
 }
@@ -158,15 +159,15 @@ enum Step {
 }
 
 impl Step {
-    fn label(self) -> &'static str {
+    fn label(self) -> Text {
         match self {
-            Step::Idle => "à l'arrêt, en attente de ton ordre",
-            Step::Checks => "vérifications avant de sortir les barres",
-            Step::Approach => "approche de la criticité",
-            Step::HeatUp => "montée en température",
-            Step::Regulate => "maintien de la température (la puissance suit les turbines)",
-            Step::PowerDown => "baisse progressive de la température",
-            Step::FinalInsertion => "insertion de toutes les barres",
+            Step::Idle => text!("à l'arrêt, en attente de ton ordre"),
+            Step::Checks => text!("vérifications avant de sortir les barres"),
+            Step::Approach => text!("approche de la criticité"),
+            Step::HeatUp => text!("montée en température"),
+            Step::Regulate => text!("maintien de la température (la puissance suit les turbines)"),
+            Step::PowerDown => text!("baisse progressive de la température"),
+            Step::FinalInsertion => text!("insertion de toutes les barres"),
         }
     }
 
@@ -238,7 +239,7 @@ pub struct RodsLoop {
     fast_heat: DriftWatch,
     at_floor: DriftWatch,
     /// Événement à signaler : niveau, message, heure de fin (horloge du pilote).
-    note: Option<(Level, String, f64)>,
+    note: Option<(Level, Text, f64)>,
 }
 
 impl Default for RodsLoop {
@@ -298,7 +299,7 @@ impl RodsLoop {
         request.order
     }
 
-    fn notify(&mut self, level: Level, message: impl Into<String>, clock: f64) {
+    fn notify(&mut self, level: Level, message: impl Into<Text>, clock: f64) {
         self.note = Some((level, message.into(), clock + NOTE_S));
     }
 
@@ -338,16 +339,16 @@ impl RodsLoop {
 
         if !active {
             self.program = None;
-            rep.line("Température cœur", format!("{} (cible {:.0} °C)", show(p.core_temp, 1, "°C"), s.target_temp));
-            rep.line("Barres", rods_text(p, inserted_100));
+            rep.line(text!("Température cœur"), text!("{} (cible {:.0} °C)", show(p.core_temp, 1, "°C"), s.target_temp));
+            rep.line(text!("Barres"), rods_text(p, inserted_100));
             model_lines(ctx, &mut rep);
             self.apply_safety_only(ctx, ov, &mut rep, LoopState::Manual);
             return rep;
         }
         let (Some(temp), Some(ext)) = (p.core_temp, p.rods_extraction) else {
-            rep.line("Température cœur", format!("{} (cible {:.0} °C)", show(p.core_temp, 1, "°C"), s.target_temp));
-            rep.line("Barres", rods_text(p, inserted_100));
-            rep.state = LoopState::Waiting("température du cœur ou position des barres illisible".into());
+            rep.line(text!("Température cœur"), text!("{} (cible {:.0} °C)", show(p.core_temp, 1, "°C"), s.target_temp));
+            rep.line(text!("Barres"), rods_text(p, inserted_100));
+            rep.state = LoopState::Waiting(text!("température du cœur ou position des barres illisible"));
             return rep;
         };
 
@@ -391,15 +392,15 @@ impl RodsLoop {
                     self.goto(Step::Idle, temp, ext);
                     self.notify(
                         Level::Warning,
-                        "Réacteur arrêté sans ordre du pilote (SCRAM, sécurité ou barres enfoncées à la main) : il ne \
-                         redémarre pas seul. Appuie sur « Démarrer le réacteur » quand tout est prêt.",
+                        text!("Réacteur arrêté sans ordre du pilote (SCRAM, sécurité ou barres enfoncées à la main) : il ne \
+                         redémarre pas seul. Appuie sur « Démarrer le réacteur » quand tout est prêt."),
                         clock,
                     );
                 }
                 CoreProgram::Stop => {
                     program = CoreProgram::Shutdown;
                     self.goto(Step::Idle, temp, ext);
-                    self.notify(Level::Info, "Mise à l'arrêt terminée : toutes les barres sont enfoncées", clock);
+                    self.notify(Level::Info, text!("Mise à l'arrêt terminée : toutes les barres sont enfoncées"), clock);
                 }
                 _ => {}
             }
@@ -407,7 +408,7 @@ impl RodsLoop {
             // Le joueur a sorti les barres lui-même : c'est un démarrage, le pilote prend la suite.
             program = CoreProgram::Run;
             self.goto(run_step(phase), temp, ext);
-            self.notify(Level::Info, "Barres sorties à la main : le pilote prend la suite du démarrage", clock);
+            self.notify(Level::Info, text!("Barres sorties à la main : le pilote prend la suite du démarrage"), clock);
         }
         self.program = Some(program);
 
@@ -421,33 +422,33 @@ impl RodsLoop {
             self.goto(Step::HeatUp, temp, ext);
         }
 
-        rep.line("Programme", format!("{} : {}", program.label(), self.step.label()));
+        rep.line(text!("Programme"), text!("{} : {}", program.label(), self.step.label()));
         if matches!(self.step, Step::Idle | Step::Checks | Step::Approach | Step::HeatUp) {
             let t = settings.startup();
             rep.line(
-                "Profil de démarrage",
-                format!("{} : chauffe à {:.2} °C/s, approche fine à {:.2} %/s", t.profile.label(), t.heatup_rate, t.approach_rate),
+                text!("Profil de démarrage"),
+                text!("{} : chauffe à {:.2} °C/s, approche fine à {:.2} %/s", t.profile.label(), t.heatup_rate, t.approach_rate),
             );
         }
-        rep.line("Température cœur", format!("{temp:.1} °C (cible {:.0} °C, {})", s.target_temp, show(ctx.temp_rate, 2, "°C/s")));
-        rep.line("Barres", rods_text(p, inserted_100));
+        rep.line(text!("Température cœur"), text!("{temp:.1} °C (cible {:.0} °C, {})", s.target_temp, show(ctx.temp_rate, 2, "°C/s")));
+        rep.line(text!("Barres"), rods_text(p, inserted_100));
 
         match self.step {
             Step::Idle => {
-                let reason = "réacteur à l'arrêt : appuie sur « Démarrer le réacteur » (ou sors toi-même les barres, \
-                              le pilote prendra la suite)";
+                let reason = text!("réacteur à l'arrêt : appuie sur « Démarrer le réacteur » (ou sors toi-même les barres, \
+                              le pilote prendra la suite)");
                 if let Some(ready) = p.core_ready_for_start {
-                    rep.line("Prêt au démarrage (jeu)", if ready { "oui" } else { "non" });
+                    rep.line(text!("Prêt au démarrage (jeu)"), if ready { text!("oui") } else { text!("non") });
                 }
                 self.apply_safety_only(ctx, ov, &mut rep, LoopState::Waiting(reason.into()));
             }
             Step::Checks => {
                 let blockers = self.blockers(ctx, ov, true);
-                rep.line("Avant de sortir les barres", blockers.join(" ; "));
+                rep.line(text!("Avant de sortir les barres"), blockers.joined(" ; "));
                 if let Some(ready) = p.core_ready_for_start {
-                    rep.line("Prêt au démarrage (jeu)", if ready { "oui" } else { "non" });
+                    rep.line(text!("Prêt au démarrage (jeu)"), if ready { text!("oui") } else { text!("non") });
                 }
-                self.apply_safety_only(ctx, ov, &mut rep, LoopState::Waiting(blockers.join(" ; ")));
+                self.apply_safety_only(ctx, ov, &mut rep, LoopState::Waiting(blockers.joined(" ; ")));
             }
             Step::Approach => self.approach(ctx, ext, ov, &mut rep),
             Step::HeatUp | Step::Regulate | Step::PowerDown => self.regulate(ctx, phase, temp, ext, ov, &mut rep),
@@ -455,7 +456,7 @@ impl RodsLoop {
                 let game = Plant::extraction_to_game(0.0, inserted_100);
                 ctx.out.number(Subsystem::Rods, RODS_VAR, game, 0.1, clock);
                 self.last_cmd = Some(0.0);
-                rep.line("Ordre envoyé", format!("{} (toutes les barres)", pos_text(0.0, inserted_100)));
+                rep.line(text!("Ordre envoyé"), text!("{} (toutes les barres)", pos_text(0.0, inserted_100)));
                 rep.state = LoopState::Active;
             }
         }
@@ -464,7 +465,7 @@ impl RodsLoop {
         if let Some((level, message, until)) = self.note.clone() {
             if clock <= until {
                 ctx.alert(level, Subsystem::Rods, message.clone());
-                rep.line("Dernier événement", message);
+                rep.line(text!("Dernier événement"), message);
             } else {
                 self.note = None;
             }
@@ -474,19 +475,19 @@ impl RodsLoop {
 
     /// Ce qui empêche de sortir les barres pour démarrer. `before_start` : vérifications faites
     /// avant le premier retrait (dose de bore).
-    fn blockers(&self, ctx: &Ctx, ov: &Overrides, before_start: bool) -> Vec<String> {
+    fn blockers(&self, ctx: &Ctx, ov: &Overrides, before_start: bool) -> Vec<Text> {
         let settings = ctx.settings;
         let p = ctx.plant;
         let mut out = Vec::new();
         if ov.rods_max_extraction.is_some() {
-            out.push("sécurité active (cœur trop chaud ou qui chauffe trop vite)".to_string());
+            out.push(text!("sécurité active (cœur trop chaud ou qui chauffe trop vite)"));
         }
         if settings.rods.require_primary_pumps {
             let installed: Vec<_> = p.primary.iter().filter(|pump| pump.installed).collect();
             // Allumée à 0 % ne refroidit rien : la vitesse, quand elle est lue, fait foi.
             let running = installed.iter().any(|pump| pump.speed.map_or(pump.status.is_some_and(pump_running), |v| v > 1.0));
             if !installed.is_empty() && !running {
-                out.push("aucune pompe primaire en marche : démarre-les d'abord (le cœur doit être refroidi avant de diverger)".to_string());
+                out.push(text!("aucune pompe primaire en marche : démarre-les d'abord (le cœur doit être refroidi avant de diverger)"));
             }
         }
         // Procédure du jeu : GV des circuits en service remplis (60 %) par leur pompe secondaire, et
@@ -502,20 +503,20 @@ impl RodsLoop {
                 // de la vitesse.
                 let parked = l.pump_parked();
                 if !l.pump_running() && l.pump_status.is_some() && !parked {
-                    out.push(format!(
+                    out.push(text!(
                         "pompe secondaire {n} arrêtée ({}) : allume-la, le GV {n} doit être rempli",
                         l.pump_off_short()
                     ));
                 } else if let Some(level) = p.sg_level(i, sg.capacity)
                     && level < sg.ready_level
                 {
-                    let how = if parked { "pompe secondaire à 0 %" } else { "il se remplit" };
-                    out.push(format!("GV {n} à {level:.0} %, il en faut {:.0} % ({how})", sg.ready_level));
+                    let how = if parked { text!("pompe secondaire à 0 %") } else { text!("il se remplit") };
+                    out.push(text!("GV {n} à {level:.0} %, il en faut {:.0} % ({how})", sg.ready_level));
                 }
             }
             let c = &p.condenser;
             if p.loops.iter().any(|l| l.in_service) && c.circ_active.or(c.circ_switch) == Some(false) {
-                out.push("pompe de circulation du condenseur arrêtée (eau de refroidissement d'abord)".to_string());
+                out.push(text!("pompe de circulation du condenseur arrêtée (eau de refroidissement d'abord)"));
             }
         }
         let b = &settings.boron;
@@ -523,8 +524,8 @@ impl RodsLoop {
             let target = b.shutdown_ppm.min(b.max_ppm);
             match p.boron_ppm {
                 Some(ppm) if ppm >= target - b.shutdown_band.max(1.0) && p.boron_dosage_ordered.is_none_or(|d| d <= 0.0) => {}
-                Some(ppm) => out.push(format!("dose de bore en préparation ({ppm:.0} → {target:.0} ppm)")),
-                None => out.push("concentration de bore illisible".to_string()),
+                Some(ppm) => out.push(text!("dose de bore en préparation ({ppm:.0} → {target:.0} ppm)")),
+                None => out.push(text!("concentration de bore illisible")),
             }
         }
         out
@@ -617,57 +618,57 @@ impl RodsLoop {
                 _ => ext >= top - 0.1,
             };
         let progress = match a.stage {
-            Stage::Fast => format!(
+            Stage::Fast => text!(
                 "sortie rapide jusqu'à {} (allumage prévu à {}, marge {:.1} %)",
                 pos_text(a.fast_target, inserted_100),
                 pos_text(core.onset, inserted_100),
                 margin
             ),
-            Stage::Fine if a.cmd >= core.onset + FINE_WINDOW => format!(
+            Stage::Fine if a.cmd >= core.onset + FINE_WINDOW => text!(
                 "le cœur ne s'est pas allumé à la position prévue ({}) : approche plus rapide ({:.2} %/s), le modèle se corrige",
                 pos_text(core.onset, inserted_100),
                 5.0 * tuning.approach_rate
             ),
-            Stage::Fine => format!(
+            Stage::Fine => text!(
                 "approche fine à {:.2} %/s jusqu'à ce que le jeu annonce de la chaleur (allumage prévu à {})",
                 tuning.approach_rate,
                 pos_text(core.onset, inserted_100)
             ),
             Stage::Steps => match a.settle_until {
-                None => format!("sans CORE_FACTOR : palier n° {} vers {}", a.count, pos_text(a.target, inserted_100)),
+                None => text!("sans CORE_FACTOR : palier n° {} vers {}", a.count, pos_text(a.target, inserted_100)),
                 Some(until) if clock < until => {
-                    format!("sans CORE_FACTOR : palier n° {} atteint, on observe le cœur encore {:.0} s", a.count, until - clock)
+                    text!("sans CORE_FACTOR : palier n° {} atteint, on observe le cœur encore {:.0} s", a.count, until - clock)
                 }
-                Some(_) => format!("barres au maximum permis ({}), le cœur ne chauffe pas encore", pos_text(top, inserted_100)),
+                Some(_) => text!("barres au maximum permis ({}), le cœur ne chauffe pas encore", pos_text(top, inserted_100)),
             },
         };
-        rep.line("Approche", progress);
-        rep.line("Ordre envoyé", pos_text(cmd, inserted_100));
+        rep.line(text!("Approche"), progress);
+        rep.line(text!("Ordre envoyé"), pos_text(cmd, inserted_100));
         rep.line(
-            "Fin de l'approche",
+            text!("Fin de l'approche"),
             if has_factor {
-                "dès que le jeu annonce de la chaleur (CORE_FACTOR > 0) : la montée en température prend le relais".to_string()
+                text!("dès que le jeu annonce de la chaleur (CORE_FACTOR > 0) : la montée en température prend le relais")
             } else {
-                format!("quand le cœur chauffe de plus de {:.2} °C/s : la montée en température prend le relais", settings.phase.heating_rate)
+                text!("quand le cœur chauffe de plus de {:.2} °C/s : la montée en température prend le relais", settings.phase.heating_rate)
             },
         );
         if at_top {
             if settings.modes.is_auto(Subsystem::Boron) {
-                rep.line("Bore", "le bore dilue peu à peu pour atteindre la criticité (voir sa carte)");
+                rep.line(text!("Bore"), text!("le bore dilue peu à peu pour atteindre la criticité (voir sa carte)"));
             } else {
                 ctx.alert(
                     Level::Info,
                     Subsystem::Rods,
-                    "Barres sorties au maximum et cœur qui ne chauffe pas : il faut diluer le bore (ou passer le bore en AUTO)",
+                    text!("Barres sorties au maximum et cœur qui ne chauffe pas : il faut diluer le bore (ou passer le bore en AUTO)"),
                 );
             }
         }
         if p.criticality.is_some() && !has_factor {
-            rep.line("Criticité (jeu)", show(p.criticality, 2, ""));
+            rep.line(text!("Criticité (jeu)"), show(p.criticality, 2, ""));
         }
-        rep.state = if blockers.is_empty() { LoopState::Active } else { LoopState::Waiting(blockers.join(" ; ")) };
+        rep.state = if blockers.is_empty() { LoopState::Active } else { LoopState::Waiting(blockers.joined(" ; ")) };
         if let Some(cap) = ov.rods_max_extraction {
-            rep.state = LoopState::Forced(format!("sécurité : extraction limitée à {cap:.0} %"));
+            rep.state = LoopState::Forced(text!("sécurité : extraction limitée à {cap:.0} %"));
         }
     }
 
@@ -767,10 +768,10 @@ impl RodsLoop {
             Some(out) if (out - equivalent).abs() > 1e-9 => self.pid.track(equivalent),
             Some(_) => {}
         }
-        let what = if heating { "vitesse de chauffe" } else { "température" };
+        let what = if heating { text!("vitesse de chauffe") } else { text!("température") };
         rep.line(
-            "Gains",
-            format!(
+            text!("Gains"),
+            text!(
                 "{what} : kp {} ki {} kd {} (chaleur demandée, CORE_FACTOR ; {} par % de barres)",
                 short(gains.kp),
                 short(gains.ki),
@@ -785,7 +786,7 @@ impl RodsLoop {
             let wanted = (heatup_rate + (sp - temp) / CATCH_UP_S)
                 .min((s.target_temp - temp) / LANDING_S)
                 .clamp_safe(-heatup_rate, 2.0 * heatup_rate);
-            rep.line("Vitesse de chauffe", format!("{rate:+.2} °C/s (visée {wanted:+.2} °C/s)"));
+            rep.line(text!("Vitesse de chauffe"), text!("{rate:+.2} °C/s (visée {wanted:+.2} °C/s)"));
             self.pid.update(wanted, rate, ctx.dt)
         } else {
             // Zone morte : l'écart compte à partir de `temp_deadband` (sans saut à la frontière).
@@ -806,13 +807,13 @@ impl RodsLoop {
         {
             want = cap;
             self.pid.track(core.signed_factor_at(cap));
-            rep.state = LoopState::Forced(format!("sécurité : extraction limitée à {cap:.0} %"));
+            rep.state = LoopState::Forced(text!("sécurité : extraction limitée à {cap:.0} %"));
         }
         self.want = Some(want);
         // Zone morte des barres, resserrée à faible puissance : 0,1 % de barres y pèse autant que
         // toute la chaleur demandée (0,07 de CORE_FACTOR à 700 ppm pour 0,05 tenus à chaud).
         let deadband = (REL_DEADBAND * demand.max(MIN_LIT) / core.slope.max(0.05)).min(s.rod_deadband);
-        rep.line("Zone morte", format!("{deadband:.2} % de barres, {:.1} °C de température", s.temp_deadband));
+        rep.line(text!("Zone morte"), text!("{deadband:.2} % de barres, {:.1} °C de température", s.temp_deadband));
         let mut out = self.rod_order(want, s, deadband, clock, max_withdrawal(ctx));
         if let Some(cap) = ov.rods_max_extraction
             && out > cap
@@ -824,39 +825,39 @@ impl RodsLoop {
         ctx.out.number(Subsystem::Rods, RODS_VAR, game, 0.01, clock);
 
         let course = if (sp - target).abs() < 0.05 {
-            format!("{sp:.1} °C")
+            text!("{sp:.1} °C")
         } else if waits {
-            format!("{sp:.1} °C → {target:.0} °C (la rampe attend le cœur)")
+            text!("{sp:.1} °C → {target:.0} °C (la rampe attend le cœur)")
         } else {
-            format!("{sp:.1} °C → {target:.0} °C à {rate:.2} °C/s")
+            text!("{sp:.1} °C → {target:.0} °C à {rate:.2} °C/s")
         };
-        rep.line("Consigne effective", course);
+        rep.line(text!("Consigne effective"), course);
         rep.line(
-            "Chaleur demandée",
-            format!("{} (le jeu donne {})", short3(demand.max(0.0)), show(core.factor, 3, "")),
+            text!("Chaleur demandée"),
+            text!("{} (le jeu donne {})", short3(demand.max(0.0)), show(core.factor, 3, "")),
         );
         rep.line(
-            "Ordre envoyé",
+            text!("Ordre envoyé"),
             if inserted_100 {
-                format!("insertion {game:.2} % (voulue {:.2} %)", 100.0 - want)
+                text!("insertion {game:.2} % (voulue {:.2} %)", 100.0 - want)
             } else {
-                format!("{out:.2} % de sortie (voulue {want:.2} %)")
+                text!("{out:.2} % de sortie (voulue {want:.2} %)")
             },
         );
 
         if self.drift.check((temp - sp).abs() > s.drift_alert, clock, 30.0) {
-            ctx.alert(Level::Warning, Subsystem::Rods, format!("Cœur loin de sa consigne : {temp:.0} °C pour {sp:.0} °C"));
+            ctx.alert(Level::Warning, Subsystem::Rods, text!("Cœur loin de sa consigne : {temp:.0} °C pour {sp:.0} °C"));
         }
         if want <= floor + 0.5 && rods_out_of_reach(settings, p, ctx.temp_rate, core) {
             let what = if settings.modes.is_auto(Subsystem::Boron) {
-                "borication d'urgence en cours (voir la carte du bore)".to_string()
+                text!("borication d'urgence en cours (voir la carte du bore)")
             } else {
-                "passe le bore en AUTO ou injecte du bore à la main".to_string()
+                text!("passe le bore en AUTO ou injecte du bore à la main")
             };
             ctx.alert(
                 Level::Critical,
                 Subsystem::Rods,
-                format!(
+                text!(
                     "Barres au plancher ({}) et le cœur chauffe encore ({temp:.0} °C, {}) : {what} ; sécurité à {:.0} °C, SCRAM à {:.0} °C",
                     pos_text(floor, inserted_100),
                     show(ctx.temp_rate, 2, "°C/s"),
@@ -869,7 +870,7 @@ impl RodsLoop {
             ctx.alert(
                 Level::Info,
                 Subsystem::Rods,
-                "Barres sorties au maximum : il faut diluer le bore (ou attendre la baisse du xénon)",
+                text!("Barres sorties au maximum : il faut diluer le bore (ou attendre la baisse du xénon)"),
             );
         }
         match self.step {
@@ -880,7 +881,7 @@ impl RodsLoop {
                     ctx.alert(
                         Level::Warning,
                         Subsystem::Rods,
-                        format!("Le cœur chauffe plus vite que prévu : {rate:+.2} °C/s pour {heatup_rate:.2} °C/s visés"),
+                        text!("Le cœur chauffe plus vite que prévu : {rate:+.2} °C/s pour {heatup_rate:.2} °C/s visés"),
                     );
                 }
                 // Le maintien de la température prend le relais, sans à-coup : à la cible, ou dès la
@@ -910,7 +911,7 @@ impl RodsLoop {
                 let game = Plant::extraction_to_game(cap, ctx.settings.commands.rods_100_is_inserted);
                 ctx.out.number(Subsystem::Safety, RODS_VAR, game, 0.1, ctx.clock);
             }
-            rep.state = LoopState::Forced(format!("sécurité : extraction limitée à {cap:.0} %"));
+            rep.state = LoopState::Forced(text!("sécurité : extraction limitée à {cap:.0} %"));
         }
     }
 }
@@ -921,12 +922,12 @@ fn model_lines(ctx: &Ctx, rep: &mut SubsystemReport) {
     let core = ctx.core;
     let settings = ctx.settings;
     let inserted_100 = settings.commands.rods_100_is_inserted;
-    let origin = if core.learned { "appris" } else { "valeur de départ, pas encore vérifiée sur ce cœur" };
-    rep.line("Le cœur s'allume à", format!("{} ({origin})", pos_text(core.onset, inserted_100)));
+    let origin = if core.learned { text!("appris") } else { text!("valeur de départ, pas encore vérifiée sur ce cœur") };
+    rep.line(text!("Le cœur s'allume à"), text!("{} ({origin})", pos_text(core.onset, inserted_100)));
     let c = &core.chemistry;
     rep.line(
-        "Sensibilité des barres",
-        format!(
+        text!("Sensibilité des barres"),
+        text!(
             "{} de CORE_FACTOR par % ({:.0} ppm de bore, xénon {:.2} %, iode {:.2} % : {:.0} % de l'effet sans chimie)",
             short3(core.slope),
             c.ppm,
@@ -937,32 +938,32 @@ fn model_lines(ctx: &Ctx, rep: &mut SubsystemReport) {
     );
     if let Some(start) = &core.last_start {
         rep.line(
-            "Dernier allumage",
-            format!("{} à {} avec {:.0} ppm de bore", start.date, pos_text(start.onset_extraction, inserted_100), start.ppm),
+            text!("Dernier allumage"),
+            text!("{} à {} avec {:.0} ppm de bore", start.date, pos_text(start.onset_extraction, inserted_100), start.ppm),
         );
     }
     if !settings.rods.learn_model {
-        rep.line("Apprentissage du modèle", "arrêté (réglages avancés du cœur)");
+        rep.line(text!("Apprentissage du modèle"), text!("arrêté (réglages avancés du cœur)"));
     }
 }
 
 /// Position des barres comme le jeu l'affiche (insertion), avec la sortie entre parenthèses.
-fn rods_text(p: &Plant, inserted_100: bool) -> String {
+fn rods_text(p: &Plant, inserted_100: bool) -> Text {
     if inserted_100 {
-        format!("insertion {} (sorties à {})", show(p.rods_game, 1, "%"), show(p.rods_extraction, 1, "%"))
+        text!("insertion {} (sorties à {})", show(p.rods_game, 1, "%"), show(p.rods_extraction, 1, "%"))
     } else {
-        format!("{} de sortie", show(p.rods_extraction, 1, "%"))
+        text!("{} de sortie", show(p.rods_extraction, 1, "%"))
     }
 }
 
 /// Une position (en % d'extraction) dans le sens d'affichage du jeu.
-fn pos_text(extraction: f64, inserted_100: bool) -> String {
-    if inserted_100 { format!("insertion {:.1} %", 100.0 - extraction) } else { format!("sortie {extraction:.1} %") }
+fn pos_text(extraction: f64, inserted_100: bool) -> Text {
+    if inserted_100 { text!("insertion {:.1} %", 100.0 - extraction) } else { text!("sortie {extraction:.1} %") }
 }
 
 /// Valeur avec 3 chiffres significatifs.
 fn short3(x: f64) -> String {
-    let text = super::components::format_sig(x, 3);
+    let text = super::components::significant(x, 3);
     if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text }
 }
 
@@ -989,7 +990,7 @@ struct XenonTrend {
 }
 
 impl XenonTrend {
-    fn update(&mut self, xenon: Option<f64>, clock: f64) -> &'static str {
+    fn update(&mut self, xenon: Option<f64>, clock: f64) -> Text {
         if let Some(x) = xenon {
             match self.reference {
                 Some((t0, x0)) if clock - t0 >= 60.0 => {
@@ -1001,23 +1002,23 @@ impl XenonTrend {
             }
         }
         match self.per_minute {
-            Some(r) if r > XENON_STEADY => "en hausse : les barres vont sortir, pas d'injection, le bore dilue au besoin",
-            Some(r) if r < -XENON_STEADY => "en baisse : les barres vont rentrer, le bore injecte au besoin",
-            Some(_) => "stable",
-            None => "tendance en cours de mesure",
+            Some(r) if r > XENON_STEADY => text!("en hausse : les barres vont sortir, pas d'injection, le bore dilue au besoin"),
+            Some(r) if r < -XENON_STEADY => text!("en baisse : les barres vont rentrer, le bore injecte au besoin"),
+            Some(_) => text!("stable"),
+            None => text!("tendance en cours de mesure"),
         }
     }
 
     /// Raison de ne pas injecter tant que le xénon monte, ou `None`. Le xénon fait sortir les barres
     /// tout seul : du bore ajouté en plus serait à retirer ensuite. Sans xénon lu, rien n'est retenu.
-    fn injection_hold(&self, xenon: Option<f64>) -> Option<String> {
+    fn injection_hold(&self, xenon: Option<f64>) -> Option<Text> {
         let x = xenon?;
         match self.per_minute {
-            Some(r) if r > XENON_STEADY => Some(format!(
+            Some(r) if r > XENON_STEADY => Some(text!(
                 "le xénon monte encore ({x:.1} %) : il fait sortir les barres tout seul, le bore attend qu'il se stabilise"
             )),
             Some(_) => None,
-            None => Some("tendance du xénon en cours de mesure (1 min)".to_string()),
+            None => Some(text!("tendance du xénon en cours de mesure (1 min)")),
         }
     }
 }
@@ -1026,12 +1027,12 @@ impl XenonTrend {
 struct Plan {
     dosage: f64,
     filter: f64,
-    action: String,
-    waiting: Option<String>,
+    action: Text,
+    waiting: Option<Text>,
 }
 
 impl Plan {
-    fn idle(filter_idle: f64, action: impl Into<String>, waiting: Option<String>) -> Self {
+    fn idle(filter_idle: f64, action: impl Into<Text>, waiting: Option<Text>) -> Self {
         Self { dosage: 0.0, filter: filter_idle, action: action.into(), waiting }
     }
 }
@@ -1102,26 +1103,26 @@ impl BoronLoop {
         let s = &settings.boron;
         let p = ctx.plant;
         let mut rep = SubsystemReport::new(Subsystem::Boron);
-        rep.line("Phase", format!("{} : {}", phase.phase.label(), phase.detail));
+        rep.line(text!("Phase"), text!("{} : {}", phase.phase.label(), phase.detail));
         rep.line(
-            "Concentration",
+            text!("Concentration"),
             if s.shutdown_boration {
-                format!("{} (dose à l'arrêt : {:.0} ppm)", show(p.boron_ppm, 0, "ppm"), s.shutdown_ppm)
+                text!("{} (dose à l'arrêt : {:.0} ppm)", show(p.boron_ppm, 0, "ppm"), s.shutdown_ppm)
             } else {
                 show(p.boron_ppm, 0, "ppm")
             },
         );
-        rep.line("Barres", rods_text(p, settings.commands.rods_100_is_inserted));
-        rep.line("Plage en puissance", band_text(settings));
-        rep.line("Xénon", format!("{} ({})", show(p.xenon, 3, ""), self.xenon.update(p.xenon, ctx.clock)));
+        rep.line(text!("Barres"), rods_text(p, settings.commands.rods_100_is_inserted));
+        rep.line(text!("Plage en puissance"), band_text(settings));
+        rep.line(text!("Xénon"), text!("{} ({})", show(p.xenon, 3, ""), self.xenon.update(p.xenon, ctx.clock)));
         for (label, value) in &forecast.lines {
-            rep.line(label.as_str(), value.as_str());
+            rep.line(label.clone(), value.clone());
         }
         if let Some((level, message)) = forecast.alert(p.boron_ppm, active, settings) {
             ctx.alert(level, Subsystem::Boron, message);
         }
         if p.criticality.is_some() || p.core_factor.is_some() {
-            rep.line("Criticité (jeu)", format!("{} · facteur cœur {}", show(p.criticality, 2, ""), show(p.core_factor, 3, "")));
+            rep.line(text!("Criticité (jeu)"), text!("{} · facteur cœur {}", show(p.criticality, 2, ""), show(p.core_factor, 3, "")));
         }
         if matches!(phase.phase, Phase::Power | Phase::Startup)
             && let Some(ext) = p.rods_extraction
@@ -1130,11 +1131,11 @@ impl BoronLoop {
             let center = (s.band_low + s.band_high) / 2.0;
             if let Some(target) = boron_for_extraction(ctx.core, ext, center) {
                 let pos = pos_words(center, settings.commands.rods_100_is_inserted);
-                rep.line("Bore pour le milieu de la plage", format!("≈ {target:.0} ppm pour des barres à {pos} (modèle du cœur, xénon actuel)"));
+                rep.line(text!("Bore pour le milieu de la plage"), text!("≈ {target:.0} ppm pour des barres à {pos} (modèle du cœur, xénon actuel)"));
             }
         }
         if p.dosing_pump_dry {
-            ctx.alert(Level::Warning, Subsystem::Boron, "Pompe d'injection de bore à sec : réservoir d'acide borique vide ?");
+            ctx.alert(Level::Warning, Subsystem::Boron, text!("Pompe d'injection de bore à sec : réservoir d'acide borique vide ?"));
         }
         if !active {
             rep.state = LoopState::Manual;
@@ -1156,7 +1157,7 @@ impl BoronLoop {
         } else {
             match phase.phase {
             Phase::Unknown => {
-                Plan::idle(s.filter_idle, "aucune", Some("position des barres ou température du cœur illisible".into()))
+                Plan::idle(s.filter_idle, text!("aucune"), Some(text!("position des barres ou température du cœur illisible")))
             }
             Phase::Shutdown => self.shutdown(ctx, phase),
             Phase::Startup => self.startup(ctx, phase, ov),
@@ -1165,8 +1166,8 @@ impl BoronLoop {
                 self.advance_pulse(ctx.clock, None, None, 0.0, s.wait_s);
                 Plan::idle(
                     s.filter_idle,
-                    "aucune",
-                    Some("baisse de puissance : pas de bore, la reborication se fera une fois les barres enfoncées à fond".into()),
+                    text!("aucune"),
+                    Some(text!("baisse de puissance : pas de bore, la reborication se fera une fois les barres enfoncées à fond")),
                 )
             }
             }
@@ -1174,15 +1175,15 @@ impl BoronLoop {
 
         ctx.out.number(Subsystem::Boron, DOSAGE_VAR, plan.dosage, 0.01, ctx.clock);
         ctx.out.number(Subsystem::Boron, FILTER_VAR, plan.filter, 0.01, ctx.clock);
-        rep.line("Action", plan.action);
-        rep.line("Ordres", format!("injection {:.0} g/min, filtre {:.0} %", plan.dosage, plan.filter));
-        rep.line("Pompe de dosage", pump_text(p.dosing_pump_status));
-        rep.line("Pompe de filtration", pump_text(p.filter_pump_status));
+        rep.line(text!("Action"), plan.action);
+        rep.line(text!("Ordres"), text!("injection {:.0} g/min, filtre {:.0} %", plan.dosage, plan.filter));
+        rep.line(text!("Pompe de dosage"), pump_text(p.dosing_pump_status));
+        rep.line(text!("Pompe de filtration"), pump_text(p.filter_pump_status));
         let f = ctx.factors;
         if f.dosing != 1.0 || f.filter != 1.0 {
             rep.line(
-                "Composants",
-                format!(
+                text!("Composants"),
+                text!(
                     "dosage ×{:.2}, filtration ×{:.2} : à-coups de {:.1} s (injection) et {:.1} s (dilution)",
                     f.dosing,
                     f.filter,
@@ -1203,7 +1204,7 @@ impl BoronLoop {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Boron,
-                "La filtration ne démarre pas : ouvre à la main les vannes d'entrée et de sortie de la colonne à ions (salle chimie)",
+                text!("La filtration ne démarre pas : ouvre à la main les vannes d'entrée et de sortie de la colonne à ions (salle chimie)"),
             );
         }
         let stalled = plan.dosage > 0.0 && p.dosing_pump_status.is_some_and(|st| !pump_running(st));
@@ -1217,7 +1218,7 @@ impl BoronLoop {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Boron,
-                "Injection de bore demandée mais la pompe de dosage reste arrêtée : vérifie la salle chimie (vannes, réservoir d'acide borique)",
+                text!("Injection de bore demandée mais la pompe de dosage reste arrêtée : vérifie la salle chimie (vannes, réservoir d'acide borique)"),
             );
         }
 
@@ -1228,7 +1229,7 @@ impl BoronLoop {
         if self.latch.is_some() {
             let since = *self.latched_since.get_or_insert(ctx.clock);
             if ctx.clock - since > 1800.0 {
-                ctx.alert(Level::Info, Subsystem::Boron, "Correction du bore en cours depuis plus de 30 min");
+                ctx.alert(Level::Info, Subsystem::Boron, text!("Correction du bore en cours depuis plus de 30 min"));
             }
         } else {
             self.latched_since = None;
@@ -1242,10 +1243,10 @@ impl BoronLoop {
         &mut self,
         clock: f64,
         want: Option<Need>,
-        blocked: Option<String>,
+        blocked: Option<Text>,
         duration: f64,
         wait: f64,
-    ) -> (Option<Need>, Option<String>) {
+    ) -> (Option<Need>, Option<Text>) {
         if let Some((need, until)) = self.pulse
             && (clock >= until || want != Some(need))
         {
@@ -1257,7 +1258,7 @@ impl BoronLoop {
             && let Some(need) = want
         {
             if clock < self.next_allowed {
-                waiting = Some(format!("prochain à-coup dans {:.0} s", self.next_allowed - clock));
+                waiting = Some(text!("prochain à-coup dans {:.0} s", self.next_allowed - clock));
             } else if let Some(reason) = blocked {
                 waiting = Some(reason);
             } else {
@@ -1305,30 +1306,30 @@ impl BoronLoop {
         self.dosing_to_target = false;
         let temp = show(p.core_temp, 0, "°C");
         let why = if overheat {
-            format!("cœur à {temp} (alarme à {:.0} °C)", settings.safety.alarm_temp)
+            text!("cœur à {temp} (alarme à {:.0} °C)", settings.safety.alarm_temp)
         } else {
-            format!("barres au plancher et cœur qui chauffe encore ({temp}, {})", show(ctx.temp_rate, 2, "°C/s"))
+            text!("barres au plancher et cœur qui chauffe encore ({temp}, {})", show(ctx.temp_rate, 2, "°C/s"))
         };
         let ppm = p.boron_ppm.unwrap_or(0.0);
         if ppm >= s.max_ppm {
-            ctx.alert(Level::Critical, Subsystem::Boron, format!("Borication d'urgence impossible : bore au maximum réglé ({:.0} ppm)", s.max_ppm));
-            return Some(Plan::idle(s.filter_idle, format!("borication d'urgence bloquée : {why}"), Some("bore au maximum réglé".into())));
+            ctx.alert(Level::Critical, Subsystem::Boron, text!("Borication d'urgence impossible : bore au maximum réglé ({:.0} ppm)", s.max_ppm));
+            return Some(Plan::idle(s.filter_idle, text!("borication d'urgence bloquée : {why}"), Some(text!("bore au maximum réglé"))));
         }
         let dosage = s.shutdown_inject_rate.max(s.inject_rate);
-        ctx.alert(Level::Warning, Subsystem::Boron, format!("Borication d'urgence : {why}"));
-        Some(Plan { dosage, filter: s.filter_idle, action: format!("BORICATION D'URGENCE ({dosage:.0} g/min) : {why}"), waiting: None })
+        ctx.alert(Level::Warning, Subsystem::Boron, text!("Borication d'urgence : {why}"));
+        Some(Plan { dosage, filter: s.filter_idle, action: text!("BORICATION D'URGENCE ({dosage:.0} g/min) : {why}"), waiting: None })
     }
 
     /// Arrêt : préborication (ou reborication) jusqu'à la dose, jamais de dilution.
     fn shutdown(&mut self, ctx: &mut Ctx, phase: &PhaseInfo) -> Plan {
         let s = &ctx.settings.boron;
         self.advance_pulse(ctx.clock, None, None, 0.0, 0.0);
-        let word = if matches!(phase.previous, Phase::Power | Phase::Lowering) { "reborication" } else { "préborication" };
+        let word = if matches!(phase.previous, Phase::Power | Phase::Lowering) { text!("reborication") } else { text!("préborication") };
         if !s.shutdown_boration {
-            return Plan::idle(s.filter_idle, "aucune", Some("dose à l'arrêt désactivée : le bore attend le démarrage".into()));
+            return Plan::idle(s.filter_idle, text!("aucune"), Some(text!("dose à l'arrêt désactivée : le bore attend le démarrage")));
         }
         let Some(ppm) = ctx.plant.boron_ppm else {
-            return Plan::idle(s.filter_idle, "aucune", Some("concentration de bore illisible".into()));
+            return Plan::idle(s.filter_idle, text!("aucune"), Some(text!("concentration de bore illisible")));
         };
         let target = s.shutdown_ppm.min(s.max_ppm);
         if ppm < target - s.shutdown_band {
@@ -1341,16 +1342,16 @@ impl BoronLoop {
             return Plan {
                 dosage: s.shutdown_inject_rate,
                 filter: s.filter_idle,
-                action: format!("{word} : {ppm:.0} → {target:.0} ppm (injection continue, barres enfoncées à fond)"),
+                action: text!("{word} : {ppm:.0} → {target:.0} ppm (injection continue, barres enfoncées à fond)"),
                 waiting: None,
             };
         }
         let action = if ppm > target + 50.0 {
-            format!("dose atteinte : {ppm:.0} ppm pour {target:.0} visés, l'excédent sera dilué au démarrage")
+            text!("dose atteinte : {ppm:.0} ppm pour {target:.0} visés, l'excédent sera dilué au démarrage")
         } else {
-            format!("dose atteinte : {ppm:.0} ppm pour {target:.0} visés")
+            text!("dose atteinte : {ppm:.0} ppm pour {target:.0} visés")
         };
-        Plan::idle(s.filter_idle, action, Some(format!("dose prête ({ppm:.0} ppm), le bore attend le démarrage")))
+        Plan::idle(s.filter_idle, action, Some(text!("dose prête ({ppm:.0} ppm), le bore attend le démarrage")))
     }
 
     /// Démarrage : dilution par à-coups tant que les barres sont hautes et que le cœur ne chauffe pas.
@@ -1364,9 +1365,9 @@ impl BoronLoop {
         let has_boron = p.boron_ppm.is_some_and(|c| c > floor);
         let want = (s.startup_dilution && rods_high && !phase.heating && has_boron).then_some(Need::Dilute);
         let blocked = if ov.rods_max_extraction.is_some() {
-            Some("sécurité active : pas de dilution".to_string())
+            Some(text!("sécurité active : pas de dilution"))
         } else if ctx.temp_rate.is_none() {
-            Some("vitesse de chauffe du cœur pas encore mesurée".to_string())
+            Some(text!("vitesse de chauffe du cœur pas encore mesurée"))
         } else {
             None
         };
@@ -1378,7 +1379,7 @@ impl BoronLoop {
             return Plan {
                 dosage: 0.0,
                 filter: s.dilute_speed,
-                action: format!(
+                action: text!(
                     "dilution vers la criticité (à-coup n° {}, encore {:.0} s, puis {:.0} s pour voir si le cœur chauffe)",
                     self.pulses,
                     self.pulse_left(ctx.clock),
@@ -1388,28 +1389,28 @@ impl BoronLoop {
             };
         }
         let rods_limit = if settings.commands.rods_100_is_inserted {
-            format!("insertion sous {:.0} %", 100.0 - s.too_withdrawn)
+            text!("insertion sous {:.0} %", 100.0 - s.too_withdrawn)
         } else {
-            format!("sortie au-delà de {:.0} %", s.too_withdrawn)
+            text!("sortie au-delà de {:.0} %", s.too_withdrawn)
         };
         let (action, reason) = if !s.startup_dilution {
-            ("aucune".to_string(), "dilution au démarrage désactivée".to_string())
+            (text!("aucune"), text!("dilution au démarrage désactivée"))
         } else if phase.heating {
-            ("aucune : le cœur chauffe, les barres mènent la montée".to_string(), "le cœur chauffe, pas besoin de diluer".to_string())
+            (text!("aucune : le cœur chauffe, les barres mènent la montée"), text!("le cœur chauffe, pas besoin de diluer"))
         } else if !rods_high {
             (
-                format!("aucune : sors d'abord les barres ({rods_limit}) ; si le cœur ne chauffe toujours pas, le pilote diluera"),
-                "barres pas encore assez sorties pour diluer".to_string(),
+                text!("aucune : sors d'abord les barres ({rods_limit}) ; si le cœur ne chauffe toujours pas, le pilote diluera"),
+                text!("barres pas encore assez sorties pour diluer"),
             )
         } else if !has_boron {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Boron,
-                "Barres hautes et cœur qui ne chauffe pas, mais plus de bore à retirer (xénon ?) : attends ou vérifie le cœur",
+                text!("Barres hautes et cœur qui ne chauffe pas, mais plus de bore à retirer (xénon ?) : attends ou vérifie le cœur"),
             );
-            ("aucune : plus de bore à retirer".to_string(), "plus de bore à retirer".to_string())
+            (text!("aucune : plus de bore à retirer"), text!("plus de bore à retirer"))
         } else {
-            ("dilution par à-coups vers la criticité".to_string(), "entre deux à-coups de dilution".to_string())
+            (text!("dilution par à-coups vers la criticité"), text!("entre deux à-coups de dilution"))
         };
         Plan::idle(s.filter_idle, action, Some(waiting.unwrap_or(reason)))
     }
@@ -1424,8 +1425,8 @@ impl BoronLoop {
             self.advance_pulse(ctx.clock, None, None, 0.0, s.wait_s);
             return Plan::idle(
                 s.filter_idle,
-                "aucune",
-                Some(format!(
+                text!("aucune"),
+                Some(text!(
                     "en puissance depuis {:.0} s, le bore attend {:.0} s de stabilité",
                     phase.elapsed_s, settings.phase.stable_delay_s
                 )),
@@ -1451,8 +1452,8 @@ impl BoronLoop {
         // faudrait ensuite retirer. La borication d'urgence et la dilution ne sont pas concernées.
         if self.latch == Some(Need::Add) {
             let hold = low_power_hold(ctx.core, ext, settings)
-                .map(|reason| ("aucune : faible puissance", reason))
-                .or_else(|| self.xenon.injection_hold(p.xenon).map(|reason| ("aucune : le xénon s'en charge", reason)));
+                .map(|reason| (text!("aucune : faible puissance"), reason))
+                .or_else(|| self.xenon.injection_hold(p.xenon).map(|reason| (text!("aucune : le xénon s'en charge"), reason)));
             if let Some((action, reason)) = hold {
                 self.latch = None;
                 self.advance_pulse(ctx.clock, None, None, 0.0, s.wait_s);
@@ -1464,22 +1465,22 @@ impl BoronLoop {
             // Une injection fait baisser la réactivité : elle n'attend pas que le cœur se stabilise
             // (dans le jeu, le 2026-12-17, le bore a attendu pendant que le cœur s'emballait), sauf
             // s'il refroidit déjà vite. Une dilution, elle, attend toujours.
-            Some(Need::Dilute) if !core_stable => Some("attend que la température du cœur se stabilise".to_string()),
+            Some(Need::Dilute) if !core_stable => Some(text!("attend que la température du cœur se stabilise")),
             Some(Need::Add) if ctx.temp_rate.is_some_and(|r| r < -s.max_temp_rate) => {
-                Some("le cœur refroidit déjà vite : l'injection attend".to_string())
+                Some(text!("le cœur refroidit déjà vite : l'injection attend"))
             }
             Some(Need::Add) if ppm >= s.max_ppm => {
-                ctx.alert(Level::Warning, Subsystem::Boron, "Barres trop enfoncées mais bore au maximum réglé");
-                Some(format!("concentration maximale atteinte ({:.0} ppm)", s.max_ppm))
+                ctx.alert(Level::Warning, Subsystem::Boron, text!("Barres trop enfoncées mais bore au maximum réglé"));
+                Some(text!("concentration maximale atteinte ({:.0} ppm)", s.max_ppm))
             }
-            Some(Need::Dilute) if ov.rods_max_extraction.is_some() => Some("sécurité active : pas de dilution".to_string()),
+            Some(Need::Dilute) if ov.rods_max_extraction.is_some() => Some(text!("sécurité active : pas de dilution")),
             Some(Need::Dilute) if p.boron_ppm.is_some_and(|c| c <= 0.5) => {
                 ctx.alert(
                     Level::Warning,
                     Subsystem::Boron,
-                    "Barres trop sorties mais plus de bore à retirer (xénon ?) : baisse la puissance ou attends",
+                    text!("Barres trop sorties mais plus de bore à retirer (xénon ?) : baisse la puissance ou attends"),
                 );
-                Some("plus de bore à retirer".to_string())
+                Some(text!("plus de bore à retirer"))
             }
             _ => None,
         };
@@ -1497,11 +1498,11 @@ impl BoronLoop {
         };
         let left = self.pulse_left(ctx.clock);
         let action = match (active, self.latch) {
-            (Some(Need::Add), _) => format!("injection de bore (à-coup n° {}, encore {left:.0} s)", self.pulses),
-            (Some(Need::Dilute), _) => format!("dilution (à-coup n° {}, encore {left:.0} s)", self.pulses),
-            (None, Some(Need::Add)) => "barres trop enfoncées : injections en cours".to_string(),
-            (None, Some(Need::Dilute)) => "barres trop sorties : dilutions en cours".to_string(),
-            (None, None) => "aucune : barres dans la plage idéale".to_string(),
+            (Some(Need::Add), _) => text!("injection de bore (à-coup n° {}, encore {left:.0} s)", self.pulses),
+            (Some(Need::Dilute), _) => text!("dilution (à-coup n° {}, encore {left:.0} s)", self.pulses),
+            (None, Some(Need::Add)) => text!("barres trop enfoncées : injections en cours"),
+            (None, Some(Need::Dilute)) => text!("barres trop sorties : dilutions en cours"),
+            (None, None) => text!("aucune : barres dans la plage idéale"),
         };
         Plan { dosage, filter, action, waiting }
     }
@@ -1530,12 +1531,12 @@ const LOW_POWER_EXT: f64 = 2.0;
 /// turbine (réseau 20 MW, barres à 91 % d'insertion, 5 % au-dessus de l'allumage), il fallait
 /// ≈ 3 260 ppm pour 40 % d'insertion : l'ancien critère (barres à moins de 2 % de l'allumage) ne se
 /// déclenchait pas et le bore montait pour rien.
-fn low_power_hold(core: &CoreView, ext: f64, settings: &Settings) -> Option<String> {
+fn low_power_hold(core: &CoreView, ext: f64, settings: &Settings) -> Option<Text> {
     core.factor?;
     let s = &settings.boron;
     let inserted_100 = settings.commands.rods_100_is_inserted;
     if ext < core.onset + LOW_POWER_EXT {
-        return Some(format!(
+        return Some(text!(
             "faible puissance : barres près de la position d'allumage ({}), le bore n'y changerait rien",
             pos_words(core.onset, inserted_100)
         ));
@@ -1543,7 +1544,7 @@ fn low_power_hold(core: &CoreView, ext: f64, settings: &Settings) -> Option<Stri
     let clean = Chemistry { xenon: 0.0, iodine: 0.0, ..core.chemistry };
     let need = boron_needed(core, ext, s.band_low, clean)?;
     (need > s.max_ppm).then(|| {
-        format!(
+        text!(
             "faible puissance : sans xénon, il faudrait ≈ {need:.0} ppm pour ramener les barres à {}, plus que le maximum \
              réglé ({:.0} ppm) ; le bore attend que la demande monte",
             pos_words(s.band_low, inserted_100),
@@ -1553,8 +1554,8 @@ fn low_power_hold(core: &CoreView, ext: f64, settings: &Settings) -> Option<Stri
 }
 
 /// Une position (en % d'extraction) en mots, dans le sens d'affichage du jeu : « 40 % d'insertion ».
-pub(super) fn pos_words(extraction: f64, inserted_100: bool) -> String {
-    if inserted_100 { format!("{:.0} % d'insertion", 100.0 - extraction) } else { format!("{extraction:.0} % de sortie") }
+pub(super) fn pos_words(extraction: f64, inserted_100: bool) -> Text {
+    if inserted_100 { text!("{:.0} % d'insertion", 100.0 - extraction) } else { text!("{extraction:.0} % de sortie") }
 }
 /// Part du seuil de pic de puissance du jeu permise en un mouvement des barres.
 const PEAK_SAFE_FRACTION: f64 = 0.6;
@@ -1600,10 +1601,10 @@ fn max_withdrawal(ctx: &Ctx) -> f64 {
 }
 
 /// Seuils du bore en puissance, dans le sens d'affichage du jeu.
-fn band_text(settings: &Settings) -> String {
+fn band_text(settings: &Settings) -> Text {
     let s = &settings.boron;
     if settings.commands.rods_100_is_inserted {
-        format!(
+        text!(
             "idéale {:.0}-{:.0} % d'insertion ; bore au-delà de {:.0} %, dilution sous {:.0} %",
             100.0 - s.band_high,
             100.0 - s.band_low,
@@ -1611,7 +1612,7 @@ fn band_text(settings: &Settings) -> String {
             100.0 - s.too_withdrawn
         )
     } else {
-        format!(
+        text!(
             "idéale {:.0}-{:.0} % de sortie ; bore sous {:.0} %, dilution au-delà de {:.0} %",
             s.band_low, s.band_high, s.too_inserted, s.too_withdrawn
         )
@@ -1620,16 +1621,16 @@ fn band_text(settings: &Settings) -> String {
 
 /// Gain affiché avec 4 chiffres significatifs, sans zéros inutiles (1.5, 0.0002, 0.3333).
 fn short(x: f64) -> String {
-    let text = super::components::format_sig(x, 4);
+    let text = super::components::significant(x, 4);
     if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text }
 }
 
-fn pump_text(status: Option<i64>) -> String {
+fn pump_text(status: Option<i64>) -> Text {
     match status {
-        Some(st) if pump_running(st) => "en marche".to_string(),
-        Some(5) => "sans courant".to_string(),
-        Some(_) => "arrêtée".to_string(),
-        None => "—".to_string(),
+        Some(st) if pump_running(st) => text!("en marche"),
+        Some(5) => text!("sans courant"),
+        Some(_) => text!("arrêtée"),
+        None => Text::raw("—"),
     }
 }
 

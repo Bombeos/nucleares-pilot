@@ -22,25 +22,31 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use nucleares_pilot::config::{self, Config, RunMode};
+use nucleares_pilot::control::Settings;
+use nucleares_pilot::lang::{self, Lang, tr};
 use nucleares_pilot::telemetry::journal::local_now;
 use nucleares_pilot::telemetry::{self, GameClient, Value, group_of};
 use nucleares_pilot::ui;
 use nucleares_pilot::update::{self, WindowPlace};
 
+const PROGRAM: &str = "Nucleares Pilot";
 /// Fichier (dans le dossier de données) où sont notées les erreurs qui n'ont plus de console où s'afficher.
 const ERROR_FILE: &str = "erreurs.txt";
 /// Un même plantage rattrapé n'est réécrit dans `erreurs.txt` qu'à cet intervalle.
 const CAUGHT_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 fn main() -> ExitCode {
+    lang::set(Lang::default());
     let (config, mode) = match Config::from_env_and_args() {
         Ok(parsed) => parsed,
         Err(error) => {
             let console = attach_parent_console();
-            report_fatal(&Config::default().data_dir, &format!("Erreur : {error}"), !console);
+            report_fatal(&Config::default().data_dir, &tr!("Erreur : {error}"), !console);
             return ExitCode::FAILURE;
         }
     };
+    // Dès maintenant : une erreur au lancement s'affiche déjà dans la langue du joueur.
+    lang::set(Settings::load(&config.data_dir).0.language);
     install_panic_log(config.data_dir.clone(), mode == RunMode::Gui);
     if mode != RunMode::Gui {
         // Modes console : leurs messages vont dans la console qui a lancé le programme.
@@ -48,7 +54,7 @@ fn main() -> ExitCode {
     }
     match mode {
         RunMode::Help => {
-            println!("{}", config::HELP);
+            println!("{}", config::help());
             ExitCode::SUCCESS
         }
         RunMode::Fingerprint => {
@@ -68,7 +74,7 @@ fn main() -> ExitCode {
 fn gui(config: Config) -> ExitCode {
     let data_dir = config.data_dir.clone();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(update::RELEASE.map_or("Nucleares Pilot".to_string(), |v| format!("Nucleares Pilot {v}")))
+        .with_title(update::RELEASE.map_or(PROGRAM.to_string(), |v| format!("{PROGRAM} {v}")))
         .with_inner_size([1280.0, 900.0])
         .with_min_inner_size([700.0, 400.0]);
     if let Some(WindowPlace { x, y, width, height, scale, .. }) = config.resume.as_ref().and_then(|r| r.window) {
@@ -80,7 +86,7 @@ fn gui(config: Config) -> ExitCode {
     let relaunch = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&relaunch);
     let result = eframe::run_native(
-        "Nucleares Pilot",
+        PROGRAM,
         options,
         Box::new(move |cc| Ok(Box::new(ui::PilotApp::new(cc, config, slot)?))),
     );
@@ -89,12 +95,13 @@ fn gui(config: Config) -> ExitCode {
         Ok(()) => match relaunch.map(|r| r.run(|message| drop(log_error(&data_dir, message)))) {
             None | Some(Ok(())) => ExitCode::SUCCESS,
             Some(Err(error)) => {
-                report_fatal(&data_dir, &format!("Le pilote ne s'est pas relancé après la mise à jour : {error}"), true);
+                report_fatal(&data_dir, &tr!("Le pilote ne s'est pas relancé après la mise à jour : {error}"), true);
                 ExitCode::FAILURE
             }
         },
         Err(error) => {
-            report_fatal(&data_dir, &format!("Impossible d'ouvrir la fenêtre : {error}"), true);
+            let error = error.to_string();
+            report_fatal(&data_dir, &tr!("Impossible d'ouvrir la fenêtre : {error}"), true);
             ExitCode::FAILURE
         }
     }
@@ -121,22 +128,22 @@ fn install_panic_log(data_dir: PathBuf, show_box: bool) {
     let last_caught: Mutex<Option<(String, Instant)>> = Mutex::new(None);
     std::panic::set_hook(Box::new(move |info| {
         default_hook(info);
+        let info = info.to_string();
         let thread = std::thread::current();
-        let name = thread.name().unwrap_or("sans nom");
+        let name = thread.name().unwrap_or(tr!("sans nom"));
         if telemetry::poller::panic_is_caught() {
-            let key = info.to_string();
             let mut last = last_caught.lock().unwrap_or_else(|e| e.into_inner());
-            let repeated = last.as_ref().is_some_and(|(k, at)| *k == key && at.elapsed() < CAUGHT_LOG_INTERVAL);
+            let repeated = last.as_ref().is_some_and(|(k, at)| *k == info && at.elapsed() < CAUGHT_LOG_INTERVAL);
             if !repeated {
-                let message = format!(
+                let message = tr!(
                     "Erreur rattrapée (thread « {name} ») : {info}\nLe pilote continue : automatismes relancés depuis les valeurs du jeu."
                 );
                 log_error(&data_dir, &message);
-                *last = Some((key, Instant::now()));
+                *last = Some((info, Instant::now()));
             }
             return;
         }
-        let message = format!("Plantage du programme (thread « {name} ») : {info}");
+        let message = tr!("Plantage du programme (thread « {name} ») : {info}");
         let saved = log_error(&data_dir, &message);
         if !show_box {
             return;
@@ -165,7 +172,7 @@ fn log_error(data_dir: &Path, message: &str) -> Option<PathBuf> {
 
 fn with_file_hint(message: &str, saved: Option<&Path>) -> String {
     match saved {
-        Some(path) => format!("{message}\n\nMessage noté dans {}", path.display()),
+        Some(path) => tr!("{message}\n\nMessage noté dans {}", path.display()),
         None => message.to_string(),
     }
 }
@@ -181,7 +188,7 @@ fn show_error_box(text: &str) {
         fn MessageBoxW(owner: *mut c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
     }
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let (text, caption) = (wide(text), wide("Nucleares Pilot"));
+    let (text, caption) = (wide(text), wide(PROGRAM));
     // SAFETY : deux chaînes UTF-16 terminées par 0, vivantes pendant l'appel ; pas de fenêtre parente.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_ICONERROR | MB_SETFOREGROUND) };
 }
@@ -236,11 +243,11 @@ fn attach_parent_console() -> bool {
 
 /// Mode `--dump` : une seule interrogation du jeu, résultats dans la console et dans `data/`.
 fn dump(config: &Config) -> ExitCode {
-    println!("Interrogation du jeu sur {} …", config.base_url);
+    println!("{}", tr!("Interrogation du jeu sur {} …", config.base_url));
     let client = match GameClient::new(&config.base_url, Duration::from_secs(5)) {
         Ok(client) => client,
         Err(error) => {
-            eprintln!("Erreur : {error}");
+            eprintln!("{}", tr!("Erreur : {error}"));
             return ExitCode::FAILURE;
         }
     };
@@ -250,21 +257,21 @@ fn dump(config: &Config) -> ExitCode {
             println!();
             println!("{}", report.summary());
             for (section, count) in &report.sections {
-                println!("  Liste {section} : {count} variable(s)");
+                println!("{}", tr!("  Liste {section} : {count} variable(s)"));
             }
             if !report.extras_saved.is_empty() {
-                println!("  Fichiers annexes : {}", report.extras_saved.join(", "));
+                println!("{}", tr!("  Fichiers annexes : {}", report.extras_saved.join(", ")));
             }
             if !report.extras_missing.is_empty() {
-                println!("  Non disponibles : {}", report.extras_missing.join(", "));
+                println!("{}", tr!("  Non disponibles : {}", report.extras_missing.join(", ")));
             }
             if !report.batch.errors.is_empty() {
-                println!("  Erreurs signalées par le jeu : {}", report.batch.errors.len());
+                println!("{}", tr!("  Erreurs signalées par le jeu : {}", report.batch.errors.len()));
             }
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("Échec : {error}");
+            eprintln!("{}", tr!("Échec : {error}"));
             ExitCode::FAILURE
         }
     }
@@ -272,20 +279,20 @@ fn dump(config: &Config) -> ExitCode {
 
 /// Mode `--mesure` : temps de réponse du jeu et rythme de ses valeurs, en lecture seule.
 fn measure(config: &Config) -> ExitCode {
-    println!("Mesure de la liaison avec le jeu sur {} (lectures seulement)…", config.base_url);
+    println!("{}", tr!("Mesure de la liaison avec le jeu sur {} (lectures seulement)…", config.base_url));
     let result = telemetry::bench::measure(&config.base_url, Duration::from_secs(10), &mut |step| println!("  {step}"));
     match result {
         Ok((report, _)) => {
             println!("\n{report}");
             let path = config.data_dir.join("mesure_liaison.txt");
             match std::fs::create_dir_all(&config.data_dir).and_then(|()| std::fs::write(&path, &report)) {
-                Ok(()) => println!("Rapport enregistré dans {}", path.display()),
-                Err(error) => eprintln!("Rapport non enregistré ({}) : {error}", path.display()),
+                Ok(()) => println!("{}", tr!("Rapport enregistré dans {}", path.display())),
+                Err(error) => eprintln!("{}", tr!("Rapport non enregistré ({}) : {error}", path.display())),
             }
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("Échec : {error}");
+            eprintln!("{}", tr!("Échec : {error}"));
             ExitCode::FAILURE
         }
     }
@@ -298,7 +305,7 @@ fn print_grouped(values: &BTreeMap<String, Value>) {
     }
     let width = values.keys().map(String::len).max().unwrap_or(0);
     for (group, items) in groups {
-        println!("\n[{group}] {} variable(s)", items.len());
+        println!("\n[{group}] {}", items.len());
         for (name, value) in items {
             println!("  {name:<width$} = {value}");
         }

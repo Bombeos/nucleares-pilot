@@ -20,6 +20,7 @@ pub mod fingerprint;
 pub mod relaunch;
 pub mod release;
 
+use crate::lang::tr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -37,7 +38,7 @@ pub const BUILT_FROM: &str = env!("NUCLEARES_SOURCES");
 /// Numéro de ce programme s'il a été publié sur GitHub (gravé par `.github/workflows/release.yml`).
 pub const RELEASE: Option<&str> = option_env!("NUCLEARES_RELEASE");
 /// Réponse à `--version` d'un programme qui n'a pas été publié.
-pub const LOCAL_BUILD: &str = "compilé sur ce PC";
+pub const LOCAL_BUILD: &str = "local build";
 
 /// Intervalle entre deux questions à GitHub (qui en accepte 60 par heure et par connexion Internet).
 const RELEASE_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -202,7 +203,7 @@ impl<N: Fn()> Follower<N> {
                 self.board.set(UpdateState::Published { version: release.version });
                 self.latest = Some(release);
             }
-            Err(error) => self.board.write_log(&format!("Recherche d'une nouvelle version sur GitHub : {error}.\n")),
+            Err(error) => self.board.write_log(&tr!("Recherche d'une nouvelle version sur GitHub : {error}.\n")),
         }
     }
 
@@ -217,8 +218,8 @@ impl<N: Fn()> Follower<N> {
         let board = &self.board;
         let result = self.channel.install(&release, |percent| board.set(UpdateState::Downloading { version, percent }));
         let detail = match &result {
-            Ok(_) => format!("Version {version} téléchargée, vérifiée et mise en place.\n"),
-            Err(message) => format!("Version {version} : {message}\nÀ télécharger à la main : {}\n", release::LATEST_PAGE),
+            Ok(_) => tr!("Version {version} téléchargée, vérifiée et mise en place.\n"),
+            Err(message) => tr!("Version {version} : {message}\nÀ télécharger à la main : {}\n", release::LATEST_PAGE),
         };
         self.board.write_log(&detail);
         self.board.set(match result {

@@ -17,6 +17,7 @@ at a time. It is designed for the chemistry mode (boron and xenon).
 - **Reactor start-up and shutdown** on your order, step by step, like in a real plant.
 - **Xenon forecast**: how high it will climb, and whether the rods will be enough.
 - **A log** of every session, saved on your PC in `data/journaux/`.
+- **In English or French**: English by default, to change at the top of the Settings page.
 
 You still have things to do: switch the pumps on, synchronize the generators, operate the manual valves.
 
@@ -55,7 +56,7 @@ Want to change the code? The guide explains [how to compile the pilot](docs/GUID
 Found a problem, or have an idea? Open an issue on this repository and describe what the plant was doing.
 The session log (`data/journaux/journal_<date>_<time>.jsonl.gz`) helps a lot.
 
-The program's interface and the comments in the source code are in French for now.
+The comments in the source code and the session logs are in French.
 
 ## License
 

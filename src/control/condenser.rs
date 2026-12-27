@@ -38,6 +38,7 @@
 //! Centrale froide sans circuit en service : le pilote ne touche à rien (le joueur prépare la
 //! centrale) ; il referme seulement ce qu'il a lui-même ouvert.
 
+use crate::lang::{Joined, Text, text};
 use super::outbox::ValveAction;
 use super::phase::{Phase, PhaseInfo};
 use super::plant::{CondenserState, Plant};
@@ -406,60 +407,60 @@ impl CondenserLoop {
         let feed_ok = smsi_steam || steam.turbines;
 
         let on_off = |b: Option<bool>| match b {
-            Some(true) => "en marche",
-            Some(false) => "arrêtée",
-            None => "—",
+            Some(true) => text!("en marche"),
+            Some(false) => text!("arrêtée"),
+            None => Text::raw("—"),
         };
         let mut rep = SubsystemReport::new(Subsystem::Condenser);
         let program = match ph {
-            _ if !in_service => "Centrale froide, aucun circuit en service : condenseur laissé au joueur".to_string(),
+            _ if !in_service => text!("Centrale froide, aucun circuit en service : condenseur laissé au joueur"),
             Phase::Shutdown | Phase::Unknown if steam.admission || steam.hot => {
-                "Arrêt à chaud : vide tenu, la chaleur résiduelle part en vapeur au condenseur".to_string()
+                text!("Arrêt à chaud : vide tenu, la chaleur résiduelle part en vapeur au condenseur")
             }
             Phase::Shutdown | Phase::Unknown => {
-                format!("Arrêt, circuit(s) {} en service : circulation en marche, vide fait dès qu'il y aura de la vapeur", p.loops_in_service_text())
+                text!("Arrêt, circuit(s) {} en service : circulation en marche, vide fait dès qu'il y aura de la vapeur", p.loops_in_service_text())
             }
             // La phase est celle du cœur : le vide peut ne pas être fait (encore, ou plus).
             Phase::Startup if vacuum_ok => {
-                format!("{} : vide établi, tenu avec la vapeur des GV (SMSI) en attendant les turbines", ph.label())
+                text!("{} : vide établi, tenu avec la vapeur des GV (SMSI) en attendant les turbines", ph.label())
             }
-            Phase::Startup => format!(
+            Phase::Startup => text!(
                 "{} : vide à faire avec la vapeur des GV (SMSI, prise sur le contournement), comme la procédure du jeu",
                 ph.label()
             ),
             Phase::Power if vacuum_ok => {
-                format!("{} : vide tenu, rétention tenue par la vapeur des turbines (OMSI), sinon des GV (SMSI)", ph.label())
+                text!("{} : vide tenu, rétention tenue par la vapeur des turbines (OMSI), sinon des GV (SMSI)", ph.label())
             }
-            Phase::Power => format!(
+            Phase::Power => text!(
                 "{} (cœur à sa température), mais vide PAS ENCORE FAIT : les turbines l'attendent ; vapeur des GV (SMSI, \
                  prise sur le contournement) pour le faire",
                 ph.label()
             ),
-            Phase::Lowering => format!("{} : vide tenu tant que la vapeur arrive", ph.label()),
+            Phase::Lowering => text!("{} : vide tenu tant que la vapeur arrive", ph.label()),
         };
-        rep.line("Phase", program);
+        rep.line(text!("Phase"), program);
         let readiness = match (self.ready, c.pressure) {
-            (Some(true), _) => format!("prêt (circulation en marche, vide établi ≤ {:.2} bar)", s.vacuum_ready_pressure),
-            (Some(false), _) if circ_running == Some(false) => "pas prêt : pompe de circulation arrêtée".to_string(),
-            (Some(false), Some(pr)) => format!("pas prêt : {pr:.3} bar (vide établi à {:.2} bar)", s.vacuum_ready_pressure),
-            _ => "—".to_string(),
+            (Some(true), _) => text!("prêt (circulation en marche, vide établi ≤ {:.2} bar)", s.vacuum_ready_pressure),
+            (Some(false), _) if circ_running == Some(false) => text!("pas prêt : pompe de circulation arrêtée"),
+            (Some(false), Some(pr)) => text!("pas prêt : {pr:.3} bar (vide établi à {:.2} bar)", s.vacuum_ready_pressure),
+            _ => Text::raw("—"),
         };
-        rep.line("Pour la vapeur", readiness);
-        rep.line("Vide", format!("{} (pression {})", show(c.vacuum, 2, "%"), show(c.pressure, 3, "bar")));
-        rep.line("Température", format!("{} (cible {:.0} °C)", show(c.temperature, 1, "°C"), s.temp_target));
+        rep.line(text!("Pour la vapeur"), readiness);
+        rep.line(text!("Vide"), text!("{} (pression {})", show(c.vacuum, 2, "%"), show(c.pressure, 3, "bar")));
+        rep.line(text!("Température"), text!("{} (cible {:.0} °C)", show(c.temperature, 1, "°C"), s.temp_target));
         rep.line(
-            "Pompe de circulation",
-            format!("{} (ordre {}, {})", show(c.circ_speed, 0, "%"), show(c.circ_ordered, 0, "%"), on_off(circ_running)),
+            text!("Pompe de circulation"),
+            text!("{} (ordre {}, {})", show(c.circ_speed, 0, "%"), show(c.circ_ordered, 0, "%"), on_off(circ_running)),
         );
         rep.line(
-            "Pompe à vide",
-            format!("{} (mode {})", on_off(c.vacuum_pump_active), c.vacuum_pump_mode.as_deref().unwrap_or("—")),
+            text!("Pompe à vide"),
+            text!("{} (mode {})", on_off(c.vacuum_pump_active), c.vacuum_pump_mode.as_deref().unwrap_or("—")),
         );
         if c.ejector_startup_ordered.is_some() || c.ejector_operational_ordered.is_some() {
-            let motive = c.ejector_motive.map_or(String::new(), |m| format!(" · vapeur motrice {m:.1}"));
+            let motive = c.ejector_motive.map_or(Text::default(), |m| text!(" · vapeur motrice {m:.1}"));
             rep.line(
-                "Éjecteurs",
-                format!(
+                text!("Éjecteurs"),
+                text!(
                     "SMSI (vapeur des GV) {} · OMSI (vapeur des turbines) {}{motive}",
                     show(c.ejector_startup_ordered, 0, "%"),
                     show(c.ejector_operational_ordered, 0, "%")
@@ -468,22 +469,22 @@ impl CondenserLoop {
         }
         if let Some(r) = retention {
             rep.line(
-                "Rétention",
-                format!("{r:.0} % ({}) · vanne de retour {}", show(c.retention_volume, 0, "L"), show(c.return_ordered, 0, "%")),
+                text!("Rétention"),
+                text!("{r:.0} % ({}) · vanne de retour {}", show(c.retention_volume, 0, "L"), show(c.return_ordered, 0, "%")),
             );
         }
-        let gv_need = if need_pts >= 0.5 { format!(" · les GV vont encore prendre {need_pts:.0} points") } else { String::new() };
-        rep.line("Niveau d'eau", format!("{} · appoint {}{gv_need}", show(level, 1, "%"), on_off(c.makeup_switch)));
+        let gv_need = if need_pts >= 0.5 { text!(" · les GV vont encore prendre {need_pts:.0} points") } else { Text::default() };
+        rep.line(text!("Niveau d'eau"), text!("{} · appoint {}{gv_need}", show(level, 1, "%"), on_off(c.makeup_switch)));
 
         // --- Alertes, toujours actives.
         if c.circ_overload {
-            ctx.alert(Level::Warning, Subsystem::Condenser, "Pompe de circulation du condenseur : surcharge");
+            ctx.alert(Level::Warning, Subsystem::Condenser, text!("Pompe de circulation du condenseur : surcharge"));
         }
         let producing = p.power_mw().is_some_and(|mw| mw > 10.0);
         if let Some(vac) = c.vacuum
             && self.vacuum_low.check(producing && vac < s.vacuum_low_alert, ctx.clock, 10.0)
         {
-            ctx.alert(Level::Warning, Subsystem::Condenser, format!("Vide du condenseur faible : {vac:.1} %"));
+            ctx.alert(Level::Warning, Subsystem::Condenser, text!("Vide du condenseur faible : {vac:.1} %"));
         }
         let no_vacuum = self.vacuum_ok == Some(false) || circ_running == Some(false);
         // Vapeur des GV au contournement pendant que la SMSI fait le vide : c'est la procédure du jeu
@@ -494,7 +495,7 @@ impl CondenserLoop {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Condenser,
-                format!(
+                text!(
                     "De la vapeur part au condenseur alors qu'il n'est pas prêt ({}, circulation {}) : la turbine \
                      tourne contre la contre-pression, fais d'abord le vide",
                     show(c.pressure, 2, "bar"),
@@ -506,8 +507,8 @@ impl CondenserLoop {
             ctx.alert(
                 Level::Info,
                 Subsystem::Condenser,
-                "Démarrage : le condenseur n'est pas encore prêt pour la vapeur. Mets-le en AUTO, ou suis la procédure du \
-                 jeu : circulation à 33 %, SMSI à 100 % jusqu'à 45 % de rétention, puis pompe à vide en STARTUP",
+                text!("Démarrage : le condenseur n'est pas encore prêt pour la vapeur. Mets-le en AUTO, ou suis la procédure du \
+                 jeu : circulation à 33 %, SMSI à 100 % jusqu'à 45 % de rétention, puis pompe à vide en STARTUP"),
             );
         }
         if let Some(l) = level
@@ -516,14 +517,14 @@ impl CondenserLoop {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Condenser,
-                format!("Niveau d'eau du condenseur à {l:.0} % (normal {:.0}-{:.0} %)", s.level_low_alert, s.level_high_alert),
+                text!("Niveau d'eau du condenseur à {l:.0} % (normal {:.0}-{:.0} %)", s.level_low_alert, s.level_high_alert),
             );
         }
         if self.makeup_stuck.check(c.makeup_switch == Some(true) && c.makeup_active == Some(false), ctx.clock, 30.0) {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Condenser,
-                "Pompe d'appoint du condenseur en marche mais elle ne tourne pas (réservoir d'eau vide ? courant ?)",
+                text!("Pompe d'appoint du condenseur en marche mais elle ne tourne pas (réservoir d'eau vide ? courant ?)"),
             );
         }
         if let Some(r) = retention {
@@ -531,7 +532,7 @@ impl CondenserLoop {
                 ctx.alert(
                     Level::Info,
                     Subsystem::Condenser,
-                    format!("Réservoir de rétention plein à {r:.0} % : les éjecteurs n'y refoulent plus, il se vide par la pompe à vide"),
+                    text!("Réservoir de rétention plein à {r:.0} % : les éjecteurs n'y refoulent plus, il se vide par la pompe à vide"),
                 );
             }
             let pump_on = c.vacuum_pump_active == Some(true);
@@ -539,7 +540,7 @@ impl CondenserLoop {
                 ctx.alert(
                     Level::Warning,
                     Subsystem::Condenser,
-                    format!(
+                    text!(
                         "Rétention à {r:.0} % avec la pompe à vide en marche : elle se vide sans vapeur pour la remplir. \
                          Arrête la pompe à vide, ouvre la SMSI quand les GV ont de la vapeur, et relance-la à 45 %"
                     ),
@@ -550,19 +551,19 @@ impl CondenserLoop {
         if in_service {
             let mut lineup = Vec::new();
             if valve_closed(p, SUCTION_VALVE) == Some(true) {
-                lineup.push(format!("aspiration du condenseur ({SUCTION_VALVE}) fermée"));
+                lineup.push(text!("aspiration du condenseur ({SUCTION_VALVE}) fermée"));
             }
             if valve_closed(p, PUMP_SUCTION_VALVE) == Some(true) {
-                lineup.push(format!("aspiration de la pompe à vide ({PUMP_SUCTION_VALVE}) fermée"));
+                lineup.push(text!("aspiration de la pompe à vide ({PUMP_SUCTION_VALVE}) fermée"));
             }
             if valve_closed(p, VACUUM_BREAKER) == Some(false) || c.relief_opening.is_some_and(|o| o > 1.0) {
-                lineup.push(format!("casse-vide ({VACUUM_BREAKER}) ouvert"));
+                lineup.push(text!("casse-vide ({VACUUM_BREAKER}) ouvert"));
             }
             if self.lineup_bad.check(!lineup.is_empty(), ctx.clock, 5.0) {
                 ctx.alert(
                     Level::Warning,
                     Subsystem::Condenser,
-                    format!("Le vide ne peut pas se faire : {}. À régler à la main, salle du condenseur", lineup.join(", ")),
+                    text!("Le vide ne peut pas se faire : {}. À régler à la main, salle du condenseur", lineup.joined(", ")),
                 );
             }
         } else {
@@ -593,15 +594,15 @@ impl CondenserLoop {
                     let out = self.circ.update(-sp, -temp, ctx.dt);
                     ctx.out.number(Subsystem::Condenser, CIRC_SPEED, out, 0.5, ctx.clock);
                     rep.line(
-                        "Ordre circulation",
-                        format!("en marche, {out:.0} % (au moins {:.0} %, consigne effective {sp:.1} °C)", s.circ_min_speed),
+                        text!("Ordre circulation"),
+                        text!("en marche, {out:.0} % (au moins {:.0} %, consigne effective {sp:.1} °C)", s.circ_min_speed),
                     );
                 }
-                _ => waiting.push("température du condenseur illisible"),
+                _ => waiting.push(text!("température du condenseur illisible")),
             }
         } else {
             self.circ_ready = false;
-            rep.line("Ordre circulation", "laissée au joueur (aucun circuit en service)");
+            rep.line(text!("Ordre circulation"), text!("laissée au joueur (aucun circuit en service)"));
         }
 
         // --- 2. Pompe à vide, dans l'ordre du jeu : rien sans vapeur ; la SMSI remplit d'abord la
@@ -648,19 +649,19 @@ impl CondenserLoop {
                 ctx.out.state(Subsystem::Condenser, VACUUM_MODE, wanted, satisfied, ctx.clock);
             }
         }
-        let retention_text = |r: Option<f64>| r.map_or("rétention illisible".to_string(), |r| format!("rétention {r:.0} %"));
+        let retention_text = |r: Option<f64>| r.map_or(text!("rétention illisible"), |r| text!("rétention {r:.0} %"));
         let pump_text = match stage {
-            VacuumStage::Idle => "laissée au joueur (aucun circuit en service)".to_string(),
-            VacuumStage::WaitSteam if !circ_ok => "arrêtée : attend la pompe de circulation (l'eau de refroidissement d'abord)".to_string(),
+            VacuumStage::Idle => text!("laissée au joueur (aucun circuit en service)"),
+            VacuumStage::WaitSteam if !circ_ok => text!("arrêtée : attend la pompe de circulation (l'eau de refroidissement d'abord)"),
             VacuumStage::WaitSteam if !s.ejectors && !feed_ok => {
-                "arrêtée : pas de vapeur pour la rétention (éjecteurs laissés au joueur)".to_string()
+                text!("arrêtée : pas de vapeur pour la rétention (éjecteurs laissés au joueur)")
             }
-            VacuumStage::WaitSteam => format!(
+            VacuumStage::WaitSteam => text!(
                 "arrêtée : attend la vapeur des GV (≥ {:.0} bar) pour remplir la rétention ({}), sinon elle la viderait pour rien",
                 s.smsi_steam_min,
                 retention_text(retention)
             ),
-            VacuumStage::Filling if motive_missing => format!(
+            VacuumStage::Filling if motive_missing => text!(
                 "arrêtée : la SMSI est ouverte mais aucune vapeur n'arrive à l'éjecteur (vapeur motrice {}). Elle la prend sur \
                  le contournement, ouvert à {} : il en faut au moins {:.0} % ({}, démarrage à {:.0} %)",
                 show(c.ejector_motive, 0, ""),
@@ -669,24 +670,24 @@ impl CondenserLoop {
                 retention_text(retention),
                 s.retention_start
             ),
-            VacuumStage::Filling => format!(
+            VacuumStage::Filling => text!(
                 "arrêtée pendant le remplissage de la rétention par la SMSI ({}, démarrage à {:.0} %)",
                 retention_text(retention),
                 s.retention_start
             ),
-            VacuumStage::Pulling => format!(
+            VacuumStage::Pulling => text!(
                 "en marche, STARTUP : vide à faire jusqu'à {:.2} bar ({})",
                 s.vacuum_ready_pressure,
                 show(c.pressure, 3, "bar")
             ),
-            VacuumStage::Holding => format!("en marche, OPERATIONAL : vide établi ({})", show(c.pressure, 3, "bar")),
+            VacuumStage::Holding => text!("en marche, OPERATIONAL : vide établi ({})", show(c.pressure, 3, "bar")),
         };
-        rep.line("Ordre pompe à vide", pump_text);
+        rep.line(text!("Ordre pompe à vide"), pump_text);
         if motive_long {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Condenser,
-                format!(
+                text!(
                     "SMSI ouverte mais aucune vapeur motrice : la SMSI prend sa vapeur sur la ligne du contournement, ouvert à {}. \
                      Mets les turbines en AUTO (elles l'ouvrent pour la SMSI) ou ouvre le contournement à {:.0} % au moins, sinon \
                      le vide ne se fera pas",
@@ -700,7 +701,7 @@ impl CondenserLoop {
                 ctx.alert(
                     Level::Warning,
                     Subsystem::Condenser,
-                    format!(
+                    text!(
                         "La rétention ne se remplit pas ({r:.0} %, SMSI ouverte) : vérifie la vanne {EJECTOR_STARTUP_INLET} et la pression des GV"
                     ),
                 );
@@ -716,7 +717,7 @@ impl CondenserLoop {
             self.smsi_touched |= smsi > 0.0;
             ctx.out.integer(Subsystem::Condenser, EJECTOR_STARTUP, smsi.round() as i64, ctx.clock);
             ctx.out.integer(Subsystem::Condenser, EJECTOR_OPERATIONAL, omsi.round() as i64, ctx.clock);
-            rep.line("Ordre éjecteurs", text);
+            rep.line(text!("Ordre éjecteurs"), text);
         } else if s.ejectors {
             // Hors service : on referme seulement la SMSI ouverte par le pilote.
             if self.smsi_touched {
@@ -730,7 +731,7 @@ impl CondenserLoop {
                 self.smsi_touched = false;
             }
             self.retention_ready = false;
-            rep.line("Ordre éjecteurs", "laissés au joueur (option décochée)");
+            rep.line(text!("Ordre éjecteurs"), text!("laissés au joueur (option décochée)"));
         }
         // Vanne de retour : toujours fermée en service (alarme du jeu si elle est ouverte pendant que
         // la pompe à vide tourne, et elle couperait l'aspiration).
@@ -739,9 +740,9 @@ impl CondenserLoop {
         }
         // La vanne du tableau suit-elle la vanne motrice commandée ?
         let inlets = [
-            (c.ejector_startup_ordered, EJECTOR_STARTUP_INLET, "la SMSI"),
-            (c.ejector_operational_ordered, EJECTOR_OPERATIONAL_INLET, "l'OMSI"),
-            (c.return_ordered, RETURN_INLET, "la vanne de retour de la rétention"),
+            (c.ejector_startup_ordered, EJECTOR_STARTUP_INLET, text!("la SMSI")),
+            (c.ejector_operational_ordered, EJECTOR_OPERATIONAL_INLET, text!("l'OMSI")),
+            (c.return_ordered, RETURN_INLET, text!("la vanne de retour de la rétention")),
         ];
         for ((ordered, valve, what), watch) in inlets.into_iter().zip(self.inlet_closed.iter_mut()) {
             let stuck = ordered.is_some_and(|o| o >= INLET_CHECK_OPENING) && valve_closed(p, valve) == Some(true);
@@ -749,7 +750,7 @@ impl CondenserLoop {
                 ctx.alert(
                     Level::Info,
                     Subsystem::Condenser,
-                    format!("{valve} reste fermée alors que {what} est commandée : si rien ne passe, ouvre-la à la main"),
+                    text!("{valve} reste fermée alors que {what} est commandée : si rien ne passe, ouvre-la à la main"),
                 );
             }
         }
@@ -761,18 +762,18 @@ impl CondenserLoop {
                 let want = makeup_decision(s, level, need_pts, previous);
                 self.makeup_on = Some(want);
                 ctx.out.switch(Subsystem::Condenser, MAKEUP_SWITCH, want, c.makeup_switch, ctx.clock);
-                let early = if want && level >= s.makeup_on_below { " · en avance, pour les GV qui se remplissent" } else { "" };
+                let early = if want && level >= s.makeup_on_below { text!(" · en avance, pour les GV qui se remplissent") } else { Text::default() };
                 rep.line(
-                    "Ordre appoint",
-                    format!(
+                    text!("Ordre appoint"),
+                    text!(
                         "{} (marche sous {:.0} %, arrêt au-dessus de {:.0} %){early}",
-                        if want { "marche" } else { "arrêt" },
+                        if want { text!("marche") } else { text!("arrêt") },
                         s.makeup_on_below,
                         s.makeup_off_above
                     ),
                 );
             } else {
-                waiting.push("niveau du condenseur illisible");
+                waiting.push(text!("niveau du condenseur illisible"));
             }
         }
 
@@ -793,17 +794,17 @@ impl CondenserLoop {
                 ctx.out.valve(Subsystem::Condenser, PURGE_VALVE, action, state, ctx.clock);
             }
             rep.line(
-                "Purge",
-                format!(
+                text!("Purge"),
+                text!(
                     "{} (ouvre au-dessus de {:.0} %, referme sous {:.0} %)",
-                    if self.purge_open { "ouverte par le pilote" } else { "fermée" },
+                    if self.purge_open { text!("ouverte par le pilote") } else { text!("fermée") },
                     s.purge_open_above,
                     s.purge_close_below
                 ),
             );
         }
 
-        rep.state = if waiting.is_empty() { LoopState::Active } else { LoopState::Waiting(waiting.join(", ")) };
+        rep.state = if waiting.is_empty() { LoopState::Active } else { LoopState::Waiting(waiting.joined(", ")) };
         rep
     }
 
@@ -821,7 +822,7 @@ impl CondenserLoop {
         smsi_steam: bool,
         turbines: bool,
         vacuum_ok: bool,
-    ) -> (f64, f64, String) {
+    ) -> (f64, f64, Text) {
         let s = &ctx.settings.condenser;
         let c = &ctx.plant.condenser;
         let smsi_now = c.ejector_startup_ordered.unwrap_or(0.0);
@@ -831,14 +832,14 @@ impl CondenserLoop {
         let (smsi, omsi, text) = match (stage, retention) {
             (VacuumStage::Idle | VacuumStage::WaitSteam, _) => {
                 self.retention_ready = false;
-                (0.0, if turbines { s.omsi_base } else { 0.0 }, Some("SMSI fermée (pas encore de vapeur dans les GV)".to_string()))
+                (0.0, if turbines { s.omsi_base } else { 0.0 }, Some(text!("SMSI fermée (pas encore de vapeur dans les GV)")))
             }
             (VacuumStage::Filling, _) => {
                 self.retention_ready = false;
                 (
                     s.smsi_fill_opening,
                     if turbines { s.omsi_base } else { 0.0 },
-                    Some(format!(
+                    Some(text!(
                         "SMSI {:.0} % : la vapeur des GV remplit la rétention jusqu'à {:.0} % avant la pompe à vide",
                         s.smsi_fill_opening, s.retention_start
                     )),
@@ -850,7 +851,7 @@ impl CondenserLoop {
                 (
                     if smsi_steam { s.smsi_max } else { 0.0 },
                     s.omsi_base,
-                    Some("rétention illisible : SMSI et OMSI à leur base".to_string()),
+                    Some(text!("rétention illisible : SMSI et OMSI à leur base")),
                 )
             }
             (VacuumStage::Pulling | VacuumStage::Holding, Some(r)) => {
@@ -885,8 +886,8 @@ impl CondenserLoop {
         let smsi = self.smsi_step.apply(smsi, ctx.clock) as f64;
         let omsi = self.omsi_step.apply(omsi, ctx.clock) as f64;
         let text = text.unwrap_or_else(|| {
-            let source = if turbines { "OMSI d'abord (vapeur des turbines), puis SMSI" } else { "SMSI (vapeur des GV)" };
-            format!("SMSI {smsi:.0} % · OMSI {omsi:.0} % : rétention tenue à {:.0} % par la {source}", s.retention_target)
+            let source = if turbines { text!("OMSI d'abord (vapeur des turbines), puis SMSI") } else { text!("SMSI (vapeur des GV)") };
+            text!("SMSI {smsi:.0} % · OMSI {omsi:.0} % : rétention tenue à {:.0} % par la {source}", s.retention_target)
         });
         (smsi, omsi, text)
     }

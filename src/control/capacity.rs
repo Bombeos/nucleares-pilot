@@ -21,6 +21,7 @@
 //! Tant que le jeu ne donne rien (lecture incomplète), les valeurs d'un alternateur du jeu de base
 //! ([`BASE_ALTERNATOR_MW`]) sont prises : le pilote se comporte alors comme avant.
 
+use crate::lang::{Text, text};
 use super::plant::{BANKS, LOOPS, Plant};
 use super::settings::Settings;
 use super::show;
@@ -44,7 +45,7 @@ pub struct PlantCapacity {
     pub loops_in_service: usize,
     /// Puissance nominale de l'alternateur de chaque circuit (MW), `None` sans turbine installée.
     pub alternator_mw: [Option<f64>; LOOPS],
-    /// Turbines conduites par le pilote dans les circuits en service (case « En service » cochée).
+    /// Turbines conduites par le pilote dans les circuits en service (« Turbines en service », sur sa page).
     pub turbine_in_service: [bool; LOOPS],
     pub coupled: [bool; LOOPS],
     /// Somme des alternateurs des circuits en service, et des alternateurs couplés (MW).
@@ -115,21 +116,19 @@ impl PlantCapacity {
     }
 
     /// Ligne de résumé, pour la carte de la production.
-    pub fn summary(&self) -> String {
+    pub fn summary(&self) -> Text {
         let installed = match self.installed_mw {
-            Some(mw) => format!("{mw:.0} MW installés"),
-            None => "puissance installée inconnue".to_string(),
+            Some(mw) => text!("{mw:.0} MW installés"),
+            None => text!("puissance installée inconnue"),
         };
         let complete = match (self.final_mw, self.installed_mw) {
-            (Some(f), Some(i)) if f > i + 0.5 => format!(" (centrale complète : {f:.0} MW)"),
-            _ => String::new(),
+            (Some(f), Some(i)) if f > i + 0.5 => text!(" (centrale complète : {f:.0} MW)"),
+            _ => Text::default(),
         };
         let turbines = match self.turbines_installed {
-            0 => "aucune turbine installée".to_string(),
-            n => format!(
-                "{n} turbine{} installée{} (alternateur ≈ {:.0} MW)",
-                if n > 1 { "s" } else { "" },
-                if n > 1 { "s" } else { "" },
+            0 => text!("aucune turbine installée"),
+            n => text!(
+                "turbines installées : {n} (alternateur ≈ {:.0} MW)",
                 self.typical_alternator_mw()
             ),
         };
@@ -137,12 +136,12 @@ impl PlantCapacity {
         let coupled = self.coupled.iter().filter(|x| **x).count();
         let demand = match self.demand_mw {
             Some(d) if self.coupled_mw > 0.0 => {
-                format!(" · demande {d:.0} MW = {:.0} % des alternateurs couplés", d / self.coupled_mw * 100.0)
+                text!(" · demande {d:.0} MW = {:.0} % des alternateurs couplés", d / self.coupled_mw * 100.0)
             }
-            Some(d) => format!(" · demande {d:.0} MW"),
-            None => String::new(),
+            Some(d) => text!(" · demande {d:.0} MW"),
+            None => Text::default(),
         };
-        format!(
+        text!(
             "{installed}{complete}, {turbines} · circuits en service {}/{} · turbines conduites {in_service}, couplées {coupled} ({}){demand}",
             self.loops_in_service,
             self.loops_installed,

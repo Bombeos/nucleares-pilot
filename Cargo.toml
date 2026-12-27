@@ -20,6 +20,8 @@ serde_json = "1.0.157"
 flate2 = "1.1.11"
 # Empreinte SHA-256 des nouvelles versions téléchargées, comparée à celle donnée par GitHub.
 sha2 = "0.11.3"
+# Macros `text!` et `tr!` des textes traduits (voir src/lang/mod.rs).
+lang-macros = { path = "src/lang/macros" }
 
 # En mode debug, on optimise les dépendances (egui) pour garder une interface fluide.
 [profile.dev.package."*"]

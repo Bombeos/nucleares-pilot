@@ -17,6 +17,8 @@ pénibles, élément par élément. Il est prévu pour le mode chimique (bore et
 - **Démarrage et arrêt du réacteur** sur ton ordre, par étapes, comme dans une vraie centrale.
 - **Prévision du xénon** : jusqu'où il montera, et si les barres suffiront.
 - **Un journal** de chaque partie, enregistré sur ton PC dans `data/journaux/`.
+- **En français ou en anglais** : le pilote démarre en anglais, la langue se change en haut de la page
+  Réglages (« Settings »).
 
 Il te reste des choses à faire : allumer les pompes, coupler les alternateurs, manœuvrer les vannes
 manuelles.
@@ -58,7 +60,7 @@ Tu veux modifier le code ? Le guide explique [comment compiler le pilote](docs/G
 Un souci ou une idée ? Ouvre une « issue » sur ce dépôt, en disant ce que faisait la centrale. Le journal de la
 partie (`data/journaux/journal_<date>_<heure>.jsonl.gz`) aide beaucoup.
 
-L'interface du programme et les commentaires du code sont en français pour l'instant.
+Les commentaires du code et les journaux de partie sont en français.
 
 ## Licence
 

@@ -102,11 +102,12 @@
 //!   alternateur de 400 MW) ; si la demande est plus basse, elle reste à cette charge minimale et
 //!   l'excédent part aux bancs de résistances.
 
+use crate::lang::{Joined, Text, text};
 use super::phase::{Phase, PhaseInfo};
 use super::plant::{LOOPS, Plant};
 use super::reactor::CoreProgram;
 use super::settings::{Settings, TotalDemandMode, TurbineSettings};
-use super::{Ctx, DriftWatch, Level, LoopState, Subsystem, SubsystemReport, show};
+use super::{Ctx, DriftWatch, Level, LoopState, Subsystem, SubsystemReport, show, show_rpm};
 use crate::pid::{Pid, PidGains, PidSnapshot, SafeClamp, ramp};
 
 /// Bouton de déclenchement des turbines : utilisé seulement en survitesse.
@@ -337,10 +338,10 @@ const TD_EXIT_PCT_S: f64 = 2.0;
 const TD_EXIT_DONE_PCT: f64 = 2.5;
 
 /// Ce que dit la puissance dérivée vers les bancs de résistances sur l'événement « Demande totale ».
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum EventSign {
     /// Impossible de juger.
-    Blind(&'static str),
+    Blind(Text),
     /// Surplus trop petit (ou valeurs en transition) pour juger.
     Unsure,
     /// Le surplus au-delà de la demande ne part plus aux bancs : l'événement est en cours.
@@ -356,27 +357,27 @@ enum EventSign {
 /// bancs, sauf pendant l'événement. Les bancs n'absorbent jamais plus que leur capacité.
 fn event_sign(p: &Plant, consumption: f64) -> EventSign {
     let r = &p.resistors;
-    let Some(demand) = p.demand_mw.filter(|d| d.is_finite()) else { return EventSign::Blind("demande du réseau illisible") };
+    let Some(demand) = p.demand_mw.filter(|d| d.is_finite()) else { return EventSign::Blind(text!("demande du réseau illisible")) };
     let Some(derived) = r.absorbed_mw.filter(|d| d.is_finite()) else {
-        return EventSign::Blind("puissance absorbée par les bancs illisible");
+        return EventSign::Blind(text!("puissance absorbée par les bancs illisible"));
     };
     if r.main_switch == Some(false) {
-        return EventSign::Blind("interrupteur principal des bancs de résistances coupé");
+        return EventSign::Blind(text!("interrupteur principal des bancs de résistances coupé"));
     }
     let capacity = p.resistor_capacity_mw.filter(|c| c.is_finite()).unwrap_or(0.0);
     if capacity < 1.0 {
-        return EventSign::Blind("bancs de résistances à 0 MW");
+        return EventSign::Blind(text!("bancs de résistances à 0 MW"));
     }
     let coupled = p.power_mw().unwrap_or(0.0);
     if coupled <= 0.0 {
-        return EventSign::Blind("aucun alternateur couplé ne produit");
+        return EventSign::Blind(text!("aucun alternateur couplé ne produit"));
     }
     // Dérivation automatique : le jeu cale le seuil sur la demande (0 tant que l'exploitation n'a pas
     // commencé). Seuil réglé à la main : le jeu ne coupe pas la dérivation pendant l'événement.
     match r.divert_from_mw.filter(|f| f.is_finite()) {
         Some(from) if (from - demand).abs() <= 0.5_f64.max(0.01 * demand.abs()) => {}
-        Some(_) => return EventSign::Blind("seuil de dérivation des bancs différent de la demande (dérivation réglée à la main ?)"),
-        None => return EventSign::Blind("seuil de dérivation illisible"),
+        Some(_) => return EventSign::Blind(text!("seuil de dérivation des bancs différent de la demande (dérivation réglée à la main ?)")),
+        None => return EventSign::Blind(text!("seuil de dérivation illisible")),
     }
     let uncoupled: f64 = p
         .loops
@@ -429,12 +430,12 @@ struct TotalDemand {
     unwinding: bool,
     unwinding_since: f64,
     /// Dernier changement à afficher, jusqu'à cette heure de l'horloge du pilote (et s'il alerte).
-    note: Option<(String, f64, Level)>,
+    note: Option<(Text, f64, Level)>,
 }
 
 impl TotalDemand {
     /// Met à jour le repérage avec ce que dit la dérivation à ce cycle.
-    fn observe(&mut self, sign: EventSign, clock: f64) {
+    fn observe(&mut self, sign: &EventSign, clock: f64) {
         match sign {
             EventSign::Event { .. } => {
                 self.gone_watch.reset();
@@ -442,7 +443,7 @@ impl TotalDemand {
                 if self.seen_watch.check(true, clock, TD_SEEN_S) && !self.seen {
                     self.seen = true;
                     self.note = Some((
-                        "événement repéré : le jeu n'envoie plus le surplus aux bancs de résistances".to_string(),
+                        text!("événement repéré : le jeu n'envoie plus le surplus aux bancs de résistances"),
                         clock + NOTE_S,
                         Level::Info,
                     ));
@@ -454,8 +455,7 @@ impl TotalDemand {
                 if self.gone_watch.check(true, clock, TD_GONE_S) && self.seen {
                     self.seen = false;
                     self.note = Some((
-                        "fin de l'événement repérée : le surplus repart aux bancs de résistances, retour au suivi de la demande"
-                            .to_string(),
+                        text!("fin de l'événement repérée : le surplus repart aux bancs de résistances, retour au suivi de la demande"),
                         clock + NOTE_S,
                         Level::Info,
                     ));
@@ -472,7 +472,7 @@ impl TotalDemand {
                 if self.blind_watch.check(self.seen, clock, TD_BLIND_S) {
                     self.seen = false;
                     self.note = Some((
-                        format!(
+                        text!(
                             "plus vérifiable depuis {TD_BLIND_S:.0} s ({reason}) : retour au suivi de la demande, la fin de \
                              l'événement ne se verrait pas ; passe sur « Forcé » s'il est toujours en cours"
                         ),
@@ -552,15 +552,15 @@ pub enum TurbineStep {
 }
 
 impl TurbineStep {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Text {
         match self {
-            TurbineStep::Stopped => "arrêtée, admission fermée",
-            TurbineStep::Rolling => "montée en vitesse",
-            TurbineStep::Synchronizing => "à la vitesse de synchro, à coupler",
-            TurbineStep::Loaded => "couplée, suit la demande",
-            TurbineStep::Unloading => "baisse de charge avant découplage",
-            TurbineStep::Tripped => "déclenchée, en attente de réarmement",
-            TurbineStep::Player => "laissée au joueur",
+            TurbineStep::Stopped => text!("arrêtée, admission fermée"),
+            TurbineStep::Rolling => text!("montée en vitesse"),
+            TurbineStep::Synchronizing => text!("à la vitesse de synchro, à coupler"),
+            TurbineStep::Loaded => text!("couplée, suit la demande"),
+            TurbineStep::Unloading => text!("baisse de charge avant découplage"),
+            TurbineStep::Tripped => text!("déclenchée, en attente de réarmement"),
+            TurbineStep::Player => text!("laissée au joueur"),
         }
     }
 }
@@ -582,7 +582,7 @@ struct Unit {
     /// Production au cycle précédent (MW).
     last_mw: f64,
     /// Dernier événement à afficher, jusqu'à cette heure de l'horloge du pilote.
-    note: Option<(String, f64)>,
+    note: Option<(Text, f64)>,
     no_output: DriftWatch,
     /// MW par % de couple, mesuré couplée (≈ 4 pour un alternateur de 400 MW) : donne la charge minimale.
     mw_per_torque: Option<f64>,
@@ -637,14 +637,14 @@ fn rate_limited(pid: &mut Pid, setpoint: f64, pv: f64, dt: f64, up: f64, down: f
 }
 
 /// Couple affiché sur la carte, avec la limite qui a retenu l'admission.
-fn torque_text(torque: Option<f64>, limit: Option<TorqueLimit>) -> String {
+fn torque_text(torque: Option<f64>, limit: Option<TorqueLimit>) -> Text {
     match (torque, limit) {
-        (Some(t), Some(TorqueLimit::Floor)) => format!(", couple {t:.0} % : admission tenue, plancher {TORQUE_FLOOR:.0} %"),
-        (Some(t), Some(TorqueLimit::Ceiling)) => format!(", couple {t:.0} % : assez pour accélérer"),
-        (Some(t), Some(TorqueLimit::Power)) => format!(", couple {t:.0} % : bridée par les bancs de résistances"),
-        (None, Some(TorqueLimit::Power)) => ", bridée par les bancs de résistances".to_string(),
-        (Some(t), None) => format!(", couple {t:.0} %"),
-        (None, _) => String::new(),
+        (Some(t), Some(TorqueLimit::Floor)) => text!(", couple {t:.0} % : admission tenue, plancher {TORQUE_FLOOR:.0} %"),
+        (Some(t), Some(TorqueLimit::Ceiling)) => text!(", couple {t:.0} % : assez pour accélérer"),
+        (Some(t), Some(TorqueLimit::Power)) => text!(", couple {t:.0} % : bridée par les bancs de résistances"),
+        (None, Some(TorqueLimit::Power)) => text!(", bridée par les bancs de résistances"),
+        (Some(t), None) => text!(", couple {t:.0} %"),
+        (None, _) => Text::default(),
     }
 }
 
@@ -980,7 +980,7 @@ impl TurbineLoop {
         // consigne de la centrale poussée vers la limite, en rampe, tant que cœur, GV et condenseur suivent.
         let base_total = target_total;
         let sign = event_sign(p, consumption);
-        self.total.observe(sign, clock);
+        self.total.observe(&sign, clock);
         let td_wanted = match s.total_demand {
             TotalDemandMode::Off => false,
             TotalDemandMode::Auto => self.total.seen,
@@ -1014,20 +1014,20 @@ impl TurbineLoop {
                 .map(|&i| self.units[i].total_demand_cap(p.loops[i].rpm.unwrap_or(0.0), s.sync_rpm, td_torque_cap))
                 .sum::<f64>();
         // Ce qui suspend la montée (hold) ou fait baisser la production (back).
-        let mut td_hold: Vec<String> = Vec::new();
-        let mut td_back: Vec<String> = Vec::new();
+        let mut td_hold: Vec<Text> = Vec::new();
+        let mut td_back: Vec<Text> = Vec::new();
         if td_on {
             if let Some(t) = p.core_temp {
                 let alarm = settings.safety.alarm_temp;
                 let target = settings.rods.target_temp;
                 if t >= alarm {
-                    td_back.push(format!("cœur à {t:.0} °C, au-delà de l'alarme ({alarm:.0} °C)"));
+                    td_back.push(text!("cœur à {t:.0} °C, au-delà de l'alarme ({alarm:.0} °C)"));
                 } else if t >= alarm - TD_ALARM_MARGIN_C {
-                    td_hold.push(format!("cœur à {t:.0} °C, près de l'alarme ({alarm:.0} °C)"));
+                    td_hold.push(text!("cœur à {t:.0} °C, près de l'alarme ({alarm:.0} °C)"));
                 } else if core.is_some() && t < target - 2.0 * TD_CORE_LAG_C {
-                    td_back.push(format!("cœur à {t:.0} °C, {:.0} °C sous sa cible : il ne suit plus", target - t));
+                    td_back.push(text!("cœur à {t:.0} °C, {:.0} °C sous sa cible : il ne suit plus", target - t));
                 } else if core.is_some() && t < target - TD_CORE_LAG_C {
-                    td_hold.push(format!("cœur à {t:.0} °C, {:.0} °C sous sa cible", target - t));
+                    td_hold.push(text!("cœur à {t:.0} °C, {:.0} °C sous sa cible", target - t));
                 }
             }
             for &i in &loaded_now {
@@ -1035,23 +1035,23 @@ impl TurbineLoop {
                 let n = i + 1;
                 if let Some(pressure) = l.sg_pressure {
                     if pressure < s.min_steam_pressure {
-                        td_back.push(format!("GV {n} à {pressure:.0} bar"));
+                        td_back.push(text!("GV {n} à {pressure:.0} bar"));
                     } else if pressure < s.min_steam_pressure + TD_GV_MARGIN_BAR {
-                        td_hold.push(format!("GV {n} à {pressure:.0} bar"));
+                        td_hold.push(text!("GV {n} à {pressure:.0} bar"));
                     }
                 }
                 if let Some(level) = p.sg_level(i, settings.steam_gen.capacity)
                     && level < settings.steam_gen.low_limit
                 {
-                    td_hold.push(format!("GV {n} à {level:.0} % d'eau"));
+                    td_hold.push(text!("GV {n} à {level:.0} % d'eau"));
                 }
             }
             if cond_bad {
-                td_back.push("condenseur sans vide ou sans circulation".to_string());
+                td_back.push(text!("condenseur sans vide ou sans circulation"));
             } else if let Some(pressure) = c.pressure
                 && pressure > 0.5 * (cs.vacuum_ready_pressure + cs.vacuum_lost_pressure)
             {
-                td_hold.push(format!("condenseur à {pressure:.2} bar"));
+                td_hold.push(text!("condenseur à {pressure:.2} bar"));
             }
         }
         let mut td_capped = false;
@@ -1088,126 +1088,124 @@ impl TurbineLoop {
         };
 
         let program = if core == Some(CoreProgram::Stop) && matches!(ph, Phase::Power | Phase::Startup) {
-            "Mise à l'arrêt du cœur : baisse de charge, puis découplage par toi".to_string()
+            text!("Mise à l'arrêt du cœur : baisse de charge, puis découplage par toi")
         } else {
             match ph {
                 Phase::Shutdown | Phase::Unknown => {
-                    "Arrêt : admission fermée, le contournement tient la pression des GV si de la vapeur se forme".to_string()
+                    text!("Arrêt : admission fermée, le contournement tient la pression des GV si de la vapeur se forme")
                 }
                 Phase::Startup => {
-                    "Démarrage : admission fermée, la vapeur part au condenseur par le contournement ; turbines lancées en puissance"
-                        .to_string()
+                    text!("Démarrage : admission fermée, la vapeur part au condenseur par le contournement ; turbines lancées en puissance")
                 }
-                Phase::Power => "Puissance : montée en vitesse, couplage par toi, puis suivi de la demande en rampe".to_string(),
-                Phase::Lowering => "Baisse : charge réduite au minimum, puis découplage par toi".to_string(),
+                Phase::Power => text!("Puissance : montée en vitesse, couplage par toi, puis suivi de la demande en rampe"),
+                Phase::Lowering => text!("Baisse : charge réduite au minimum, puis découplage par toi"),
             }
         };
-        rep.line("Programme", program);
+        rep.line(text!("Programme"), program);
         rep.line(
-            "Production",
-            format!(
+            text!("Production"),
+            text!(
                 "{} (demande du réseau {}{})",
                 show(power, 1, "MW"),
                 show(p.demand_mw, 1, "MW"),
                 match target_total {
-                    Some(t) if td_on => format!(", visée {t:.0} MW : Demande totale"),
-                    Some(t) if s.follow_demand && consumption >= 0.05 => format!(
+                    Some(t) if td_on => text!(", visée {t:.0} MW : Demande totale"),
+                    Some(t) if s.follow_demand && consumption >= 0.05 => text!(
                         ", visée {t:.1} MW = demande + {:.0} % + {consumption:.1} MW pour la centrale",
                         s.demand_margin_pct
                     ),
-                    Some(t) if s.follow_demand => format!(", visée {t:.1} MW = demande + {:.0} %", s.demand_margin_pct),
-                    Some(t) => format!(", visée {t:.0} MW"),
-                    None => String::new(),
+                    Some(t) if s.follow_demand => text!(", visée {t:.1} MW = demande + {:.0} %", s.demand_margin_pct),
+                    Some(t) => text!(", visée {t:.0} MW"),
+                    None => Text::default(),
                 }
             ),
         );
         if s.total_demand != TotalDemandMode::Off || self.total.seen {
-            let installed_text = installed.map_or("puissance installée inconnue".to_string(), |m| format!("{m:.0} MW installés"));
+            let installed_text = installed.map_or(text!("puissance installée inconnue"), |m| text!("{m:.0} MW installés"));
             let delivered = (power.unwrap_or(0.0) - consumption).max(0.0);
             let delivered_text = match installed {
                 Some(m) if td_on => {
                     let bonus = total_demand_bonus(delivered, m);
                     if bonus > 1.0 {
-                        format!(" ; livrés {:.0} % de la puissance installée, prime ×{bonus:.1} sur l'excédent", delivered / m * 100.0)
+                        text!(" ; livrés {:.0} % de la puissance installée, prime ×{bonus:.1} sur l'excédent", delivered / m * 100.0)
                     } else {
-                        format!(" ; livrés {:.0} % de la puissance installée", delivered / m * 100.0)
+                        text!(" ; livrés {:.0} % de la puissance installée", delivered / m * 100.0)
                     }
                 }
-                _ => String::new(),
+                _ => Text::default(),
             };
             let mut text = if td_on {
                 let why = if self.total.seen && s.total_demand == TotalDemandMode::Auto {
-                    "événement en cours (repéré : le jeu n'envoie plus le surplus aux bancs de résistances)"
+                    text!("événement en cours (repéré : le jeu n'envoie plus le surplus aux bancs de résistances)")
                 } else if self.total.seen {
-                    "forcée, événement en cours"
+                    text!("forcée, événement en cours")
                 } else {
-                    "forcée"
+                    text!("forcée")
                 };
                 let limit_text = match (installed_limit, transfo_cap) {
-                    (Some(il), Some(tc)) if tc < il => format!(
+                    (Some(il), Some(tc)) if tc < il => text!(
                         "{td_limit:.0} MW (transformateurs ; {:.0} % de {installed_text} donneraient {il:.0} MW)",
                         s.total_demand_limit_pct
                     ),
-                    (Some(_), _) => format!("{td_limit:.0} MW ({:.0} % de {installed_text})", s.total_demand_limit_pct),
-                    (None, Some(_)) => format!("{td_limit:.0} MW (transformateurs ; {installed_text})"),
-                    (None, None) => format!("{installed_text}, alternateurs à {td_torque_cap:.0} % de couple au plus"),
+                    (Some(_), _) => text!("{td_limit:.0} MW ({:.0} % de {installed_text})", s.total_demand_limit_pct),
+                    (None, Some(_)) => text!("{td_limit:.0} MW (transformateurs ; {installed_text})"),
+                    (None, None) => text!("{installed_text}, alternateurs à {td_torque_cap:.0} % de couple au plus"),
                 };
                 let mut t = match self.total.sp {
-                    Some(sp) => format!(
+                    Some(sp) => text!(
                         "{why} · visée {sp:.0} MW, montée de {td_rise_mw_s:.1} MW/s ({:.2} %/s des alternateurs couplés) jusqu'à \
                          {limit_text}{delivered_text}",
                         s.total_demand_rise_pct_s
                     ),
-                    None => format!("{why} · en attente d'une turbine couplée ; limite {limit_text}"),
+                    None => text!("{why} · en attente d'une turbine couplée ; limite {limit_text}"),
                 };
                 if !td_back.is_empty() {
-                    t.push_str(&format!(" · production réduite : {}", td_back.join(", ")));
+                    t.push(text!(" · production réduite : {}", td_back.joined(", ")));
                 } else if !td_hold.is_empty() {
-                    t.push_str(&format!(" · montée suspendue : {}", td_hold.join(", ")));
+                    t.push(text!(" · montée suspendue : {}", td_hold.joined(", ")));
                 } else if td_capped {
-                    t.push_str(&format!(" · alternateurs couplés au maximum ({td_torque_cap:.0} % de couple)"));
+                    t.push(text!(" · alternateurs couplés au maximum ({td_torque_cap:.0} % de couple)"));
                 } else if self.total.sp.is_some_and(|sp| sp >= td_limit - 0.5) {
-                    t.push_str(" · limite atteinte");
+                    t.push(text!(" · limite atteinte"));
                 }
                 t
             } else {
                 match (s.total_demand, self.total.seen) {
-                    (TotalDemandMode::Off, _) => "événement repéré, mais réglé sur Non : la production suit la demande".to_string(),
-                    (_, true) if !active => "événement repéré ; turbines sur OFF : le pilote ne pousse pas la production".to_string(),
-                    (TotalDemandMode::Forced, _) if !active => "forcée ; turbines sur OFF : le pilote ne pousse pas la production".to_string(),
+                    (TotalDemandMode::Off, _) => text!("événement repéré, mais réglé sur Non : la production suit la demande"),
+                    (_, true) if !active => text!("événement repéré ; turbines sur OFF : le pilote ne pousse pas la production"),
+                    (TotalDemandMode::Forced, _) if !active => text!("forcée ; turbines sur OFF : le pilote ne pousse pas la production"),
                     (_, true) | (TotalDemandMode::Forced, _) => {
-                        "en attente de la puissance (cœur à sa température, ni arrêt ni baisse en cours)".to_string()
+                        text!("en attente de la puissance (cœur à sa température, ni arrêt ni baisse en cours)")
                     }
-                    (TotalDemandMode::Auto, false) => match sign {
-                        EventSign::Blind(reason) => format!("en veille, repérage impossible pour l'instant : {reason}"),
-                        _ => "en veille : le pilote guette l'événement (surplus au-delà de la demande que le jeu n'enverrait plus \
-                              aux bancs de résistances), puis produit au maximum"
-                            .to_string(),
+                    (TotalDemandMode::Auto, false) => match &sign {
+                        EventSign::Blind(reason) => text!("en veille, repérage impossible pour l'instant : {reason}"),
+                        _ => text!("en veille : le pilote guette l'événement (surplus au-delà de la demande que le jeu n'enverrait plus \
+                              aux bancs de résistances), puis produit au maximum"),
                     },
                 }
             };
             if self.total.unwinding {
-                text.push_str(&format!(" · baisse rapide ({:.0} MW/s) vers la visée habituelle", TD_EXIT_PCT_S / 100.0 * fleet_mw));
+                text.push(text!(" · baisse rapide ({:.0} MW/s) vers la visée habituelle", TD_EXIT_PCT_S / 100.0 * fleet_mw));
             }
             if let Some((note, until, level)) = &self.total.note {
                 if clock <= *until {
-                    text.push_str(&format!(" · {note}"));
+                    text.push(text!(" · {note}"));
                     ctx.alerts.push(super::Alert {
                         level: *level,
                         subsystem: Subsystem::Turbine,
-                        message: format!("Demande totale : {note}"),
+                        message: text!("Demande totale : {note}"),
                     });
                 } else {
                     self.total.note = None;
                 }
             }
-            rep.line("Demande totale", text);
+            rep.line(text!("Demande totale"), text);
         }
         if td_on && let Some(sp) = self.total.sp {
             ctx.alerts.push(super::Alert {
                 level: Level::Info,
                 subsystem: Subsystem::Turbine,
-                message: format!(
+                message: text!(
                     "Demande totale en cours : production poussée vers {td_limit:.0} MW (visée {sp:.0} MW), réglable sur la carte des turbines"
                 ),
             });
@@ -1215,41 +1213,41 @@ impl TurbineLoop {
         // Forcée alors que le jeu dérive le surplus comme d'habitude : pas d'événement en cours.
         let forced_normal = matches!(sign, EventSign::Normal { .. }) && td_on && !self.total.seen;
         if self.total.forced_normal.check(forced_normal, clock, 10.0)
-            && let EventSign::Normal { surplus } = sign
+            && let EventSign::Normal { surplus } = &sign
         {
             ctx.alerts.push(super::Alert {
                 level: Level::Warning,
                 subsystem: Subsystem::Turbine,
-                message: format!(
+                message: text!(
                     "Demande totale forcée, mais le jeu envoie {surplus:.0} MW de surplus aux bancs de résistances : l'événement \
                      n'est pas en cours (ils chauffent, et la ville reçoit ce qu'ils ne prennent pas). Repasse sur Auto ou Non"
                 ),
             });
         }
         let condenser_text = if cond_ready {
-            "prêt pour la vapeur (vide établi, circulation en marche)".to_string()
+            text!("prêt pour la vapeur (vide établi, circulation en marche)")
         } else if circ == Some(false) {
-            "pas prêt : pompe de circulation arrêtée".to_string()
+            text!("pas prêt : pompe de circulation arrêtée")
         } else if raising {
-            format!(
+            text!(
                 "pas prêt : {}, vide en cours avec la vapeur des GV (SMSI, prise sur le contournement) ; turbines lancées une \
                  fois le vide établi ({:.2} bar)",
                 show(c.pressure, 3, "bar"),
                 cs.vacuum_ready_pressure
             )
         } else {
-            format!(
+            text!(
                 "pas prêt : {} (turbines lancées une fois le vide établi, {:.2} bar)",
                 show(c.pressure, 3, "bar"),
                 cs.vacuum_ready_pressure
             )
         };
-        rep.line("Condenseur", condenser_text);
+        rep.line(text!("Condenseur"), condenser_text);
 
         let breaker_text = |open: Option<bool>| match open {
-            Some(true) => "disjoncteur ouvert",
-            Some(false) => "disjoncteur fermé",
-            None => "disjoncteur ?",
+            Some(true) => text!("disjoncteur ouvert"),
+            Some(false) => text!("disjoncteur fermé"),
+            None => text!("disjoncteur ?"),
         };
         let any_installed = p.loops.iter().any(|l| l.turbine_installed);
 
@@ -1259,10 +1257,10 @@ impl TurbineLoop {
                     continue;
                 }
                 rep.line(
-                    format!("Turbine {}", i + 1),
-                    format!(
+                    text!("Turbine {}", i + 1),
+                    text!(
                         "{} · {} · admission {} · contournement {} · {}",
-                        show(l.rpm, 0, "tr/min"),
+                        show_rpm(l.rpm),
                         show(l.generator_kw.map(|kw| kw / 1000.0), 1, "MW"),
                         show(l.mscv_actual, 1, "%"),
                         show(l.bypass_actual, 0, "%"),
@@ -1281,7 +1279,7 @@ impl TurbineLoop {
                 for u in &mut self.units {
                     if u.step == TurbineStep::Tripped {
                         u.step = TurbineStep::Stopped;
-                        u.note = Some(("réarmée".to_string(), clock + NOTE_S));
+                        u.note = Some((text!("réarmée"), clock + NOTE_S));
                     }
                 }
             }
@@ -1355,7 +1353,7 @@ impl TurbineLoop {
                 TurbineStep::Rolling | TurbineStep::Synchronizing => {
                     if l.coupled {
                         u.enter_loaded(mw, opening, s);
-                        u.note = Some(("couplée par toi : prise de charge".to_string(), clock + NOTE_S));
+                        u.note = Some((text!("couplée par toi : prise de charge"), clock + NOTE_S));
                     } else if !keep_running || cond_lost || !pressure_hold {
                         u.step = TurbineStep::Stopped;
                     } else if (rpm - s.sync_rpm).abs() <= s.sync_band {
@@ -1388,7 +1386,7 @@ impl TurbineLoop {
                         if was_loaded {
                             // Perte de charge : la vapeur que prenait la turbine part au contournement.
                             u.bypass_kick = u.last_out.map(|o| (o - hold).max(0.0));
-                            u.note = Some((format!("découplée en charge ({:.0} MW) : admission refermée", u.last_mw), clock + NOTE_S));
+                            u.note = Some((text!("découplée en charge ({:.0} MW) : admission refermée", u.last_mw), clock + NOTE_S));
                         }
                         if retained {
                             // Retenue à la vitesse de synchro, prête pour un nouveau couplage.
@@ -1406,12 +1404,13 @@ impl TurbineLoop {
         }
 
         let turbines_list = |list: &[usize]| {
-            let names: Vec<String> = list.iter().map(|n| n.to_string()).collect();
-            format!("{} {}", if list.len() > 1 { "turbines" } else { "turbine" }, names.join(", "))
+            let names: Vec<Text> = list.iter().map(|n| Text::raw(n.to_string())).collect();
+            let names = names.joined(", ");
+            if list.len() > 1 { text!("turbines {names}") } else { text!("turbine {names}") }
         };
-        let mut roll_waits: Vec<String> = Vec::new();
+        let mut roll_waits: Vec<Text> = Vec::new();
         if !no_banks.is_empty() {
-            roll_waits.push(format!(
+            roll_waits.push(text!(
                 "{} : bancs de résistances à {:.0} MW, branche-les (interrupteur principal et bancs, barres en place) : \
                  découplée, une turbine y envoie son courant, il n'a pas d'autre sortie",
                 turbines_list(&no_banks),
@@ -1419,7 +1418,7 @@ impl TurbineLoop {
             ));
         }
         if !one_at_a_time.is_empty() {
-            roll_waits.push(format!(
+            roll_waits.push(text!(
                 "{} : attend le couplage de celle déjà lancée (bancs de résistances à {:.0} MW, pas assez pour deux \
                  montées à la fois)",
                 turbines_list(&one_at_a_time),
@@ -1448,8 +1447,8 @@ impl TurbineLoop {
             .sum();
         // Marge de l'alerte de dérive : un cran de chaque turbine au cran près.
         let mut notch_slack = 0.0;
-        let mut notch_lines: Vec<String> = Vec::new();
-        let mut actions: Vec<String> = Vec::new();
+        let mut notch_lines: Vec<Text> = Vec::new();
+        let mut actions: Vec<Text> = Vec::new();
         let mut blocked = Vec::new();
         let mut at_max = false;
         let mut held = false;
@@ -1476,7 +1475,7 @@ impl TurbineLoop {
             let rpm = l.rpm.unwrap_or(0.0);
             let mw = l.generator_kw.map_or(0.0, |kw| kw / 1000.0);
             let step = u.step;
-            let mut detail = String::new();
+            let mut detail = Text::default();
             // Découplé, son courant ne va que dans les bancs de résistances.
             if !l.coupled && mw > UNABSORBED_FREE_MW {
                 unabsorbed.push((n, mw));
@@ -1557,7 +1556,7 @@ impl TurbineLoop {
                         if out != raw {
                             u.speed_pid.track(out);
                         }
-                        detail = format!(" (vitesse visée {:.0} tr/min{})", u.speed_sp, torque_text(l.torque, limit));
+                        detail = text!(" (vitesse visée {:.0} tr/min{})", u.speed_sp, torque_text(l.torque, limit));
                         // Vitesse qui ne bouge plus loin de la synchro, rampe finie : la turbine est à sa
                         // vitesse max (3 060 + le réglage du synchroscope), le pilote n'y peut rien.
                         if u.steady.1.is_nan() || (rpm - u.steady.0).abs() > STEADY_RPM {
@@ -1568,11 +1567,11 @@ impl TurbineLoop {
                             && (rpm - s.sync_rpm).abs() > s.sync_band
                             && l.torque.is_some_and(|t| t >= GAME_TORQUE_MIN)
                         {
-                            actions.push(format!("régler la vitesse de la turbine {n} au synchroscope ({rpm:.0} tr/min)"));
+                            actions.push(text!("régler la vitesse de la turbine {n} au synchroscope ({rpm:.0} tr/min)"));
                             ctx.alerts.push(super::Alert {
                                 level: Level::Info,
                                 subsystem: Subsystem::Turbine,
-                                message: format!(
+                                message: text!(
                                     "Turbine {n} plafonnée à {rpm:.0} tr/min : amène-la à {:.0} avec le réglage de vitesse du \
                                      synchroscope, puis couple-la",
                                     s.sync_rpm
@@ -1629,7 +1628,7 @@ impl TurbineLoop {
                         // Près de la visée : vannes du jeu au % près, la production ne prend que des
                         // crans. Le pilote choisit le cran (le plus proche de la visée qui reste au-dessus
                         // de la demande), le PID le suit sans battre entre deux.
-                        let mut notch_text: Option<String> = None;
+                        let mut notch_text: Option<Text> = None;
                         let rest = loaded_mw - mw;
                         let goal = target_total.map_or(target, |t| (t - others_mw - rest).max(min_load)).min(td_cap.unwrap_or(f64::INFINITY));
                         let floor = floor_total.map_or(min_load, |f| (f - others_mw - rest).max(min_load));
@@ -1660,16 +1659,16 @@ impl TurbineLoop {
                             notch_slack += k;
                             let ok = mw >= floor;
                             notch_text = Some(if !ok {
-                                format!(", cran de {notch:.0} % : sous la demande, un cran de plus dans un instant")
+                                text!(", cran de {notch:.0} % : sous la demande, un cran de plus dans un instant")
                             } else if td_cap.is_some() {
-                                format!(", cran de {notch:.0} % (≈ {k:.1} MW par cran) : le plus haut sous la visée de la Demande totale")
+                                text!(", cran de {notch:.0} % (≈ {k:.1} MW par cran) : le plus haut sous la visée de la Demande totale")
                             } else if floor_total.is_some() {
-                                format!(", cran de {notch:.0} % (≈ {k:.1} MW par cran) : le plus juste au-dessus de la demande")
+                                text!(", cran de {notch:.0} % (≈ {k:.1} MW par cran) : le plus juste au-dessus de la demande")
                             } else {
-                                format!(", cran de {notch:.0} % (≈ {k:.1} MW par cran) : le plus proche de la consigne")
+                                text!(", cran de {notch:.0} % (≈ {k:.1} MW par cran) : le plus proche de la consigne")
                             });
                             if ok && floor_total.is_some() && mw > goal + 0.5 {
-                                notch_lines.push(format!(
+                                notch_lines.push(text!(
                                     "turbine {n} : {mw:.1} MW au cran de {notch:.0} % ; le cran du dessous (≈ {:.1} MW) passerait \
                                      sous la demande, le surplus part aux bancs de résistances",
                                     (mw - k).max(0.0)
@@ -1698,27 +1697,27 @@ impl TurbineLoop {
                             if u.notch.is_some() {
                                 u.notch = Some(prev.round_ties_even());
                             }
-                            blocked.push(format!("turbine {n} (GV à {pressure:.0} bar)"));
+                            blocked.push(text!("turbine {n} (GV à {pressure:.0} bar)"));
                         }
                         if out >= s.max_opening - 0.5 && mw < u.load_sp - SHORT_AT_MAX_MW * cap.scale(i) {
                             at_max = true;
                         }
-                        detail = format!(
+                        detail = text!(
                             " (consigne {:.0} MW{}{})",
                             if u.notch.is_some() { goal } else { u.load_sp },
                             torque_text(l.torque, limit),
                             match &notch_text {
-                                Some(text) if limit.is_none() => text.as_str(),
-                                _ => "",
+                                Some(text) if limit.is_none() => text.clone(),
+                                _ => Text::default(),
                             }
                         );
                         let at_floor = u.load_sp <= min_load + 0.5 && l.torque.is_some_and(|t| t <= UNLOADED_TORQUE);
                         if step == TurbineStep::Unloading && (mw <= min_load + UNLOADED_MARGIN || at_floor) {
-                            actions.push(format!("découpler la turbine {n}"));
+                            actions.push(text!("découpler la turbine {n}"));
                             ctx.alerts.push(super::Alert {
                                 level: Level::Info,
                                 subsystem: Subsystem::Turbine,
-                                message: format!(
+                                message: text!(
                                     "Turbine {n} déchargée ({mw:.0} MW) : ouvre son disjoncteur pour la découpler du réseau"
                                 ),
                             });
@@ -1734,7 +1733,7 @@ impl TurbineLoop {
                     ctx.alerts.push(super::Alert {
                         level: Level::Warning,
                         subsystem: Subsystem::Turbine,
-                        message: format!("Turbine {n} en survitesse ({rpm:.0} tr/min) : admission fermée"),
+                        message: text!("Turbine {n} en survitesse ({rpm:.0} tr/min) : admission fermée"),
                     });
                 }
                 if rpm > s.trip_rpm {
@@ -1744,7 +1743,7 @@ impl TurbineLoop {
                         ctx.alerts.push(super::Alert {
                             level: Level::Critical,
                             subsystem: Subsystem::Turbine,
-                            message: format!("Turbine {n} à {rpm:.0} tr/min malgré le déclenchement : vérifie-la dans le jeu"),
+                            message: text!("Turbine {n} à {rpm:.0} tr/min malgré le déclenchement : vérifie-la dans le jeu"),
                         });
                     }
                 }
@@ -1760,7 +1759,7 @@ impl TurbineLoop {
                     ctx.alerts.push(super::Alert {
                         level: Level::Warning,
                         subsystem: Subsystem::Turbine,
-                        message: format!("Turbine {n} : admission ouverte mais aucune production"),
+                        message: text!("Turbine {n} : admission ouverte mais aucune production"),
                     });
                 }
 
@@ -1845,13 +1844,13 @@ impl TurbineLoop {
                 };
                 let bypass_ceiling = u.bypass_ceiling.min(room);
                 if bypass_ceiling < TURNING_BYPASS_MAX - 0.5 {
-                    yielding.push(format!("{bypass_ceiling:.0} % au plus pour la turbine {n}"));
+                    yielding.push(text!("{bypass_ceiling:.0} % au plus pour la turbine {n}"));
                 }
                 if gv_high && uses_steam {
                     ctx.alerts.push(super::Alert {
                         level: Level::Info,
                         subsystem: Subsystem::Turbine,
-                        message: format!(
+                        message: text!(
                             "GV {n} à {:.0} bar, au-dessus des {dump_pressure:.0} bar du contournement : le cœur fait plus de \
                              vapeur que le GV ne peut en sortir, c'est sa température qui fixe la pression du GV. La \
                              turbine {n} garde sa vapeur (contournement à {:.0} % au plus) ; baisse la température cible du \
@@ -1887,7 +1886,7 @@ impl TurbineLoop {
                                 ctx.alerts.push(super::Alert {
                                     level: Level::Warning,
                                     subsystem: Subsystem::Turbine,
-                                    message: format!(
+                                    message: text!(
                                         "GV {n} à {pressure:.0} bar : contournement fermé car le condenseur n'a pas son vide \
                                          (les évents des GV s'ouvriront en surpression)"
                                     ),
@@ -1896,7 +1895,7 @@ impl TurbineLoop {
                             0.0
                         };
                         ctx.out.number(Subsystem::Turbine, &bypass_var(i), b, STEP_BYPASS, clock);
-                        bypass_text.push(format!("{b:.0} %"));
+                        bypass_text.push(text!("{b:.0} %"));
                     }
                 } else {
                     u.bypass_ready = false;
@@ -1905,23 +1904,23 @@ impl TurbineLoop {
 
             // Au joueur de coupler.
             if step == TurbineStep::Synchronizing && (rpm - s.sync_rpm).abs() <= s.sync_band {
-                actions.push(format!("coupler la turbine {n}"));
+                actions.push(text!("coupler la turbine {n}"));
                 ctx.alerts.push(super::Alert {
                     level: Level::Info,
                     subsystem: Subsystem::Turbine,
-                    message: format!(
+                    message: text!(
                         "Turbine {n} à {rpm:.0} tr/min, prête à coupler : amène le synchroscope en haut, puis ferme son disjoncteur"
                     ),
                 });
             }
             if let Some((text, until)) = &u.note {
                 if clock <= *until {
-                    detail.push_str(&format!(" · {text}"));
+                    detail.push(text!(" · {text}"));
                     if text.starts_with("découplée en charge") {
                         ctx.alerts.push(super::Alert {
                             level: Level::Warning,
                             subsystem: Subsystem::Turbine,
-                            message: format!("Turbine {n} {text}, vapeur envoyée au contournement"),
+                            message: text!("Turbine {n} {text}, vapeur envoyée au contournement"),
                         });
                     }
                 } else {
@@ -1930,18 +1929,18 @@ impl TurbineLoop {
             }
             u.last_mw = mw;
             let label = if step == TurbineStep::Player && !l.in_service {
-                "circuit pas en service"
+                text!("circuit pas en service")
             } else if step == TurbineStep::Loaded && td_on {
-                "couplée, Demande totale : produit au maximum"
+                text!("couplée, Demande totale : produit au maximum")
             } else {
                 step.label()
             };
             rep.line(
-                format!("Turbine {n}"),
-                format!(
+                text!("Turbine {n}"),
+                text!(
                     "{}{detail} · {} · {} · admission {} · contournement {} · {}",
                     label,
-                    show(l.rpm, 0, "tr/min"),
+                    show_rpm(l.rpm),
                     show(l.generator_kw.map(|kw| kw / 1000.0), 1, "MW"),
                     show(l.mscv_actual, 1, "%"),
                     show(l.bypass_actual, 0, "%"),
@@ -1962,7 +1961,7 @@ impl TurbineLoop {
             ctx.alerts.push(super::Alert {
                 level: Level::Critical,
                 subsystem: Subsystem::Turbine,
-                message: format!("Turbine {n} à {rpm:.0} tr/min : turbines déclenchées (STEAM_TURBINE_TRIP)"),
+                message: text!("Turbine {n} à {rpm:.0} tr/min : turbines déclenchées (STEAM_TURBINE_TRIP)"),
             });
         }
 
@@ -1970,12 +1969,11 @@ impl TurbineLoop {
             ctx.alerts.push(super::Alert {
                 level: Level::Critical,
                 subsystem: Subsystem::Turbine,
-                message: "Turbines déclenchées (survitesse) : vérifie-les dans le jeu, puis réarme-les sur la carte des turbines"
-                    .to_string(),
+                message: text!("Turbines déclenchées (survitesse) : vérifie-les dans le jeu, puis réarme-les sur la carte des turbines"),
             });
         }
         if !actions.is_empty() {
-            rep.line("À toi", actions.join(" ; "));
+            rep.line(text!("À toi"), actions.joined(" ; "));
         }
         if s.bypass_control {
             let turbines_first = (0..LOOPS).any(|i| {
@@ -1986,64 +1984,64 @@ impl TurbineLoop {
                     )
             });
             let mut smsi_text = if smsi_floor > 0.0 {
-                format!(" · au moins {smsi_floor:.0} % pour la SMSI (elle prend sa vapeur sur le contournement)")
+                text!(" · au moins {smsi_floor:.0} % pour la SMSI (elle prend sa vapeur sur le contournement)")
             } else {
-                String::new()
+                Text::default()
             };
             if turbines_first {
-                smsi_text.push_str(&format!(
+                smsi_text.push(text!(
                     " · {TURNING_BYPASS_MAX:.0} % au plus quand la turbine de son GV tourne : elle passe avant"
                 ));
             }
             rep.line(
-                "Contournement",
+                text!("Contournement"),
                 if raising {
-                    format!(
+                    text!(
                         "ouvert pour la SMSI pendant que le condenseur fait son vide (au moins {smsi_floor:.0} %, GV tenus sous {dump_pressure:.0} bar) : {}",
-                        bypass_text.join(", ")
+                        bypass_text.joined(", ")
                     )
                 } else if dump_ok {
                     if dump_pressure < s.steam_pressure_max - 0.5 {
-                        format!(
+                        text!(
                             "tient les GV sous {dump_pressure:.0} bar (abaissée pour refroidir le cœur jusqu'à sa température d'arrêt) : {}{smsi_text}",
-                            bypass_text.join(", ")
+                            bypass_text.joined(", ")
                         )
                     } else {
-                        format!("tient les GV sous {:.0} bar : {}{smsi_text}", s.steam_pressure_max, bypass_text.join(", "))
+                        text!("tient les GV sous {:.0} bar : {}{smsi_text}", s.steam_pressure_max, bypass_text.joined(", "))
                     }
                 } else {
-                    "fermé : le condenseur n'a pas son vide".to_string()
+                    text!("fermé : le condenseur n'a pas son vide")
                 },
             );
             if !yielding.is_empty() {
                 rep.line(
-                    "Vapeur aux turbines",
-                    format!(
+                    text!("Vapeur aux turbines"),
+                    text!(
                         "contournement limité ({}) : dans le jeu il se sert avant la turbine, il lui laisse sa vapeur",
-                        yielding.join(", ")
+                        yielding.joined(", ")
                     ),
                 );
             }
         } else {
-            rep.line("Contournement", "laissé au joueur");
+            rep.line(text!("Contournement"), text!("laissé au joueur"));
         }
         // --- Courant des alternateurs découplés : seulement les bancs de résistances pour le prendre.
         let spinning_mw: f64 = unabsorbed.iter().map(|(_, mw)| mw).sum();
         if !unabsorbed.is_empty() {
-            let list: Vec<String> = unabsorbed.iter().map(|(n, mw)| format!("turbine {n} : {mw:.0} MW")).collect();
+            let list: Vec<Text> = unabsorbed.iter().map(|(n, mw)| text!("turbine {n} : {mw:.0} MW")).collect();
             let capacity = match resistor_cap {
-                Some(c) => format!(
+                Some(c) => text!(
                     "capacité annoncée par le jeu : {c:.0} MW, le pilote en vise {:.0} % au plus, soit {:.0} MW par turbine découplée",
                     s.resistor_share_pct,
                     c * res_share / n_spinning.max(1) as f64
                 ),
-                None => "capacité inconnue".to_string(),
+                None => text!("capacité inconnue"),
             };
             rep.line(
-                "Courant à vide",
-                format!(
+                text!("Courant à vide"),
+                text!(
                     "{} vers les bancs de résistances ({capacity}) ; couple de montée entre {TORQUE_FLOOR:.0} et {:.0} %",
-                    list.join(", "),
+                    list.joined(", "),
                     s.roll_torque_max.max(TORQUE_FLOOR + 1.0)
                 ),
             );
@@ -2064,7 +2062,7 @@ impl TurbineLoop {
                 ctx.alerts.push(super::Alert {
                     level: Level::Warning,
                     subsystem: Subsystem::Turbine,
-                    message: format!(
+                    message: text!(
                         "Bancs de résistances petits ({cap:.0} MW) : près de la synchro, une turbine découplée produit au \
                          moins {floor_mw:.0} MW (couple plancher {TORQUE_FLOOR:.0} %, en dessous elle ralentirait). Ajoute ou \
                          répare des barres de résistance, ou couple vite"
@@ -2073,14 +2071,13 @@ impl TurbineLoop {
             }
         }
         if !roll_waits.is_empty() {
-            rep.line("Lancement en attente", roll_waits.join(" ; "));
+            rep.line(text!("Lancement en attente"), roll_waits.joined(" ; "));
             if resistor_cap.is_some_and(|c| c < 1.0) {
                 ctx.alerts.push(super::Alert {
                     level: Level::Warning,
                     subsystem: Subsystem::Turbine,
-                    message: "Bancs de résistances à 0 MW : turbines pas lancées. Branche les bancs (interrupteur principal et \
-                              bancs, barres de résistance en place et pas grillées) : une turbine découplée y envoie son courant"
-                        .to_string(),
+                    message: text!("Bancs de résistances à 0 MW : turbines pas lancées. Branche les bancs (interrupteur principal et \
+                              bancs, barres de résistance en place et pas grillées) : une turbine découplée y envoie son courant"),
                 });
             }
         }
@@ -2091,13 +2088,13 @@ impl TurbineLoop {
         if self.unabsorbed.check(over, clock, UNABSORBED_ALERT_S) {
             let capacity = p.resistor_capacity_mw.unwrap_or(0.0);
             let message = if capacity <= 0.5 {
-                format!(
+                text!(
                     "Alternateur découplé : {spinning_mw:.0} MW sans sortie, le jeu annonce 0 MW de capacité pour les bancs \
                      de résistances. Ce courant use l'alternateur : branche les bancs (interrupteur principal et bancs, \
                      barres de résistance en place et pas grillées)"
                 )
             } else {
-                format!(
+                text!(
                     "Alternateurs découplés : {spinning_mw:.0} MW pour {capacity:.0} MW de capacité des bancs de résistances : \
                      ils chauffent, et le reste use l'alternateur"
                 )
@@ -2105,17 +2102,17 @@ impl TurbineLoop {
             ctx.alerts.push(super::Alert { level: Level::Warning, subsystem: Subsystem::Turbine, message });
         }
         if held {
-            rep.line("Charge tenue", "le cœur est repassé sous sa température de puissance : pas de charge en plus en attendant");
+            rep.line(text!("Charge tenue"), text!("le cœur est repassé sous sa température de puissance : pas de charge en plus en attendant"));
         }
         if let Some(min_load) = below_min {
             let several = if n_loaded > 1 {
-                format!(" ; avec {n_loaded} turbines couplées, ces minimums s'ajoutent : tu peux en découpler une")
+                text!(" ; avec {n_loaded} turbines couplées, ces minimums s'ajoutent : tu peux en découpler une")
             } else {
-                String::new()
+                Text::default()
             };
             rep.line(
-                "Charge minimale",
-                format!(
+                text!("Charge minimale"),
+                text!(
                     "la demande est sous la charge minimale d'une turbine ({min_load:.0} MW, {TORQUE_FLOOR:.0} % de couple, le \
                      double du minimum du jeu) : elle tient ce minimum, l'excédent part aux bancs de résistances{several}"
                 ),
@@ -2132,9 +2129,9 @@ impl TurbineLoop {
         let need = if s.follow_demand { p.demand_mw.map(|d| d + consumption) } else { Some(s.target_mw) };
         let mut capacity_text = cap.summary();
         if coupled_max > 0.0 {
-            capacity_text.push_str(&format!(" · les turbines couplées donnent au plus ≈ {coupled_max:.0} MW (100 % de couple)"));
+            capacity_text.push(text!(" · les turbines couplées donnent au plus ≈ {coupled_max:.0} MW (100 % de couple)"));
         }
-        rep.line("Capacité", capacity_text);
+        rep.line(text!("Capacité"), capacity_text);
         let near = !td_on && coupled_max > 0.0 && need.is_some_and(|n| n > CAPACITY_NEAR_PCT / 100.0 * coupled_max);
         if self.capacity_watch.check(near, clock, CAPACITY_ALERT_S)
             && let Some(need) = need
@@ -2142,7 +2139,7 @@ impl TurbineLoop {
             let over = need > coupled_max;
             // Ce qui peut donner plus : une turbine lancée à coupler, un circuit à mettre en service, une
             // turbine laissée au joueur ; sinon, la centrale est à sa puissance installée.
-            let mut next: Vec<String> = Vec::new();
+            let mut next: Vec<Text> = Vec::new();
             for i in 0..LOOPS {
                 let l = &p.loops[i];
                 if !l.turbine_installed || coupled_units.contains(&i) {
@@ -2150,36 +2147,36 @@ impl TurbineLoop {
                 }
                 let n = i + 1;
                 match self.units[i].step {
-                    TurbineStep::Rolling | TurbineStep::Synchronizing => next.push(format!("couple la turbine {n} quand elle est à la synchro")),
-                    TurbineStep::Player if !l.in_service => next.push(format!(
+                    TurbineStep::Rolling | TurbineStep::Synchronizing => next.push(text!("couple la turbine {n} quand elle est à la synchro")),
+                    TurbineStep::Player if !l.in_service => next.push(text!(
                         "mets en service le circuit {n} (allume ses pompes primaire et secondaire) : le pilote lancera sa turbine"
                     )),
-                    TurbineStep::Player => next.push(format!("coche « En service » pour la turbine {n}, ou conduis-la toi-même")),
-                    TurbineStep::Tripped => next.push(format!("réarme la turbine {n}")),
-                    _ => next.push(format!("la turbine {n} attend pour se lancer (voir « Lancement en attente » et l'état de la carte)")),
+                    TurbineStep::Player => next.push(text!("coche la turbine {n} sous « Turbines en service », ou conduis-la toi-même")),
+                    TurbineStep::Tripped => next.push(text!("réarme la turbine {n}")),
+                    _ => next.push(text!("la turbine {n} attend pour se lancer (voir « Lancement en attente » et l'état de la carte)")),
                 }
             }
             let what = if !next.is_empty() {
-                next.join(" ; ")
+                next.joined(" ; ")
             } else {
                 match cap.installed_mw {
-                    Some(installed) => format!(
+                    Some(installed) => text!(
                         "toutes les turbines installées sont couplées ({installed:.0} MW installés) : il faudra une turbine de plus, ou \
                          améliorer les alternateurs"
                     ),
-                    None => "toutes les turbines installées sont couplées : il faudra une turbine de plus, ou améliorer les alternateurs".to_string(),
+                    None => text!("toutes les turbines installées sont couplées : il faudra une turbine de plus, ou améliorer les alternateurs"),
                 }
             };
             ctx.alerts.push(super::Alert {
                 level: if over { Level::Warning } else { Level::Info },
                 subsystem: Subsystem::Turbine,
                 message: if over {
-                    format!(
+                    text!(
                         "Demande ({need:.0} MW avec la consommation de la centrale) au-delà de ce que donnent les turbines couplées \
                          (≈ {coupled_max:.0} MW) : {what}"
                     )
                 } else {
-                    format!(
+                    text!(
                         "Demande ({need:.0} MW avec la consommation de la centrale) à plus de {CAPACITY_NEAR_PCT:.0} % de ce que donnent \
                          les turbines couplées (≈ {coupled_max:.0} MW) : {what}"
                     )
@@ -2187,10 +2184,10 @@ impl TurbineLoop {
             });
         }
         if !notch_lines.is_empty() {
-            rep.line("Au cran près", notch_lines.join(" ; "));
+            rep.line(text!("Au cran près"), notch_lines.joined(" ; "));
         }
         if !blocked.is_empty() {
-            rep.line("Admission bloquée", format!("{} : sous {:.0} bar, il manque de vapeur", blocked.join(", "), s.min_steam_pressure));
+            rep.line(text!("Admission bloquée"), text!("{} : sous {:.0} bar, il manque de vapeur", blocked.joined(", "), s.min_steam_pressure));
         }
 
         // --- Alertes de production.
@@ -2208,7 +2205,7 @@ impl TurbineLoop {
                 ctx.alerts.push(super::Alert {
                     level: Level::Warning,
                     subsystem: Subsystem::Turbine,
-                    message: format!("Production loin de la consigne : {power:.0} MW pour {sp:.0} MW"),
+                    message: text!("Production loin de la consigne : {power:.0} MW pour {sp:.0} MW"),
                 });
             }
         } else {
@@ -2225,12 +2222,12 @@ impl TurbineLoop {
                 level: Level::Info,
                 subsystem: Subsystem::Turbine,
                 message: if td_on {
-                    format!(
+                    text!(
                         "Contournement ouvert à {dump_open:.0} % pendant la Demande totale : les turbines couplées sont à \
                          leur maximum, le reste de la vapeur part au condenseur (une turbine de plus en produirait davantage)"
                     )
                 } else {
-                    format!(
+                    text!(
                     "Contournement ouvert à {dump_open:.0} % en production : de la vapeur part au condenseur au lieu des \
                      turbines (le cœur en fait plus que la demande ; baisse sa température cible ou monte la consigne \
                      de pression du contournement si les GV tiennent plus)"
@@ -2242,8 +2239,7 @@ impl TurbineLoop {
             ctx.alerts.push(super::Alert {
                 level: Level::Info,
                 subsystem: Subsystem::Turbine,
-                message: "Admission vapeur au maximum : pas assez de vapeur (monte la température du cœur ou la puissance du réacteur)"
-                    .into(),
+                message: text!("Admission vapeur au maximum : pas assez de vapeur (monte la température du cœur ou la puissance du réacteur)"),
             });
         }
 
@@ -2254,27 +2250,27 @@ impl TurbineLoop {
             matches!(st, TurbineStep::Rolling | TurbineStep::Synchronizing | TurbineStep::Loaded | TurbineStep::Unloading)
         });
         rep.state = if self.tripped() {
-            LoopState::Forced("turbines déclenchées (survitesse) : réarme-les sur cette carte une fois vérifiées".into())
+            LoopState::Forced(text!("turbines déclenchées (survitesse) : réarme-les sur cette carte une fois vérifiées"))
         } else if !any_installed {
-            LoopState::Waiting("aucune turbine installée".into())
+            LoopState::Waiting(text!("aucune turbine installée"))
         } else if !actions.is_empty() {
-            LoopState::Waiting(format!("à toi : {}", actions.join(", ")))
+            LoopState::Waiting(text!("à toi : {}", actions.joined(", ")))
         } else if running {
             LoopState::Active
         } else if steps.iter().all(|st| *st == TurbineStep::Player) {
             if p.loops.iter().any(|l| l.turbine_installed && l.in_service) {
-                LoopState::Waiting("toutes les turbines sont laissées au joueur".into())
+                LoopState::Waiting(text!("toutes les turbines sont laissées au joueur"))
             } else {
-                LoopState::Waiting("aucun circuit en service".into())
+                LoopState::Waiting(text!("aucun circuit en service"))
             }
         } else if !wants_power {
-            LoopState::Waiting(format!("{} : turbines arrêtées jusqu'à la puissance (cœur à sa température)", ph.label()))
+            LoopState::Waiting(text!("{} : turbines arrêtées jusqu'à la puissance (cœur à sa température)", ph.label()))
         } else if !cond_ready {
-            LoopState::Waiting("condenseur pas prêt : le vide doit être fait avant d'admettre la vapeur".into())
+            LoopState::Waiting(text!("condenseur pas prêt : le vide doit être fait avant d'admettre la vapeur"))
         } else if !p.loops.iter().any(|l| l.turbine_installed && l.in_service && l.sg_pressure.is_some_and(|x| x >= s.roll_pressure)) {
-            LoopState::Waiting(format!("pression des GV sous {:.0} bar : pas encore assez de vapeur", s.roll_pressure))
+            LoopState::Waiting(text!("pression des GV sous {:.0} bar : pas encore assez de vapeur", s.roll_pressure))
         } else if !roll_waits.is_empty() {
-            LoopState::Waiting(roll_waits.join(" ; "))
+            LoopState::Waiting(roll_waits.joined(" ; "))
         } else {
             LoopState::Active
         };

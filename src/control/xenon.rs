@@ -20,6 +20,7 @@
 
 use std::collections::VecDeque;
 
+use crate::lang::{Text, text};
 use super::Level;
 use super::core_model::{Chemistry, CoreView};
 use super::phase::{Phase, PhaseInfo};
@@ -235,14 +236,14 @@ struct Check {
 pub struct Forecast {
     pub outlook: Option<Outlook>,
     /// Lignes de la carte du bore.
-    pub lines: Vec<(String, String)>,
+    pub lines: Vec<(Text, Text)>,
     /// Secondes réelles par minute de jeu, à la vitesse actuelle du jeu.
     pace: Option<f64>,
 }
 
 impl Forecast {
     /// Ce que le joueur doit savoir à l'avance. `boron_active` : la carte du bore est en service.
-    pub fn alert(&self, ppm: Option<f64>, boron_active: bool, settings: &Settings) -> Option<(Level, String)> {
+    pub fn alert(&self, ppm: Option<f64>, boron_active: bool, settings: &Settings) -> Option<(Level, Text)> {
         let verdict = self.outlook?.verdict?;
         let limit = pos_words(settings.boron.too_withdrawn, settings.commands.rods_100_is_inserted);
         match verdict {
@@ -252,11 +253,11 @@ impl Forecast {
                     return None;
                 }
                 let when = self.when(in_min);
-                let from = ppm.map_or(String::new(), |p| format!(" de {p:.0}"));
+                let from = ppm.map_or(Text::default(), |p| text!(" de {p:.0}"));
                 Some(if boron_active {
                     (
                         Level::Info,
-                        format!(
+                        text!(
                             "Xénon : les barres passeront le seuil de dilution ({limit}) {when}. Le pilote filtrera alors le bore{from} \
                              à ≈ {target:.0} ppm : ouvre d'avance les vannes de la colonne à ions (salle chimie)"
                         ),
@@ -264,7 +265,7 @@ impl Forecast {
                 } else {
                     (
                         if in_min <= URGENT_MIN { Level::Warning } else { Level::Info },
-                        format!(
+                        text!(
                             "Xénon : les barres passeront le seuil de dilution ({limit}) {when}. Il faudra filtrer le bore{from} à \
                              ≈ {target:.0} ppm : remets la carte Bore sur AUTO, ou filtre à la main"
                         ),
@@ -274,7 +275,7 @@ impl Forecast {
             Verdict::LowerPower { in_min } => (in_min <= ANNOUNCE_MIN).then(|| {
                 (
                     Level::Warning,
-                    format!(
+                    text!(
                         "Xénon : les barres passeront le seuil de dilution ({limit}) {}, et d'après la prévision filtrer le bore n'y \
                          suffira pas : il faudra baisser la puissance",
                         self.when(in_min)
@@ -284,61 +285,61 @@ impl Forecast {
         }
     }
 
-    fn when(&self, minutes: f64) -> String {
-        if minutes <= 0.0 { "dès maintenant".to_string() } else { format!("dans {}", span(minutes, self.pace)) }
+    fn when(&self, minutes: f64) -> Text {
+        if minutes <= 0.0 { text!("dès maintenant") } else { text!("dans {}", span(minutes, self.pace)) }
     }
 
     fn describe(&mut self, ppm: Option<f64>, settings: &Settings) {
         let Some(outlook) = self.outlook else { return };
         let text = match outlook.trend {
-            Trend::Steady(x) => format!("presque stable, vers {}", percent(x)),
-            Trend::Rising(x, t) => format!("monte vers {}, presque atteint dans {}", percent(x), span(t, self.pace)),
+            Trend::Steady(x) => text!("presque stable, vers {}", percent(x)),
+            Trend::Rising(x, t) => text!("monte vers {}, presque atteint dans {}", percent(x), span(t, self.pace)),
             Trend::Peak(x, t, end) => {
-                format!("monte jusqu'à {} dans {}, puis redescend vers {}", percent(x), span(t, self.pace), percent(end))
+                text!("monte jusqu'à {} dans {}, puis redescend vers {}", percent(x), span(t, self.pace), percent(end))
             }
-            Trend::Falling(x, t) => format!("baisse vers {}, presque atteint dans {}", percent(x), span(t, self.pace)),
+            Trend::Falling(x, t) => text!("baisse vers {}, presque atteint dans {}", percent(x), span(t, self.pace)),
         };
-        self.lines.push(("Xénon prévu".into(), text));
+        self.lines.push((text!("Xénon prévu"), text));
 
         let inserted_100 = settings.commands.rods_100_is_inserted;
         let limit = settings.boron.too_withdrawn;
-        let from = ppm.map_or(String::new(), |p| format!("{p:.0} → "));
+        let from = ppm.map_or(Text::default(), |p| text!("{p:.0} → "));
         let text = match outlook.verdict {
             None => return,
             Some(Verdict::RodsEnough(ext)) => {
-                let margin = if limit - ext < TIGHT { ", de peu" } else { "" };
-                format!("{} au plus loin : elles suffiront{margin} (dilution à {})", pos_words(ext, inserted_100), pos_words(limit, inserted_100))
+                let margin = if limit - ext < TIGHT { text!(", de peu") } else { Text::default() };
+                text!("{} au plus loin : elles suffiront{margin} (dilution à {})", pos_words(ext, inserted_100), pos_words(limit, inserted_100))
             }
-            Some(Verdict::Filter { in_min, ppm }) => format!(
+            Some(Verdict::Filter { in_min, ppm }) => text!(
                 "{} {} : il faudra filtrer le bore, {from}≈ {ppm:.0} ppm",
                 pos_words(limit, inserted_100),
                 self.when(in_min)
             ),
             Some(Verdict::LowerPower { in_min }) => {
-                format!("{} {}, et filtrer n'y suffirait pas : il faudra baisser la puissance", pos_words(limit, inserted_100), self.when(in_min))
+                text!("{} {}, et filtrer n'y suffirait pas : il faudra baisser la puissance", pos_words(limit, inserted_100), self.when(in_min))
             }
         };
-        self.lines.push(("Barres prévues".into(), text));
+        self.lines.push((text!("Barres prévues"), text));
     }
 }
 
 /// Un pourcentage de xénon : une décimale sous 10 %.
-fn percent(x: f64) -> String {
-    if x < 10.0 { format!("≈ {x:.1} %") } else { format!("≈ {x:.0} %") }
+fn percent(x: f64) -> Text {
+    if x < 10.0 { text!("≈ {x:.1} %") } else { text!("≈ {x:.0} %") }
 }
 
 /// Une durée de jeu, avec sa durée réelle à la vitesse actuelle : « ≈ 14 h de jeu (35 min réelles) ».
 /// La durée réelle est arrondie (5 min, puis 10 min) : elle dépend d'une mesure qui varie un peu.
-fn span(minutes: f64, pace: Option<f64>) -> String {
-    let game = if minutes < 90.0 { format!("≈ {:.0} min de jeu", minutes.max(1.0)) } else { format!("≈ {:.0} h de jeu", minutes / 60.0) };
+fn span(minutes: f64, pace: Option<f64>) -> Text {
+    let game = if minutes < 90.0 { text!("≈ {:.0} min de jeu", minutes.max(1.0)) } else { text!("≈ {:.0} h de jeu", minutes / 60.0) };
     let Some(pace) = pace else { return game };
     let real = minutes * pace / 60.0;
     let step = if real < 20.0 { 1.0 } else if real < 60.0 { 5.0 } else { 10.0 };
     let real = ((real / step).round() * step).max(1.0);
     if real < 60.0 {
-        format!("{game} ({real:.0} min réelles)")
+        text!("{game} ({real:.0} min réelles)")
     } else {
-        format!("{game} ({:.0} h {:02.0} réelles)", (real / 60.0).floor(), real % 60.0)
+        text!("{game} ({:.0} h {:02.0} réelles)", (real / 60.0).floor(), real % 60.0)
     }
 }
 
@@ -407,12 +408,12 @@ impl XenonForecaster {
             return &self.forecast; // Cœur neuf ou reposé : rien à prévoir.
         }
         if !ready {
-            self.forecast.lines.push(("Xénon prévu".into(), "calculé dès que la chaleur du cœur est stable".into()));
+            self.forecast.lines.push((text!("Xénon prévu"), text!("calculé dès que la chaleur du cœur est stable")));
             return &self.forecast;
         }
         if self.iodine_gen > MEASURED_IODINE_GEN {
-            let text = "pas de prévision fiable à cette puissance : plus forte que dans tous les journaux qui ont servi à la calculer";
-            self.forecast.lines.push(("Xénon prévu".into(), text.into()));
+            let text = text!("pas de prévision fiable à cette puissance : plus forte que dans tous les journaux qui ont servi à la calculer");
+            self.forecast.lines.push((text!("Xénon prévu"), text.into()));
             return &self.forecast;
         }
         let ppm = core.chemistry.ppm;
@@ -433,8 +434,8 @@ impl XenonForecaster {
         self.forecast.describe(plant.boron_ppm, settings);
         if let Some((predicted, measured)) = self.checked {
             self.forecast.lines.push((
-                "Prévision vérifiée".into(),
-                format!("en {:.0} h de jeu : {predicted:+.1} % de xénon prévu, {measured:+.1} % mesuré", CHECK_AFTER_MIN / 60.0),
+                text!("Prévision vérifiée"),
+                text!("en {:.0} h de jeu : {predicted:+.1} % de xénon prévu, {measured:+.1} % mesuré", CHECK_AFTER_MIN / 60.0),
             ));
         }
         &self.forecast

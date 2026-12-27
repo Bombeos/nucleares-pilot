@@ -8,10 +8,12 @@
 //!   turbines, condenseur, sécurités), chacun avec son interrupteur AUTO / MANUEL ;
 //! - [`sim`]       : faux jeu (modèle simplifié de centrale) pour tester sans risque ;
 //! - [`update`]    : mise à jour en un clic (code changé → compilation → redémarrage) ;
+//! - [`lang`]      : langues de l'écran ;
 //! - [`ui`]        : fenêtre egui.
 
 pub mod config;
 pub mod control;
+pub mod lang;
 pub mod pid;
 pub mod sim;
 pub mod telemetry;

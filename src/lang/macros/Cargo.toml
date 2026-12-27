@@ -1,0 +1,10 @@
+[package]
+name = "lang-macros"
+version = "0.1.0"
+edition = "2024"
+description = "Macros text! et tr! : les textes du pilote, écrits en français dans le code et traduits à l'affichage"
+publish = false
+
+[lib]
+path = "lib.rs"
+proc-macro = true

@@ -3,8 +3,10 @@
 //! Le champagne ne dit jamais un état : vert, orange, rouge et bleu sont réservés aux états de la
 //! centrale et du pilote, pour qu'une alerte saute aux yeux sur un écran calme.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::lang::{self, Lang};
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, RichText, Stroke, TextStyle};
 
 pub const GREEN: Color32 = Color32::from_rgb(98, 201, 151);
@@ -86,7 +88,7 @@ pub fn title(text: impl Into<String>, size: f32) -> RichText {
 
 /// Petit libellé en capitales espacées, au-dessus d'une valeur ou d'un groupe.
 pub fn overline(text: &str) -> RichText {
-    RichText::new(text.to_uppercase()).family(medium()).size(10.5).extra_letter_spacing(1.1).color(MUTED)
+    RichText::new(lang::current().uppercase(text)).family(medium()).size(10.5).extra_letter_spacing(1.1).color(MUTED)
 }
 
 /// Pictogramme.
@@ -100,10 +102,65 @@ pub fn tint(color: Color32, share: f32) -> Color32 {
     CARD.lerp_to_gamma(color, share)
 }
 
+/// Écritures que les polices embarquées n'ont pas : celles de Windows les fournissent (50 Mo de
+/// fichiers, déjà sur le PC du joueur).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Cyrillic,
+    Chinese,
+    Japanese,
+    Korean,
+}
+
+impl Script {
+    const ALL: [Script; 4] = [Script::Cyrillic, Script::Chinese, Script::Japanese, Script::Korean];
+
+    /// Écriture d'une langue ; `None` pour l'alphabet latin, dans les polices embarquées.
+    fn of(lang: Lang) -> Option<Self> {
+        match lang {
+            Lang::Russian | Lang::Ukrainian => Some(Script::Cyrillic),
+            Lang::Chinese => Some(Script::Chinese),
+            Lang::Japanese => Some(Script::Japanese),
+            Lang::Korean => Some(Script::Korean),
+            _ => None,
+        }
+    }
+
+    /// Fichiers de Windows (et rang de la police dans le fichier) : texte, demi-gras, grandes valeurs.
+    /// Une seule graisse pour les écritures de l'Asie, dont chaque fichier pèse 10 à 20 Mo en mémoire.
+    fn files(self) -> [(&'static str, u32); 3] {
+        match self {
+            Script::Cyrillic => [("segoeui.ttf", 0), ("seguisb.ttf", 0), ("segoeuil.ttf", 0)],
+            Script::Chinese => [("msyh.ttc", 1); 3],
+            Script::Japanese => [("YuGothM.ttc", 1); 3],
+            Script::Korean => [("malgun.ttf", 0); 3],
+        }
+    }
+
+    /// Police lue dans Windows ; `None` si elle manque (egui a de quoi écrire le cyrillique sans elle).
+    fn font((file, index): (&str, u32)) -> Option<FontData> {
+        let bytes = std::fs::read(windows_font(file)).ok()?;
+        Some(FontData { index, ..FontData::from_owned(bytes) })
+    }
+}
+
+fn windows_font(file: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("Fonts").join(file)
+}
+
+/// Ce PC a-t-il de quoi écrire cette langue ? Sinon, elle s'afficherait en petits carrés.
+pub fn can_write(lang: Lang) -> bool {
+    match Script::of(lang) {
+        None | Some(Script::Cyrillic) => true,
+        Some(script) => script.files().iter().all(|(file, _)| windows_font(file).is_file()),
+    }
+}
+
 /// Polices : Inter pour le texte et les valeurs (chiffres tous de la même largeur : une valeur qui
 /// change ne tremble pas), JetBrains Mono pour les noms de variables, Phosphor pour les
-/// pictogrammes. Celles d'egui restent en secours pour les caractères rares.
-fn fonts() -> FontDefinitions {
+/// pictogrammes, puis celles de Windows pour `scripts`. Celles d'egui restent en secours pour les
+/// caractères rares.
+fn fonts(scripts: &[Script]) -> FontDefinitions {
     const FILES: [(&str, &[u8]); 6] = [
         ("inter", include_bytes!("fonts/Inter-Regular.otf")),
         ("inter-moyen", include_bytes!("fonts/Inter-Medium.otf")),
@@ -116,21 +173,50 @@ fn fonts() -> FontDefinitions {
     for (name, bytes) in FILES {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
     }
+    // Une police par usage (texte, demi-gras, grandes valeurs) et par écriture.
+    let mut extra: [Vec<String>; 3] = Default::default();
+    for (usage, file) in scripts.iter().flat_map(|script| script.files().into_iter().enumerate()) {
+        let name = format!("windows {} {}", file.0, file.1);
+        if !fonts.font_data.contains_key(&name) {
+            let Some(data) = Script::font(file) else { continue };
+            fonts.font_data.insert(name.clone(), Arc::new(data));
+        }
+        extra[usage].push(name);
+    }
+    let [text, bold, large] = extra;
     let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let family = |first: &str| -> Vec<String> { std::iter::once(first.to_owned()).chain(fallback.iter().cloned()).collect() };
-    fonts.families.insert(FontFamily::Proportional, family("inter"));
-    fonts.families.insert(medium(), family("inter-moyen"));
-    fonts.families.insert(semibold(), family("inter-demi-gras"));
-    fonts.families.insert(display(), family("inter-grandes-valeurs"));
-    fonts.families.insert(icons(), family("phosphor"));
+    let family = |first: &str, extra: &[String]| -> Vec<String> {
+        std::iter::once(first.to_owned()).chain(extra.iter().cloned()).chain(fallback.iter().cloned()).collect()
+    };
+    fonts.families.insert(FontFamily::Proportional, family("inter", &text));
+    fonts.families.insert(medium(), family("inter-moyen", &text));
+    fonts.families.insert(semibold(), family("inter-demi-gras", &bold));
+    fonts.families.insert(display(), family("inter-grandes-valeurs", &large));
+    fonts.families.insert(icons(), family("phosphor", &[]));
     if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
         mono.insert(0, "jetbrains-mono".to_owned());
+        mono.extend(text);
     }
     fonts
 }
 
+/// Charge les polices de la langue de l'écran ; avec `every_script`, celles de toutes les langues, le
+/// temps de montrer leurs noms dans le menu. Sans effet si c'est déjà fait : à appeler à chaque image.
+pub fn load_fonts(ctx: &egui::Context, every_script: bool) {
+    let own = Script::of(lang::current());
+    let wanted = (own, every_script);
+    let id = egui::Id::unique("polices");
+    if ctx.data(|d| d.get_temp(id)) == Some(wanted) {
+        return;
+    }
+    // Celle de la langue en premier : un même caractère chinois se dessine autrement au Japon.
+    let others = Script::ALL.into_iter().filter(|script| every_script && Some(*script) != own);
+    ctx.set_fonts(fonts(&own.into_iter().chain(others).collect::<Vec<_>>()));
+    ctx.data_mut(|d| d.insert_temp(id, wanted));
+}
+
 pub fn apply(ctx: &egui::Context) {
-    ctx.set_fonts(fonts());
+    load_fonts(ctx, false);
     ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
         let v = &mut style.visuals;
