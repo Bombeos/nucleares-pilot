@@ -6,6 +6,10 @@ An unofficial dashboard and autopilot for the game **Nucleares**, written in Rus
 It reads the plant through the game's built-in web server and can take over the tedious jobs, one system
 at a time. It is designed for the chemistry mode (boron and xenon).
 
+Built with the help of Claude (AI).
+
+![Overview of the pilot: output and demand, gauges, alerts, and one card per plant system](docs/images/overview.png)
+
 ## What it does
 
 - **Dashboard**: output and demand, core, rods, pressurizer, condenser vacuum, alerts, and one page per
@@ -22,6 +26,14 @@ at a time. It is designed for the chemistry mode (boron and xenon).
 - **In 15 languages**: English by default, to change at the top of the Settings page. Also in French, German,
   Spanish, Portuguese (Brazil), Italian, Dutch, Polish, Czech, Turkish, Russian, Ukrainian, Chinese (Simplified),
   Japanese and Korean.
+
+![The three positions of the switch: OFF, TEST and AUTO](docs/images/off-test-auto.png)
+
+| Reactor start-up | Xenon forecast |
+|---|---|
+| ![Core page during a reactor start-up](docs/images/reactor-start-up.png) | ![Boron and xenon page with the xenon forecast](docs/images/boron-xenon.png) |
+
+The pictures show the simulated plant that comes with the source code.
 
 You still have things to do: switch the pumps on, synchronize the generators, operate the manual valves.
 

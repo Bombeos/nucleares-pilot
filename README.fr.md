@@ -6,6 +6,10 @@ Tableau de bord et pilote automatique non officiels pour le jeu **Nucleares**, �
 (`eframe`/`egui`). Le pilote lit la centrale par le serveur web intégré au jeu et peut se charger des tâches
 pénibles, élément par élément. Il est prévu pour le mode chimique (bore et xénon).
 
+Fait avec l'aide de Claude (une IA).
+
+![Vue d'ensemble du pilote : production et demande, cadrans, alertes et une carte par élément de la centrale](docs/images/overview.png)
+
 ## Ce qu'il fait
 
 - **Tableau de bord** : production et demande, cœur, barres, pressuriseur, vide du condenseur, alertes, et
@@ -22,6 +26,14 @@ pénibles, élément par élément. Il est prévu pour le mode chimique (bore et
 - **En 15 langues** : le pilote démarre en anglais, la langue se change en haut de la page Réglages
   (« Settings »). Il existe en français, anglais, allemand, espagnol, portugais (Brésil), italien,
   néerlandais, polonais, tchèque, turc, russe, ukrainien, chinois (simplifié), japonais et coréen.
+
+![Les trois positions de l'interrupteur : OFF, TEST (ESSAI en français) et AUTO](docs/images/off-test-auto.png)
+
+| Démarrage du réacteur | Prévision du xénon |
+|---|---|
+| ![Page du cœur pendant un démarrage du réacteur](docs/images/reactor-start-up.png) | ![Page du bore et du xénon, avec la prévision du xénon](docs/images/boron-xenon.png) |
+
+Les images montrent l'interface en anglais, sur la centrale simulée fournie avec le code.
 
 Il te reste des choses à faire : allumer les pompes, coupler les alternateurs, manœuvrer les vannes
 manuelles.
