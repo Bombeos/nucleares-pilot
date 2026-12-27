@@ -1,764 +1,700 @@
-# Guide complet de Nucleares Pilot
+# Nucleares Pilot: full guide
 
-Pour installer et lancer le pilote : voir la [page d'accueil](../README.md).
+To install and start the pilot, see the [home page](../README.md). This guide is also available
+[in French](GUIDE.fr.md).
 
-Tableau de bord et pilote automatique pour le jeu **Nucleares** (mode chimique : bore + xénon),
-écrit en Rust (`eframe`/`egui`). Il dialogue avec le serveur web intégré au jeu (`http://localhost:8785`).
+The interface of the program is still in French for now: this guide uses English names for its buttons and pages.
 
-## État d'avancement
+A dashboard and autopilot for the game **Nucleares** (chemistry mode: boron + xenon), written in Rust
+(`eframe`/`egui`). It talks to the game's built-in web server (`http://localhost:8785`).
 
-| Étape | Contenu | État |
+## Status
+
+| Step | What | Status |
 |---|---|---|
-| 1 | Télémétrie : lecture de toutes les variables, fenêtre sombre | faite et validée |
-| 2 | PID générique + automatismes, interrupteur OFF / ESSAI / AUTO par élément, consignes, alertes | **faite, testée sur le faux jeu, en attente de validation dans le vrai jeu** |
-| + | Composants améliorés : le pilote mesure l'effet réel des pompes, turbines et du bore et adapte ses réglages | **fait, testé sur le faux jeu, à valider dans le vrai jeu** |
-| + | Journal complet de chaque partie (toutes les variables, état du pilote, commandes), pour analyser et améliorer les réglages | **fait, testé sur le faux jeu, à essayer dans le vrai jeu** |
-| + | Cœur piloté avec un modèle appris (position d'allumage, effet du bore, du xénon et de l'iode) : démarrage rapide puis fin, sans yo-yo ni pic de puissance | **fait, testé sur le faux jeu, à valider dans le vrai jeu** |
-| + | Circuits en service (un seul au début d'une partie) ; GV et condenseur démarrés dans l'ordre de la procédure du jeu (GV à 60 %, rétention à 45 % puis pompe à vide) | **fait, testé sur le faux jeu, à valider dans le vrai jeu** |
-| + | Capacité de la centrale déduite du jeu (alternateurs, circuits, bancs, volumes des cuves) : réglages en % de cette capacité, du début à la fin de la partie | **fait, testé sur le faux jeu, à valider dans le vrai jeu** |
-| + | Prévision du xénon : jusqu'où il monte, dans combien de temps, si les barres suffiront ou s'il faudra filtrer du bore | **fait, vérifié sur un journal du 22/12, à essayer dans le vrai jeu** |
-| + | Mise à jour en un clic : le pilote voit que son code a changé, se recompile et redémarre avec les mêmes modes | **fait, testé sur le faux jeu, à essayer en vrai** |
-| + | Mise à jour depuis GitHub : le programme téléchargé voit qu'une nouvelle version est publiée, la télécharge et redémarre avec les mêmes modes | **fait, testé avec un faux GitHub, à essayer en vrai** |
+| 1 | Telemetry: reads every variable, dark window | done and confirmed in the game |
+| 2 | Generic PID + automation, OFF / TEST / AUTO switch per system, setpoints, alerts | **done, tested on the mock game, awaiting confirmation in the real game** |
+| + | Upgraded components: the pilot measures the real effect of the pumps, turbines and boron and adapts its settings | **done, tested on the mock game, to be confirmed in the real game** |
+| + | Full log of every session (all variables, pilot state, commands), to analyze and improve the settings | **done, tested on the mock game, to be tried in the real game** |
+| + | Core driven by a learned model (ignition position, effect of boron, xenon and iodine): fast then fine start-up, no hunting and no power spike | **done, tested on the mock game, to be confirmed in the real game** |
+| + | Loops in service (only one early in a game); SGs and condenser started in the order of the game's procedure (SG at 60%, retention tank at 45%, then vacuum pump) | **done, tested on the mock game, to be confirmed in the real game** |
+| + | Plant capacity worked out from the game (generators, loops, banks, tank volumes): settings in % of that capacity, from the start to the end of a game | **done, tested on the mock game, to be confirmed in the real game** |
+| + | Xenon forecast: how high it climbs, how soon, and whether the rods will be enough or boron will have to be filtered out | **done, checked against a log from December 22, to be tried in the real game** |
+| + | One-click update: the pilot sees that its code has changed, recompiles itself and restarts in the same modes | **done, tested on the mock game, to be tried for real** |
+| + | Update from GitHub: the downloaded program sees that a new version has been published, downloads it and restarts in the same modes | **done, tested with a mock GitHub, to be tried for real** |
 
-## Lancer le programme
+## Starting the program
 
-1. Lance Nucleares, charge ta partie, et démarre le serveur web depuis la tablette du jeu
-   (touche T, onglet Status, port 8785 par défaut).
-2. Double-clique sur `lancer.bat` : il compile le pilote si besoin, ouvre le tableau de bord puis
-   se ferme tout seul (s'il y a une erreur de compilation, il reste ouvert pour la montrer). Ou, dans
-   un terminal ouvert dans ce dossier :
+1. Start Nucleares, load your game, and start the web server from the in-game tablet (T key, Status tab,
+   port 8785 by default).
+2. Double-click `nucleares-pilot.exe` if you downloaded it. If you are working from the source code, double-click
+   `lancer.bat` instead: it compiles the pilot if needed, opens the dashboard, then closes by itself (if there is a
+   compilation error, it stays open to show it). Or, in a terminal opened in this folder:
 
 ```powershell
 cargo run --release
 ```
 
-Le tableau de bord s'ouvre sans fenêtre console. Si le pilote ne peut pas démarrer ou s'il plante,
-une boîte de message le signale et le détail est noté, avec la date et l'heure, dans
-`data/erreurs.txt`.
+The dashboard opens without a console window. If the pilot cannot start or crashes, a message box says so
+and the details are saved, with the date and time, in `data/erreurs.txt`.
 
-## Mettre à jour le pilote
+## Updating the pilot
 
-Le pilote ouvert affiche un bandeau avec un bouton **« Mettre à jour »** :
+The running pilot shows a banner with an **"Update"** button:
 
-- **programme téléchargé** (`nucleares-pilot.exe`) : quand une version plus récente est publiée sur
-  GitHub. Il regarde au lancement, puis toutes les 10 minutes ;
-- **pilote compilé avec `lancer.bat`** : quand le code du dossier change (il attend 10 s sans
-  changement, pour laisser arriver tous les fichiers). Il ne regarde pas GitHub : récupère d'abord le
-  nouveau code (`git pull`).
+- **downloaded program** (`nucleares-pilot.exe`): when a newer version is published on GitHub. It checks when it
+  starts, then every 10 minutes;
+- **pilot compiled with `lancer.bat`**: when the code in the folder changes (it waits for 10 s without changes, so
+  that all the files have time to arrive). It does not look at GitHub: get the new code first (`git pull`).
 
-Un clic suffit :
+One click is enough:
 
-1. il télécharge ou compile la nouvelle version **pendant que le pilote continue de conduire la
-   centrale** ;
-2. il se ferme et ouvre la nouvelle version au même endroit de l'écran, avec les mêmes éléments en
-   AUTO et en ESSAI. La centrale reste une à deux secondes sans pilote et garde ses dernières
-   consignes ; chaque automatisme repart ensuite sans à-coup des valeurs du jeu. Une mise à l'arrêt ou
-   un démarrage du cœur en cours continue.
+1. it downloads or compiles the new version **while the pilot keeps running the plant**;
+2. it closes and opens the new version at the same place on the screen, with the same systems in AUTO and
+   TEST. The plant spends one or two seconds without a pilot and keeps its last setpoints; each automatic
+   system then resumes smoothly from the game's values. A core shutdown or start-up in progress continues.
 
-Un téléchargement n'est mis en place que si son empreinte SHA-256 est celle donnée par GitHub et si le
-nouveau programme répond par le bon numéro de version. Le pilote n'envoie rien à GitHub, à part son
-propre numéro de version. Hors ligne, il continue normalement et redemande plus tard.
+A download is only put in place if its SHA-256 fingerprint is the one given by GitHub and if the new program answers
+with the right version number. The pilot sends nothing to GitHub apart from its own version number. Offline, it carries
+on normally and asks again later.
 
-Ce qui peut arriver :
+What can happen:
 
-- **La compilation ou le téléchargement échoue** : rien ne change, la version ouverte continue. Le bandeau montre l'erreur,
-  notée aussi dans `data/mise_a_jour.txt`. « Réessayer » recommence ; un nouveau changement du code ou
-  une autre version publiée repropose la mise à jour.
-- **Une alerte critique est en cours** quand la nouvelle version est prête : elle attend la fin de
-  l'alerte, une minute au plus. « Redémarrer maintenant » n'attend pas.
-- **La nouvelle version s'arrête sur une erreur au démarrage** : l'ancienne est relancée à sa place, et
-  l'erreur notée dans `data/erreurs.txt`.
-- **Une turbine est déclenchée, ou le pilote est en pause** : les turbines (ou tout) restent sur OFF
-  après la mise à jour, et le bandeau le dit.
+- **The compilation or the download fails**: nothing changes, the open version carries on. The banner shows the
+  error, which is also saved in `data/mise_a_jour.txt`. "Try again" starts over; another change in the code or
+  another published version offers the update again.
+- **A critical alert is active** when the new version is ready: it waits for the alert to end, one minute at
+  most. "Restart now" does not wait.
+- **The new version stops on an error at start-up**: the old one is started again in its place, and the error
+  is saved in `data/erreurs.txt`.
+- **A turbine has tripped, or the pilot is paused**: the turbines (or everything) stay OFF after the update,
+  and the banner says so.
 
-Un lancement normal repart toujours avec tout sur OFF. L'ancienne version reste à côté du programme,
-sous le nom `nucleares-pilot-ancien.exe` (dans `target\release` avec `lancer.bat`), jusqu'à la mise à
-jour suivante. Avec `essai_faux_jeu.bat`, une mise à jour arrête le faux jeu : relance le fichier.
+A normal start always begins with everything OFF. The old version stays next to the program, under the name
+`nucleares-pilot-ancien.exe` (in `target\release` with `lancer.bat`), until the next update. With
+`essai_faux_jeu.bat`, an update stops the mock game: run the file again.
 
-### Publier une nouvelle version
+### Publishing a new version
 
-Envoyer du code sur la branche `main` suffit : GitHub lance les tests, compile le programme et publie la
-version suivante (`.github/workflows/release.yml`). Si un test échoue, rien n'est publié. La première
-ligne de chaque commit devient une ligne des nouveautés affichées aux joueurs. Le programme publié range
-ses données dans le dossier `data`, à côté de lui.
+Pushing code to the `main` branch is enough: GitHub runs the tests, compiles the program and publishes the next version
+(`.github/workflows/release.yml`). If a test fails, nothing is published. The first line of each commit becomes a line
+in the release notes shown to players, so write it in English. The published program keeps its data in the `data`
+folder, next to it.
 
-## Essayer sans risque avec le faux jeu
+## Trying it safely with the mock game
 
-Avec ta vraie partie, le mode ESSAI suffit pour voir ce que ferait le pilote. Pour le voir
-vraiment agir sans risque, double-clique sur `essai_faux_jeu.bat` : il lance une petite centrale
-simulée (port 8786) et le pilote branché dessus. Tu peux tout passer en AUTO. Le faux jeu n'est
-**pas** la physique de Nucleares : il sert à vérifier que tout fonctionne, pas à régler les gains.
+With your real game, TEST mode is enough to see what the pilot would do. To see it actually act without any
+risk, double-click `essai_faux_jeu.bat`: it starts a small simulated plant (port 8786) with the pilot
+connected to it. You can switch everything to AUTO. The mock game is **not** the physics of Nucleares: it is
+there to check that everything works, not to tune the gains.
 
-Pour essayer le bouton « Démarrer le réacteur », lance le faux jeu à l'arrêt à froid avec
-l'option `--arret` (par exemple `target\release\faux_jeu.exe --port 8786 --arret`), puis le
-pilote avec `--url http://127.0.0.1:8786 --data-dir data\essai`. L'option `--arret-complet` part
-d'un arrêt à froid comme dans une vraie partie (condenseur à l'air sans vide, pompes du condenseur arrêtées, GV
-vides) pour essayer la mise en service du condenseur et le remplissage des GV.
+To try the "Start the reactor" button, start the mock game in cold shutdown with the `--arret` option (for
+example `target\release\faux_jeu.exe --port 8786 --arret`), then the pilot with
+`--url http://127.0.0.1:8786 --data-dir data\essai`. The `--arret-complet` option begins from a cold shutdown
+like in a real game (condenser full of air with no vacuum, condenser pumps stopped, SGs empty) to try bringing
+the condenser into service and filling the SGs.
 
-Pour voir le pilote s'adapter à des **composants améliorés**, ajoute `--ameliore 2` : au bout de
-5 minutes de jeu, tous les composants du faux jeu donnent deux fois plus d'effet (pompes, turbines,
-condenseur, bore), et la capacité annoncée des pompes double. La carte « Composants améliorés » de
-la page Réglages montre alors les facteurs mesurés passer à ×2 (la circulation du condenseur, réglée
-à la main, reste à ×1).
+To see the pilot adapt to **upgraded components**, add `--ameliore 2`: after 5 minutes of game time, every
+component of the mock game has twice the effect (pumps, turbines, condenser, boron), and the rated capacity
+of the pumps doubles. The "Upgraded components" card on the Settings page then shows the measured factors
+rising to ×2 (condenser circulation, which is set by hand, stays at ×1).
 
-Dans le faux jeu, un **joueur simulé** couple tout seul un alternateur resté 5 s à 3 060 tr/min, et
-le découple quand sa turbine est déchargée (sous 8 MW pendant 20 s) : c'est ce que tu feras à la
-main dans le vrai jeu.
+In the mock game, a **simulated player** synchronizes on its own any generator that has stayed at 3,060 rpm
+for 5 s, and takes it off the grid once its turbine is unloaded (below 8 MW for 20 s): that is what you will
+do by hand in the real game.
 
-## L'écran
+## The screen
 
-- **Menu à gauche** : la vue d'ensemble, une page par élément de la centrale, puis Commandes (les
-  dernières commandes calculées), Variables (tout ce que le jeu donne) et Réglages (adresse du jeu,
-  composants améliorés, journal complet, format des commandes). Le point vert ou orange à droite
-  d'un nom : l'élément est en AUTO ou en ESSAI ; un triangle : il a une alerte. Fenêtre étroite
-  (moins de 1 120 px) : le menu ne garde que ses pictogrammes, le nom s'affiche au survol.
-- **Vue d'ensemble** : production et demande avec leur courbe des 10 dernières minutes (valeurs au
-  survol), quatre cadrans (cœur, barres, pressuriseur, vide du condenseur), les alertes, et une carte
-  par élément avec ses trois mesures les plus utiles. Un clic sur une carte ou une alerte ouvre la
-  page de l'élément.
-- **Page d'un élément** : ses alertes, ses mesures détaillées, ce que fait le pilote, et ses réglages ;
-  « Réglages avancés » donne les gains des PID et les seuils fins. Tout est enregistré dans
-  `data/reglages_pilote.json` (sauf les modes). Dans la suite de ce guide, « la carte » d'un élément
-  veut dire cette page.
-- **Un interrupteur à trois positions par élément**, sur sa carte et sur sa page, indépendants les
-  uns des autres :
-  - **OFF** : le pilote est coupé pour cet élément, tu gardes la main et il n'envoie rien. Tout
-    repart sur OFF à chaque lancement.
-  - **ESSAI** : le pilote calcule comme en AUTO et note ce qu'il ferait dans la page « Commandes »,
-    sans rien envoyer au jeu. Pratique pour le regarder faire dans ta vraie partie.
-  - **AUTO** : le pilote régule et envoie ses commandes.
-- Passer d'ESSAI à AUTO se fait sans à-coup : le pilote repart des valeurs actuelles du jeu.
-- **Tout sur OFF** (ou la touche Échap), en haut à droite de toutes les pages, coupe le pilote
-  partout d'un coup.
-- **Couleurs** : ivoire et champagne, tout est normal ; orange, à surveiller ; rouge, à traiter tout
-  de suite. Vert, orange et gris servent aussi aux modes AUTO, ESSAI et OFF.
-- **Ordre des éléments** : cœur, production, GV, condenseur, poste électrique (transformateurs et
-  bancs de résistances), bore, pompes primaires, puis **pressuriseur et sécurités (SCRAM) toujours en
-  dernier**. Les cartes se rangent sur une à trois colonnes selon la largeur de la fenêtre.
-- **Écran qui ne saute pas** : sur la vue d'ensemble, chaque zone a une taille fixe qui ne dépend que
-  de la fenêtre, et les alertes défilent dans leur cadre. Sur la page d'un élément, quand une valeur
-  raccourcit (texte qui repasse de deux lignes à une, mesure ou alerte qui disparaît), sa place est
-  gardée 10 s avant de se libérer ; quand elle s'allonge, la place suit tout de suite. Un clic, une
-  touche ou une fenêtre redimensionnée resserrent tout aussitôt.
+- **Menu on the left**: the overview, one page per plant system, then Commands (the latest commands worked
+  out), Variables (everything the game provides) and Settings (game address, upgraded components, full log,
+  command format). The green or orange dot to the right of a name means the system is in AUTO or in TEST; a
+  triangle means it has an alert. In a narrow window (under 1,120 px), the menu only keeps its icons and the
+  name appears on hover.
+- **Overview**: output and demand with their curve over the last 10 minutes (values on hover), four dials
+  (core, rods, pressurizer, condenser vacuum), the alerts, and one card per system with its three most useful
+  readings. Clicking a card or an alert opens the page of that system.
+- **System page**: its alerts, its detailed readings, what the pilot is doing, and its settings; "Advanced
+  settings" holds the PID gains and the fine thresholds. Everything is saved in `data/reglages_pilote.json`
+  (except the modes). In the rest of this guide, the "card" of a system means this page.
+- **A three-position switch per system**, on its card and on its page, each one independent of the others:
+  - **OFF**: the pilot is off for this system, you stay in control and it sends nothing. Everything goes back
+    to OFF each time the program starts.
+  - **TEST**: the pilot calculates as in AUTO and lists what it would do on the "Commands" page, without
+    sending anything to the game. Handy for watching it in your real game.
+  - **AUTO**: the pilot regulates and sends its commands.
+- Going from TEST to AUTO is smooth: the pilot starts from the game's current values.
+- **All OFF** (or the Esc key), at the top right of every page, cuts the pilot everywhere at once.
+- **Colors**: ivory and champagne, all is normal; orange, keep an eye on it; red, deal with it right away.
+  Green, orange and gray are also used for the AUTO, TEST and OFF modes.
+- **Order of the systems**: core, production, SGs, condenser, substation (transformers and resistor banks),
+  boron, primary pumps, then **pressurizer and safety (SCRAM), always last**. The cards are laid out in one to
+  three columns depending on the width of the window.
+- **A screen that does not jump**: on the overview, each area has a fixed size that depends only on the
+  window, and the alerts scroll inside their frame. On a system page, when something gets shorter (text going
+  from two lines back to one, a reading or an alert that disappears), its space is kept for 10 s before being
+  released; when it gets longer, the space follows at once. A click, a key press or resizing the window closes
+  up everything immediately.
 
-### Ce que le pilote peut gérer pour toi
+### What the pilot can handle for you
 
-| Élément | En AUTO |
+| System | In AUTO |
 |---|---|
-| Cœur (barres) | Conduit les barres (`RODS_ALL_POS_ORDERED`) comme dans une vraie centrale : **démarrage** et **mise à l'arrêt** sur tes ordres (boutons sur la carte, voir plus bas), et **en production** un PID tient la température visée (350 °C par défaut) pendant que les turbines tirent la vapeur. Les régulateurs demandent une **chaleur** (`CORE_FACTOR`), que le **modèle du cœur** traduit en position des barres (voir « Modèle du cœur » plus bas) : le bore, le xénon et l'iode sont pris en compte tout seuls. Contre le « claquement » et le yo-yo : zone morte (0,1 % de barres, resserrée à faible puissance ; 0,3 °C de température en maintien), 3 s au moins entre deux mouvements (sauf pour enfoncer franchement), le double de la zone morte pour changer de sens. Contre les pics de puissance (qui font produire du xénon) : la chaleur demandée ne monte pas de plus de 0,25 par seconde, ni de plus de 60 % du seuil du jeu en un mouvement (seuil +0,5 par cycle en difficulté Normale, +0,2 au-delà). Les barres ne descendent jamais plus bas qu'un peu avant la position d'allumage (plus bas, elles n'ont plus d'effet). |
-| Bore | Suit la phase de la centrale (voir plus bas), comme dans une vraie centrale : **à l'arrêt**, il prépare la dose de bore (700 ppm par défaut, réglable sur la carte) par injection continue ; **au démarrage**, il dilue par petits à-coups tant que les barres sont hautes (insertion < 20 %) et que le cœur ne chauffe pas, et s'arrête dès qu'il chauffe ; **en puissance**, il garde les barres dans la plage idéale (insertion 30-40 %) : petites injections si elles sont trop enfoncées (> 60 %), sans attendre que le cœur soit stable (sauf s'il refroidit déjà vite), petites dilutions si elles sont trop sorties (< 20 %) mais seulement quand le cœur est stable depuis 1 min, ce qui compense le xénon au fil des heures ; **borication d'urgence**, dans toutes les phases sauf l'arrêt : injection continue dès que le cœur dépasse l'alarme (390 °C) sans redescendre, ou que les barres sont au plus bas et que le cœur chauffe encore (plus de 5 °C au-dessus de la consigne, ou chauffe deux fois trop vite), jusqu'au retour à la normale ; **en baisse de puissance**, il ne fait rien, puis remet la dose (reborication) une fois les barres enfoncées à fond. |
-| GV | Pilote l'alimentation de chaque générateur de vapeur par sa pompe secondaire (`COOLANT_SEC_CIRCULATION_PUMP_x_ORDERED_SPEED`), comme dans un vrai REP (voir « Générateurs de vapeur » plus bas) : niveau visé selon la phase, régulation à trois éléments (vapeur sortante, eau entrante, niveau), sauvegardes niveau bas / haut, évents et purge. |
-| Production | Conduit les turbines comme dans une vraie centrale (voir « Turbines et production » plus bas) : vapeur admise seulement si le condenseur a son vide, **montée en vitesse** jusqu'à 3 060 tr/min, puis **c'est toi qui couples** l'alternateur (synchroscope + disjoncteur) ; ensuite les vannes MSCV suivent la demande du réseau (+2 % de marge) en rampe, au cran de 1 % le plus juste **au-dessus de la demande**, le contournement tient la pression des GV en laissant d'avance sa place à l'admission, et à l'arrêt la charge baisse avant que tu découples. Survitesse surveillée. |
-| Condenseur | Suit la phase, comme dans une vraie centrale (voir « Condenseur » plus bas) : appoint d'eau qui suit le remplissage des GV, pompe de circulation avant la pompe à vide, vide fait **avant** que la vapeur arrive puis tenu en économie, éjecteurs de vapeur, vidange du réservoir de rétention. |
-| Transformateur & bancs de résistances | Garde l'interrupteur principal des bancs et celui de chaque banc en marche, et **réarme** (coupe puis remet) un banc resté débranché alors que son interrupteur est sur marche. Affiche la capacité max et actuelle des résistances, ce qu'elles absorbent, chaque banc, les disjoncteurs et la charge estimée des transformateurs (voir « Transformateur et bancs de résistances » plus bas). |
+| Core (rods) | Moves the rods (`RODS_ALL_POS_ORDERED`) like in a real plant: **start-up** and **shutdown** on your orders (buttons on the card, see below), and **in production** a PID holds the target temperature (350 °C by default) while the turbines draw the steam. The controllers ask for an amount of **heat** (`CORE_FACTOR`), which the **core model** translates into a rod position (see "Core model" below): boron, xenon and iodine are taken into account automatically. Against rod chatter and hunting: a dead band (0.1% of rod travel, tighter at low power; 0.3 °C when holding temperature), at least 3 s between two moves (except for a firm insertion), and twice the dead band to change direction. Against power spikes (which produce xenon): the requested heat never rises by more than 0.25 per second, nor by more than 60% of the game's threshold in one move (threshold +0.5 per cycle on Normal difficulty, +0.2 above). The rods never go lower than just before the ignition position (any lower and they have no effect). |
+| Boron | Follows the plant phase (see below), like in a real plant: **in shutdown**, it prepares the boron dose (700 ppm by default, adjustable on the card) by continuous injection; **during start-up**, it dilutes in small pulses as long as the rods are high (insertion < 20%) and the core is not heating, and stops as soon as it heats; **at power**, it keeps the rods in the ideal range (30-40% insertion): small injections if they are too far in (> 60%), without waiting for the core to be stable (unless it is already cooling fast), small dilutions if they are too far out (< 20%), but only when the core has been stable for 1 min, which makes up for the xenon over the hours; **emergency boration**, in every phase except shutdown: continuous injection as soon as the core goes above the alarm (390 °C) without coming back down, or the rods are at their lowest and the core is still heating (more than 5 °C above the setpoint, or heating twice too fast), until things are back to normal; **during power reduction**, it does nothing, then restores the dose (reboration) once the rods are fully in. |
+| SGs | Feeds each steam generator through its secondary pump (`COOLANT_SEC_CIRCULATION_PUMP_x_ORDERED_SPEED`), like in a real PWR (see "Steam generators" below): target level depending on the phase, three-element control (steam out, water in, level), low and high level backups, vents and drain. |
+| Production | Runs the turbines like in a real plant (see "Turbines and production" below): steam is admitted only if the condenser has its vacuum, **run-up** to 3,060 rpm, then **you synchronize** the generator (synchroscope + breaker); after that the MSCV valves follow the grid demand (+2% margin) in a ramp, at the tightest 1% notch **above demand**, the bypass holds the SG pressure while giving up its share to the MSCV in advance, and on shutdown the load comes down before you open the breaker. Overspeed is monitored. |
+| Condenser | Follows the phase, like in a real plant (see "Condenser" below): water make-up that keeps up with the filling of the SGs, circulation pump before the vacuum pump, vacuum made **before** the steam arrives and then held economically, steam ejectors, draining of the retention tank. |
+| Transformer and resistor banks | Keeps the main switch of the banks and the switch of each bank on, and **re-arms** (off then on again) a bank that has stayed disconnected although its switch is on. Shows the maximum and current capacity of the resistors, what they absorb, each bank, the breakers and the estimated load of the transformers (see "Transformer and resistor banks" below). |
 
-### Autres éléments
+### Other systems
 
-| Élément | En AUTO |
+| System | In AUTO |
 |---|---|
-| Sécurités | Alarme à 390 °C. Enfonce les barres par paliers si le cœur dépasse 400 °C, monte trop vite, ou si le jeu affiche une alarme de température. **SCRAM automatique à 420 °C** (option cochée par défaut, décochable sur la carte du cœur). Pompe GV à fond si un GV se vide. Vanne de décharge du pressuriseur en surpression. Si « Sécurités » est sur OFF, le pilote n'appuie jamais sur le SCRAM : une alerte rouge te demande de le faire. |
-| Pressuriseur | Le jeu tient déjà la pression avec son thermostat. En plus, en surpression : vanne de refroidissement puis vanne de purge, refermées ensuite. |
-| Pompes primaires | Amène les pompes à la vitesse voulue (50 %), en rampe douce. |
+| Safety | Alarm at 390 °C. Inserts the rods in steps if the core goes above 400 °C, heats too fast, or if the game shows a temperature alarm. **Automatic SCRAM at 420 °C** (on by default, can be unticked on the core card). SG pump at full speed if an SG is running dry. Pressurizer relief valve on overpressure. If "Safety" is OFF, the pilot never presses SCRAM: a red alert asks you to do it. |
+| Pressurizer | The game already holds the pressure with its own thermostat. On top of that, on overpressure: spray valve, then vent valve, closed again afterwards. |
+| Primary pumps | Brings the pumps to the chosen speed (50%), in a gentle ramp. |
 
-Les **alertes** (alarmes du jeu, cœur chaud, vide faible, niveaux, pompes à sec…) s'affichent
-toujours, même sur OFF.
+**Alerts** (game alarms, hot core, weak vacuum, levels, dry pumps…) are always shown, even when OFF.
 
-### La phase de la centrale
+### The plant phase
 
-Affichée en premier en haut de la fenêtre, déduite des mesures (même quand tout est sur OFF) :
+Shown first at the top of the window, worked out from the readings (even when everything is OFF):
 
-| Phase | Quand |
+| Phase | When |
 |---|---|
-| Arrêt | barres enfoncées à fond |
-| Démarrage | barres qui sortent, cœur pas encore à sa température (consigne − 20 °C) |
-| Puissance | cœur à sa température ; « stable » au bout d'1 min |
-| Baisse / mise à l'arrêt | on vient de la puissance, le cœur refroidit et les barres rentrent |
+| Shutdown | rods fully inserted |
+| Start-up | rods coming out, core not yet at temperature (setpoint − 20 °C) |
+| Power | core at temperature; "stable" after 1 min |
+| Power reduction / shutting down | coming from power, the core is cooling and the rods are going in |
 
-Les seuils se règlent dans « Réglages avancés » de la carte du bore (partie « Phases »). Le bore,
-le cœur, les GV et le condenseur s'en servent ; les autres éléments suivront, chacun dans son propre bloc.
+The thresholds are set in "Advanced settings" on the boron card ("Phases" section). Boron, the core, the SGs
+and the condenser use them.
 
-### Démarrage et arrêt du cœur
+### Core start-up and shutdown
 
-Comme dans un vrai REP, c'est **toi** qui décides de démarrer ou d'arrêter : le pilote déroule
-ensuite la procédure. La carte du cœur affiche le programme en cours et un bouton.
+Like in a real PWR, **you** decide when to start or stop: the pilot then runs the procedure. The core card
+shows the current program and a button.
 
-| Programme | Ce que fait le pilote |
+| Program | What the pilot does |
 |---|---|
-| Arrêt | Rien : les barres restent enfoncées. Bouton **« ▶ Démarrer le réacteur »**. |
-| Démarrage et production | 1. **Vérifications** (ordre du jeu) : au moins une pompe primaire en marche ; pour chaque circuit en service, pompe secondaire allumée et GV rempli à 60 % ; pompe de circulation du condenseur en marche ; dose de bore prête si le bore est en AUTO. 2. **Approche de la criticité** : sortie **rapide** jusqu'un peu avant la position d'allumage prévue par le modèle (0,8 % avant, le double tant que le modèle n'a rien appris), puis approche **fine** (0,05 % par seconde) en surveillant `CORE_FACTOR` ; sans `CORE_FACTOR`, paliers de 1 % avec 20 s d'observation comme avant ; si les barres arrivent au maximum sans que le cœur chauffe, le bore (en AUTO) dilue. 3. **Montée en température** : dès que le cœur s'allume, les barres tiennent une **vitesse de chauffe** (0,25 °C/s ≈ 120 °C par heure de jeu, réglable), en ralentissant à l'approche de la cible. 4. **Maintien** (dès la phase « puissance », cible − 20 °C, pour suivre les turbines qui prennent la vapeur) : PID sur la température ; la puissance suit ce que les turbines prélèvent ; à faible puissance (cœur chaud sans turbines), le cœur reste allumé au minimum tant qu'il ne dépasse pas sa cible de 4 °C. Bouton **« ⏹ Mettre à l'arrêt »**. |
-| Mise à l'arrêt | **Baisse progressive** de la température (0,25 °C/s) jusqu'à 280 °C, puis **insertion de toutes les barres**. Le bore remet ensuite la dose d'arrêt. Bouton **« ▶ Annuler et reprendre la production »**. |
+| Shutdown | Nothing: the rods stay in. **"▶ Start the reactor"** button. |
+| Start-up and production | 1. **Checks** (in the game's order): at least one primary pump running; for each loop in service, secondary pump on and SG filled to 60%; condenser circulation pump running; boron dose ready if boron is in AUTO. 2. **Approach to criticality**: **fast** withdrawal until just before the ignition position predicted by the model (0.8% before, twice that until the model has learned something), then a **fine** approach (0.05% per second) while watching `CORE_FACTOR`; without `CORE_FACTOR`, 1% steps with 20 s of observation as before; if the rods reach their maximum without the core heating, boron (in AUTO) dilutes. 3. **Heat-up**: as soon as the core ignites, the rods hold a **heating rate** (0.25 °C/s ≈ 120 °C per game hour, adjustable), slowing down close to the target. 4. **Hold** (from the "power" phase, target − 20 °C, to follow the turbines as they take steam): PID on temperature; power follows what the turbines draw; at low power (hot core without turbines), the core stays lit at the minimum as long as it is no more than 4 °C above its target. **"⏹ Shut down"** button. |
+| Shutdown in progress | **Gradual reduction** of the temperature (0.25 °C/s) down to 280 °C, then **insertion of all the rods**. Boron then restores the shutdown dose. **"▶ Cancel and resume production"** button. |
 
-- En prenant la main, le pilote garde l'état trouvé : barres enfoncées → « Arrêt » (il ne
-  démarre rien seul) ; réacteur chaud → « Production ».
-- Si tu sors toi-même les barres alors qu'il est à l'arrêt, il considère que c'est un démarrage
-  et prend la suite (approche par paliers puis chauffe limitée).
-- Après un **SCRAM** (ou des barres enfoncées sans son ordre), il passe à « Arrêt », te prévient
-  et **ne redémarre jamais tout seul**.
-- Un ordre donné pendant que le cœur est sur OFF est oublié. En ESSAI, la procédure est calculée
-  et notée dans le journal, rien n'est envoyé.
-- Réglages : vitesse de chauffe sur la carte ; approche, zones mortes, baisse, température
-  d'insertion finale, PID de la chauffe et du maintien, exigence des pompes primaires, exigence
-  des GV remplis et de la circulation du condenseur, modèle du cœur dans « Réglages avancés ».
+- When it takes over, the pilot keeps the state it finds: rods in → "Shutdown" (it starts nothing by itself);
+  hot reactor → "Production".
+- If you pull the rods out yourself while it is in shutdown, it treats that as a start-up and carries on
+  from there (stepped approach, then limited heating).
+- After a **SCRAM** (or rods inserted without its order), it goes to "Shutdown", warns you and **never
+  restarts by itself**.
+- An order given while the core is OFF is forgotten. In TEST, the procedure is calculated and logged, and
+  nothing is sent.
+- Settings: heating rate on the card; approach, dead bands, reduction, final insertion temperature, heat-up
+  and hold PIDs, whether primary pumps are required, whether filled SGs and condenser circulation are required,
+  and the core model in "Advanced settings".
 
-#### Profils de démarrage
+#### Start-up profiles
 
-Sur la carte du cœur, **Profil de démarrage** : **Lent**, **Moyen** ou **Rapide** (enregistré avec
-les réglages ; Lent par défaut). Le profil se change à tout moment, même pendant une montée.
+On the core card, **Start-up profile**: **Slow**, **Medium** or **Fast** (saved with the settings; Slow by
+default). You can change the profile at any time, even during a heat-up.
 
-| Profil | Approche fine | Vitesse de chauffe | Dilution au démarrage | 20 → 350 °C (simulateur, de l'ordre « Démarrer » à la cible) |
+| Profile | Fine approach | Heating rate | Dilution during start-up | 20 → 350 °C (simulator, from the "Start" order to the target) |
 |---|---|---|---|---|
-| Lent | 0,05 %/s | 0,25 °C/s | à-coup toutes les 60 s | ≈ 23 min |
-| Moyen | ×2 (0,10 %/s) | ×2 (0,50 °C/s) | attente 45 s | ≈ 12 min |
-| Rapide | ×3 (0,15 %/s) | ×3 (0,75 °C/s) | attente 30 s | ≈ 8,5 min |
+| Slow | 0.05%/s | 0.25 °C/s | one pulse every 60 s | ≈ 23 min |
+| Medium | ×2 (0.10%/s) | ×2 (0.50 °C/s) | 45 s wait | ≈ 12 min |
+| Fast | ×3 (0.15%/s) | ×3 (0.75 °C/s) | 30 s wait | ≈ 8.5 min |
 
-- **Lent** applique les réglages de la carte tels quels : c'est le démarrage d'avant les profils.
-  Moyen et Rapide multiplient la « Vitesse de chauffe (profil Lent) » et l'« Approche fine
-  (profil Lent) » que tu as réglées.
-- Rapide est plafonné à 40 % du seuil de l'insertion de sécurité (0,8 °C/s pour 2 °C/s), et
-  jamais plus lent que Lent.
-- Ce qui **ne change pas**, exprès : la limite de hausse de la chaleur demandée (pas de pic de
-  puissance, donc pas de surplus d'iode puis de xénon), les seuils de sécurité, la dose de bore à
-  l'arrêt (le bore ne déplace pas la position d'allumage, il change seulement la chaleur par % de
-  barres) et toute la conduite une fois en puissance (maintien, bore dans sa plage, mise à l'arrêt).
+- **Slow** applies the settings on the card as they are: it is the start-up from before the profiles. Medium
+  and Fast multiply the "Heating rate (Slow profile)" and the "Fine approach (Slow profile)" that you have set.
+- Fast is capped at 40% of the safety insertion threshold (0.8 °C/s for 2 °C/s), and is never slower than Slow.
+- What **does not change**, on purpose: the limit on how fast the requested heat rises (no power spike, so no
+  surplus of iodine and then xenon), the safety thresholds, the shutdown boron dose (boron does not move the
+  ignition position, it only changes the heat per % of rod travel) and everything once at power (hold, boron in
+  its range, shutdown).
 
-### Modèle du cœur
+### Core model
 
-D'après le code du jeu (lu en lecture seule) et un journal du 2026-12-17 : la chaleur du cœur
-(`CORE_FACTOR`) vaut environ **pente × (1 − ppm/3500) × facteur xénon × facteur iode ×
-(extraction − position d'allumage)**, et zéro en dessous de la position d'allumage. Dans la partie de référence, le
-cœur s'allume à **96,46 % d'insertion quel que soit le bore** : le bore ne change que la force des
-barres (0,73 de `CORE_FACTOR` par % à 705 ppm, 0,91 sans bore). En difficulté Normale
-(`GAME_DIFFICULTY` 1) le xénon pèse 1,25 et l'iode 0,5.
+From the game's code (read-only) and a log from 2026-12-17: the heat of the core (`CORE_FACTOR`) is about
+**slope × (1 − ppm/3500) × xenon factor × iodine factor × (withdrawal − ignition position)**, and zero below
+the ignition position. In the reference game, the core ignites at **96.46% insertion whatever the boron**:
+boron only changes the strength of the rods (0.73 of `CORE_FACTOR` per % at 705 ppm, 0.91 without boron). On
+Normal difficulty (`GAME_DIFFICULTY` 1), xenon weighs 1.25 and iodine 0.5.
 
-Le pilote apprend en marche la position d'allumage et la pente (moyennes sur des mesures où les
-barres sont immobiles), note chaque allumage (date, bore, xénon, iode, position) et garde tout
-dans `data/modele_coeur.json`. Au démarrage suivant, la sortie rapide va directement près de la
-bonne position. La carte du cœur affiche « Le cœur s'allume à », la sensibilité des barres et le
-dernier allumage ; « Oublier le modèle appris » (réglages avancés) repart des valeurs du jeu.
+As it runs, the pilot learns the ignition position and the slope (averages over readings where the rods are
+still), records each ignition (date, boron, xenon, iodine, position) and keeps everything in
+`data/modele_coeur.json`. On the next start-up, the fast withdrawal goes straight to near the right position.
+The core card shows "The core ignites at", the sensitivity of the rods and the last ignition; "Forget the
+learned model" (advanced settings) goes back to the game's values.
 
-Bore et barres travaillent ensemble : la carte du bore affiche le bore qu'il faudrait pour
-ramener les barres au milieu de la plage idéale (calculé par le modèle). En puissance, les
-à-coups de bore sont plus longs quand les barres sont loin de la plage (jusqu'à 6 fois), car dans
-le jeu ramener des barres de 35 à 65 % de sortie demande des centaines de ppm. Pas d'injection à
-faible puissance : le pilote calcule (modèle du cœur, sans xénon ni iode) le bore qu'il faudrait
-pour ramener les barres au bord de la plage idéale (40 % d'insertion par défaut) ; s'il dépasse le
-maximum réglé (3 000 ppm), il n'injecte pas et la carte l'explique (« il faudrait ≈ 3 260 ppm… »).
-Ce critère se déduit de la chaleur que ta centrale demande au cœur, pas d'un seuil fixe : il marche
-pareil avec une seule turbine non améliorée ou une centrale améliorée à fond, et il ne bascule pas
-à mesure que le bore ou le xénon montent. Dès que la demande remonte assez, le bore reprend tout seul.
+Boron and rods work together: the boron card shows how much boron it would take to bring the rods back to the
+middle of the ideal range (calculated by the model). At power, the boron pulses are longer when the rods are
+far from the range (up to 6 times), because in the game, moving rods from 35 to 65% withdrawal takes hundreds
+of ppm. No injection at low power: the pilot calculates (core model, without xenon or iodine) the boron it
+would take to bring the rods back to the edge of the ideal range (40% insertion by default); if it is above
+the configured maximum (3,000 ppm), it does not inject and the card explains why ("it would take ≈ 3,260
+ppm…"). This criterion comes from the heat your plant asks of the core, not from a fixed threshold: it works
+the same with a single basic turbine or with a fully upgraded plant, and it does not flip as boron or xenon
+rise. As soon as demand is high enough again, boron resumes by itself.
 
-**Xénon en hausse** : le xénon fait sortir les barres tout seul. Tant qu'il monte (plus de 0,05 % de
-sa valeur par minute, mesuré en marche), le pilote n'injecte pas de bore, à toute puissance : il
-faudrait le retirer ensuite. Si les barres passent sous 20 % d'insertion, il dilue pour les ramener
-dans la plage. La borication d'urgence (cœur trop chaud) n'attend jamais.
+**Rising xenon**: xenon makes the rods come out by itself. While it is rising (by more than 0.05% of its value
+per minute, measured live), the pilot does not inject boron, at any power: it would have to be removed later.
+If the rods go below 20% insertion, it dilutes to bring them back into the range. Emergency boration (core too
+hot) never waits.
 
-**Prévision du xénon** (carte du bore, même sur OFF, et carte « Bore et xénon » de la vue d'ensemble) : dès que la chaleur
-du cœur est stable (1 min), le pilote calcule où va le xénon si la demande et le bore ne changent pas,
-et refait le calcul toutes les 10 s.
+**Xenon forecast** (boron card, even when OFF, and the "Boron and xenon" card on the overview): as soon as the
+heat of the core is stable (1 min), the pilot calculates where the xenon is heading if demand and boron do not
+change, and recalculates every 10 s.
 
-- « Xénon prévu » : jusqu'où il monte et dans combien de temps, en heures de jeu et en temps réel à la
-  vitesse actuelle du jeu. Après un arrêt : le maximum, puis la baisse.
-- « Barres prévues » : la position la plus sortie à venir. Soit elles suffiront, soit elles passeront
-  sous 20 % d'insertion (seuil de dilution), avec le délai et le bore à viser, soit filtrer n'y
-  suffirait pas et il faudra baisser la puissance.
-- « Prévision vérifiée » : la hausse prévue une heure de jeu plus tôt, comparée à la hausse mesurée.
+- "Xenon forecast": how high it will climb and how soon, in game hours and in real time at the current game
+  speed. After a shutdown: the peak, then the decline.
+- "Rod forecast": the furthest-out position to come. Either the rods will be enough, or they will go below 20%
+  insertion (the dilution threshold), with the delay and the boron to aim for, or filtering would not be
+  enough and power will have to be reduced.
+- "Forecast check": the rise predicted one game hour earlier, compared with the measured rise.
 
-Si la filtration est prévue dans moins de 24 h de jeu, une alerte l'annonce : le temps d'ouvrir à la
-main les vannes de la colonne à ions (salle chimie), ou de remettre la carte Bore sur AUTO. La
-prévision informe seulement, elle ne commande rien : c'est toujours la position réelle des barres qui
-déclenche la dilution.
+If filtering is expected within 24 h of game time, an alert says so: time enough to open the ion column valves
+by hand (chemistry room), or to put the Boron card back to AUTO. The forecast is for information only and
+commands nothing: it is always the real position of the rods that triggers dilution.
 
-Les lois de l'iode et du xénon viennent des journaux de vraies parties (du 17 au 22/12). Sur celui du 22/12, à bore
-constant, le calcul retrouve le xénon à 0,4 point près et les barres à 1 % près, jusqu'à 7 h de jeu
-plus tard. À CORE_FACTOR ≈ 3,7 (réseau à 20 MW) et 2 447 ppm, il donne environ 57 % de xénon, presque
-atteints après une trentaine d'heures de jeu, avec des barres vers 29 % d'insertion. Au-delà des
-puissances vues dans ces journaux (CORE_FACTOR ≈ 5), la carte dit qu'elle ne sait pas prévoir. À savoir : dans le jeu,
-moins de bore donne plus de xénon ensuite, donc filtrer trop finit par faire ressortir les barres ; la
-quantité proposée en tient compte (le bore ne descend jamais plus que nécessaire).
+The iodine and xenon laws come from logs of real games (December 17 to 22). On the one from December 22, at
+constant boron, the calculation matches the xenon to within 0.4 points and the rods to within 1%, up to 7 h of
+game time later. At CORE_FACTOR ≈ 3.7 (20 MW grid) and 2,447 ppm, it gives about 57% xenon, nearly reached
+after some thirty game hours, with the rods around 29% insertion. Beyond the power levels seen in those logs
+(CORE_FACTOR ≈ 5), the card says that it cannot forecast. Worth knowing: in the game, less boron means more
+xenon later, so filtering too much ends up pushing the rods out again; the suggested amount takes this into
+account (boron never goes down more than necessary).
 
-### Capacité de la centrale (tout s'adapte)
+### Plant capacity (everything adapts)
 
-Au fil de la partie, la centrale grandit (circuits, turbines, améliorations) et la ville demande
-plus. Le pilote **déduit la capacité de la centrale de ce que le jeu remonte**, à chaque lecture, et
-y rapporte ses réglages : ils sont en **% de cette capacité**, pas en MW fixes. La même conduite
-vaut pour une nouvelle partie à une turbine non améliorée et pour une centrale améliorée à fond.
+As a game goes on, the plant grows (loops, turbines, upgrades) and the city asks for more. The pilot **works
+out the plant's capacity from what the game reports**, at every reading, and scales its settings to it: they
+are in **% of that capacity**, not in fixed MW. The same behavior suits a new game with a single basic turbine
+and a fully upgraded plant.
 
-- **Puissance installée** : `POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW` (somme des alternateurs
-  installés), partagée entre les turbines installées : 400 MW par alternateur de base, plus s'il est
-  amélioré. `POWER_MAX_THEORETICAL_FINAL_PLANT_OUTPUT_MW` donne la centrale complète (1 200 MW).
-- **Circuits** installés et en service, alternateurs **couplés**, **demande** de la ville, et
-  **capacité d'un banc de résistances** mesurée (`RES_ABSORPTION_CAPACITY_MW` ÷ bancs branchés, une
-  fois stable 5 s) : la carte du transformateur affiche « mesuré dans le jeu (classe A/B/C) ».
-- **Volumes des cuves** (GV, condenseur, réservoir de rétention) : lus dans `VALVE_PANEL_JSON`
-  (`"Volume": [actuel, max]`). Les capacités des réglages ne servent plus qu'en secours.
-- Ce qui en découle : rampe de charge en **% de l'alternateur par seconde** (0,5 %/s, soit 2 MW/s pour
-  400 MW), montée de la Demande totale en **% des alternateurs couplés par seconde** (0,25 %/s), puis
-  descente à 2 %/s ; seuils des crans d'admission, perte de charge (5 % de couple), décrochage,
-  écart de production, consommation de la centrale, tous rapportés à l'alternateur ; anticipation du
-  niveau des GV en **% de vapeur** (pleine à 25 %).
-- Ligne **« Capacité »** sur la carte Production : puissance installée, circuits, alternateurs
-  couplés et leur maximum. Si la demande dépasse 90 % de ce que les alternateurs couplés peuvent
-  donner (30 s), une alerte dit quoi faire : coupler la turbine qui tourne, mettre en service un
-  circuit, cocher « En service », ou, tout étant couplé, ajouter une turbine ou améliorer les
-  alternateurs. La ligne « Charge minimale » propose de découpler une turbine quand la demande est
-  trop basse pour plusieurs.
-- **Restent réglés à la main** : les **transformateurs** (le jeu ne dit rien de leur nombre ni de
-  leur classe : règle-les sur la carte du transformateur, 3 × 350 MW par défaut, ce qui est sans
-  doute faux en début de partie), les températures et pressions de conduite (elles ne dépendent pas
-  de la taille de la centrale), et la vitesse des pompes primaires.
+- **Installed power**: `POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW` (the sum of the installed generators), shared
+  between the installed turbines: 400 MW per basic generator, more if it is upgraded.
+  `POWER_MAX_THEORETICAL_FINAL_PLANT_OUTPUT_MW` gives the complete plant (1,200 MW).
+- **Loops** installed and in service, generators **on the grid**, city **demand**, and the measured **capacity
+  of one resistor bank** (`RES_ABSORPTION_CAPACITY_MW` ÷ connected banks, once stable for 5 s): the transformer
+  card shows "measured in the game (class A/B/C)".
+- **Tank volumes** (SGs, condenser, retention tank): read from `VALVE_PANEL_JSON` (`"Volume": [current, max]`).
+  The capacities in the settings are now only a fallback.
+- What follows from it: load ramp in **% of the generator per second** (0.5%/s, i.e. 2 MW/s for 400 MW), rise
+  of Total demand in **% of the generators on the grid per second** (0.25%/s), then down at 2%/s; MSCV notch
+  thresholds, load loss (5% torque), generator drop-out, output deviation and the plant's own consumption, all
+  relative to the generator; feedforward of the SG level in **% of steam** (full at 25%).
+- **"Capacity"** line on the Production card: installed power, loops, generators on the grid and their
+  maximum. If demand goes above 90% of what the generators on the grid can deliver (for 30 s), an alert says
+  what to do: synchronize the turbine that is spinning, bring a loop into service, tick "In service", or, if
+  everything is already on the grid, add a turbine or upgrade the generators. The "Minimum load" line suggests
+  taking a turbine off the grid when demand is too low for several.
+- **Still set by hand**: the **transformers** (the game says nothing about their number or class: set them on
+  the transformer card, 3 × 350 MW by default, which is probably wrong early in a game), the operating
+  temperatures and pressures (they do not depend on the size of the plant), and the speed of the primary pumps.
 
-### Circuits en service
+### Loops in service
 
-Une partie commence avec **un seul circuit** (pompe primaire, GV, pompe secondaire, turbine) ; les
-autres arrivent plus tard. Le pilote ne conduit que les circuits **en service**, c'est-à-dire ceux
-où il voit, dans l'ordre : la pompe primaire allumée, la pompe secondaire allumée, la turbine qui
-tourne, ou le GV sous pression (plus de 5 bar). Un circuit reste en service 30 s après que tout s'y
-est arrêté, pour ne pas sauter sur un à-coup. Les autres circuits sont affichés « circuit pas en
-service » et ne reçoivent **aucune commande** (ni GV, ni pompe primaire, ni turbine).
+A game starts with **a single loop** (primary pump, SG, secondary pump, turbine); the others come later. The
+pilot only runs the loops **in service**, that is, those where it sees, in this order: the primary pump on, the
+secondary pump on, the turbine spinning, or the SG under pressure (more than 5 bar). A loop stays in service
+for 30 s after everything in it has stopped, so as not to jump on a glitch. The other loops are shown as "loop
+not in service" and receive **no command** (neither SG, nor primary pump, nor turbine).
 
-- **Les interrupteurs des pompes sont à toi.** Dans le jeu, l'API règle la vitesse des pompes
-  primaires et secondaires mais ne peut pas les allumer : allume au panneau des pompes de
-  circulation la pompe primaire **et** la pompe secondaire du circuit que tu utilises. Si une pompe
-  d'un circuit en service est arrêtée, la carte dit pourquoi (interrupteur, pas de courant, en
-  construction, maintenance, détruite, noyée), d'après le tableau des pompes du jeu.
-- **Alarme « faible volume GV » sur un circuit pas utilisé** : le jeu la donne pour **tout** GV
-  installé qui a moins de 750 L dès que le cœur est critique, même s'il ne sert pas. Le pilote
-  l'explique en info ; pour qu'elle disparaisse, allume un moment la pompe secondaire de ce circuit
-  (le pilote le remplit alors à 65 %).
+- **The pump switches are yours.** In the game, the API sets the speed of the primary and secondary pumps but
+  cannot switch them on: on the circulation pump panel, switch on the primary pump **and** the secondary pump
+  of the loop you are using. If a pump in a loop in service is stopped, the card says why (switch, no power,
+  under construction, maintenance, destroyed, flooded), according to the game's pump panel.
+- **"Low SG volume" alarm on an unused loop**: the game raises it for **every** installed SG holding less than
+  750 L as soon as the core is critical, even if it is not used. The pilot explains it as information; to clear
+  it, switch on the secondary pump of that loop for a while (the pilot then fills it to 65%).
 
-### Générateurs de vapeur
+### Steam generators
 
-D'après la procédure de démarrage et le superviseur du jeu (bande normale 60-70 %, 65 % visés,
-danger sous 55 % et au-dessus de 75 %). L'eau des GV vient du condenseur par les **pompes
-secondaires** : c'est elles que le pilote règle. Il ne touche jamais à `FREIGHT_PUMP_FEEDWATER`,
-qui est la pompe de charge du **circuit primaire**.
+Based on the game's start-up procedure and supervisor (normal band 60-70%, 65% target, danger below 55% and
+above 75%). The SG water comes from the condenser through the **secondary pumps**: those are what the pilot
+controls. It never touches `FREIGHT_PUMP_FEEDWATER`, which is the charging pump of the **primary circuit**.
 
-| Phase | Niveau visé | Ce que fait le pilote |
+| Phase | Target level | What the pilot does |
 |---|---|---|
-| Arrêt | 65 % | Remplit (pompe limitée à 60 %) : le GV doit être à **60 % au moins avant que le réacteur démarre**. Ne touche pas aux évents. |
-| Démarrage | 62 % | Un peu plus bas, car l'eau gonfle quand la vapeur part vers les turbines. Referme les évents. |
-| Puissance | 65 % | Trois éléments : la pompe suit le débit de vapeur, le PID corrige le niveau. La pompe ne descend pas sous 5 % tant que de la vapeur sort. |
-| Baisse | 67 % | Un peu plus haut, car l'eau se tasse quand la vapeur se coupe. |
+| Shutdown | 65% | Fills (pump limited to 60%): the SG must be at **60% at least before the reactor starts**. Does not touch the vents. |
+| Start-up | 62% | A little lower, because the water swells when steam leaves for the turbines. Closes the vents. |
+| Power | 65% | Three-element control: the pump follows the steam flow, the PID corrects the level. The pump does not go below 5% while steam is leaving. |
+| Power reduction | 67% | A little higher, because the water shrinks when the steam is cut. |
 
-- **Pompe secondaire arrêtée** dans un circuit en service : alerte (critique si le cœur est chaud
-  et le GV sous 60 %), avec la raison, et le démarrage du réacteur attend. Le pilote prépare déjà
-  la vitesse : dès que tu l'allumes, le GV se remplit.
-- **Trois éléments** : le pilote apprend tout seul combien d'eau donne 1 % de pompe
-  (`STEAM_GEN_x_INLET` / vitesse), puis règle la pompe pour faire entrer autant d'eau que de vapeur
-  sort (`STEAM_GEN_x_OUTLET`). Le PID sur le niveau ne fait plus que corriger. À faible débit de
-  vapeur (< 15 % de pompe), il revient au niveau seul, comme une vraie centrale à faible charge.
-- **Sauvegardes** : sous 55 % (centrale chaude), la pompe monte progressivement jusqu'à 100 % ;
-  au-dessus de 75 %, elle est réduite jusqu'à l'arrêt.
-- **Évents** (`STEAM_GEN_x_VENT_SWITCH`) : refermés au démarrage et en puissance ; ouverts par le
-  pilote seulement en surpression (au-delà de 80 bar), refermés sous 70 bar. Pression repère 60 bar.
-- **Purge** (`VALVULA_DRAIN_EVA01..03`) : ouverte si le niveau dépasse 82 %, refermée sous 72 %.
-- **Vannes du circuit** (`VALVULA_SALIDA_CONDENSADOR_0x` / `VALVULA_ENTRADA_CONDENSADOR_0x`,
-  motorisées) : ouvertes si elles sont fermées, comme le fait le jeu (décochable).
-- En ESSAI, rien n'est envoyé. En passant sur OFF, le pilote referme les évents et purges qu'il
-  avait ouverts. Si un GV d'un circuit en service se vide alors que le cœur est chaud, les sécurités
-  (en AUTO) mettent sa pompe à fond, même si les GV sont sur OFF.
-- Les anciens réglages enregistrés des niveaux (45/50/55 %) et des limites (30/70 %) sont remplacés
-  une fois par ces nouvelles valeurs.
+- **Secondary pump stopped** in a loop in service: an alert (critical if the core is hot and the SG is below
+  60%), with the reason, and the reactor start-up waits. The pilot already sets the speed: as soon as you
+  switch it on, the SG fills.
+- **Three-element control**: the pilot learns by itself how much water 1% of pump speed gives
+  (`STEAM_GEN_x_INLET` / speed), then sets the pump so that as much water comes in as steam goes out
+  (`STEAM_GEN_x_OUTLET`). The PID on the level then only makes corrections. At low steam flow (< 15% of pump
+  speed), it goes back to the level alone, like a real plant at low load.
+- **Backups**: below 55% (hot plant), the pump gradually rises to 100%; above 75%, it is reduced down to a stop.
+- **Vents** (`STEAM_GEN_x_VENT_SWITCH`): closed during start-up and at power; opened by the pilot only on
+  overpressure (above 80 bar), closed again below 70 bar. Reference pressure 60 bar.
+- **Drain** (`VALVULA_DRAIN_EVA01..03`): opened if the level goes above 82%, closed again below 72%.
+- **Loop valves** (`VALVULA_SALIDA_CONDENSADOR_0x` / `VALVULA_ENTRADA_CONDENSADOR_0x`, motorized): opened if
+  they are closed, as the game does (can be unticked).
+- In TEST, nothing is sent. When switched OFF, the pilot closes the vents and drains it had opened. If an SG in
+  a loop in service runs dry while the core is hot, safety (in AUTO) puts its pump at full speed, even if the
+  SGs are OFF.
+- The old saved settings for the levels (45/50/55%) and limits (30/70%) are replaced once by these new values.
 
-### Condenseur
+### Condenser
 
-Dans l'ordre de la procédure de démarrage du jeu (lue dans son code) :
+In the order of the game's start-up procedure (read from its code):
 
-1. **Eau** : l'appoint (`FREIGHT_PUMP_CONDENSER_SWITCH`, marche/arrêt seulement) se met en marche
-   sous 45 % et s'arrête au-dessus de 60 % ; alerte hors de 35-65 %, purge au-delà de 70 %. Les GV
-   des circuits en service prennent leur eau dans le condenseur : le pilote compte l'eau qu'il leur
-   manque encore et relance l'appoint plus tôt.
-2. **Circulation** (eau de refroidissement) : mise en marche dès qu'un circuit est en service, à
-   **33 % au moins** comme le jeu ; au-dessus, sa vitesse suit la température (40 °C visés).
-3. **Vide**. Dans le jeu, la pompe à vide **tire son eau du réservoir de rétention** (2 000 L) et ne
-   fait le vide qu'en le vidant ; seuls les éjecteurs le remplissent, avec de la vapeur. C'est ce qui
-   vidait ta rétention (alarme « réservoir de rétention faible » sous 25 %). Donc :
-   - **pas de vapeur, pas de pompe à vide** : elle reste arrêtée tant que les GV n'ont pas de vapeur ;
-   - dès qu'un GV en service a de la vapeur, la **SMSI** (`STEAM_EJECTOR_STARTUP_MOTIVE_VALVE`,
-     vapeur des GV) s'ouvre à 100 % et remplit la rétention jusqu'à **45 %** ;
-   - **la SMSI prend sa vapeur sur la ligne du contournement** des turbines (lu dans le code du
-     jeu, et c'est ce que fait l'autopilote du jeu : GV tenus à 35-40 bar au contournement pendant
-     ce remplissage, admission fermée). Contournement fermé, rien n'arrive à l'éjecteur
-     (« vapeur motrice 0 ») et le vide ne se fait jamais : c'était la panne du 17/12 à 22h44, où les
-     turbines en AUTO gardaient le contournement fermé en attendant un vide qui ne pouvait pas se
-     faire. Désormais, tant que la SMSI est ouverte, **les turbines en AUTO ouvrent le contournement**
-     au moins à 25 % pour une SMSI grande ouverte (au prorata sinon, réglage « contournement pour la
-     SMSI »), même sans vide. Turbines sur OFF : la carte du condenseur te dit d'ouvrir le
-     contournement si la vapeur motrice reste à 0 ;
-   - la pompe à vide démarre alors en `STARTUP` jusqu'à **0,1 bar** (vide opérationnel du jeu), puis
-     passe en `OPERATIONAL` ;
-   - ensuite la rétention est tenue à **50 %** par la vapeur motrice, comme le régulateur du jeu :
-     SMSI jusqu'à 50 %, **OMSI** (`STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE`, vapeur des turbines) de
-     15 à 30 % (60 % tant que le vide n'est pas fait). Quand les turbines tournent, l'OMSI passe en
-     premier et la SMSI se referme. Le jeu ne prend que des % entiers : chaque vanne garde son cran
-     tant que la demande ne s'en écarte pas d'au moins 0,8 %, avec 5 s au moins entre deux crans
-     voisins (un grand écart passe tout de suite). Avant, l'OMSI battait entre 15 et 16 % à chaque
-     lecture quand l'équilibre tombait entre les deux ;
-   - la **vanne de retour** (`STEAM_EJECTOR_CONDENSER_RETURN_VALVE`) reste fermée : le jeu donne une
-     alarme si elle est ouverte pendant que la pompe tourne ;
-   - si la rétention tombe sous 20 % (plus de vapeur), la pompe à vide est arrêtée et repart à 45 %.
+1. **Water**: the make-up (`FREIGHT_PUMP_CONDENSER_SWITCH`, on/off only) starts below 45% and stops above 60%;
+   alert outside 35-65%, drain above 70%. The SGs of the loops in service take their water from the condenser:
+   the pilot counts the water they still need and restarts the make-up earlier.
+2. **Circulation** (cooling water): started as soon as a loop is in service, at **33% at least** like the game;
+   above that, its speed follows the temperature (40 °C target).
+3. **Vacuum**. In the game, the vacuum pump **draws its water from the retention tank** (2,000 L) and only
+   makes vacuum by emptying it; only the ejectors fill it, with steam. That is what used to empty the retention
+   tank ("low retention tank" alarm below 25%). So:
+   - **no steam, no vacuum pump**: it stays off as long as the SGs have no steam;
+   - as soon as an SG in service has steam, the **SMSI** (`STEAM_EJECTOR_STARTUP_MOTIVE_VALVE`, steam from the
+     SGs) opens to 100% and fills the retention tank to **45%**;
+   - **the SMSI takes its steam from the turbine bypass line** (read from the game's code, and it is what the
+     game's own autopilot does: SGs held at 35-40 bar on the bypass during this filling, MSCV closed). With the
+     bypass closed, nothing reaches the ejector ("motive steam 0") and the vacuum is never made: that was the
+     failure of December 17 at 22:44, when the turbines in AUTO kept the bypass closed while waiting for a
+     vacuum that could not be made. Now, as long as the SMSI is open, **the turbines in AUTO open the bypass**
+     to at least 25% for a fully open SMSI (in proportion otherwise, "bypass for the SMSI" setting), even
+     without vacuum. With the turbines OFF, the condenser card tells you to open the bypass if the motive steam
+     stays at 0;
+   - the vacuum pump then starts in `STARTUP` down to **0.1 bar** (the game's operational vacuum), then
+     switches to `OPERATIONAL`;
+   - after that, the retention tank is held at **50%** by the motive steam, like the game's own controller:
+     SMSI up to 50%, **OMSI** (`STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE`, steam from the turbines) from 15 to 30%
+     (60% as long as the vacuum is not made). When the turbines are spinning, the OMSI goes first and the SMSI
+     closes. The game only takes whole percentages: each valve keeps its notch as long as the request is within
+     0.8% of it, with at least 5 s between two neighboring notches (a large difference goes through at once).
+     Before, the OMSI flapped between 15 and 16% at every reading when the balance fell between the two;
+   - the **return valve** (`STEAM_EJECTOR_CONDENSER_RETURN_VALVE`) stays closed: the game raises an alarm if it
+     is open while the pump is running;
+   - if the retention tank falls below 20% (no more steam), the vacuum pump is stopped and starts again at 45%.
 
-| Phase | Condenseur |
+| Phase | Condenser |
 |---|---|
-| Arrêt à froid, aucun circuit en service | Le pilote ne touche à rien (tu prépares la centrale). |
-| Circuit en service, pas encore de vapeur | Circulation à 33 %, appoint ; pompe à vide arrêtée, SMSI fermée. |
-| Vapeur dans les GV | SMSI à 100 % (contournement ouvert pour elle) → rétention à 45 % → pompe à vide `STARTUP` → 0,1 bar → `OPERATIONAL`. |
-| Puissance | Vide tenu, rétention à 50 % par l'OMSI d'abord. Si le vide n'est pas encore fait, la carte le dit (« vide PAS ENCORE FAIT ») : la phase affichée est celle du cœur. |
+| Cold shutdown, no loop in service | The pilot touches nothing (you are preparing the plant). |
+| Loop in service, no steam yet | Circulation at 33%, make-up; vacuum pump off, SMSI closed. |
+| Steam in the SGs | SMSI at 100% (bypass opened for it) → retention tank at 45% → vacuum pump `STARTUP` → 0.1 bar → `OPERATIONAL`. |
+| Power | Vacuum held, retention tank at 50%, by the OMSI first. If the vacuum is not made yet, the card says so ("vacuum NOT MADE YET"): the phase shown is that of the core. |
 
-- **« Prêt pour la vapeur »** = pompe de circulation en marche et vide établi (0,1 bar ; perdu
-  au-dessus de 0,2 bar) : affiché sur la carte et sous le cadran « Vide du condenseur ». La carte du
-  condenseur ne touche pas aux turbines ni au contournement (c'est la carte des turbines qui s'en
-  charge), mais elle prévient (même sur OFF) si de la vapeur part au condenseur alors qu'il n'est
-  pas prêt (vers une turbine, ou au contournement sans que la SMSI s'en serve pour faire le vide).
-- **Vannes manuelles** du train de vide : aspiration du condenseur (`VALVULA_VACIO_CONDENSADOR`),
-  aspiration de la pompe (`VALVULA_ENTRADA_BOMBA_VACIO`), casse-vide (`VALVULA_CON_VACIO_RELIEF`).
-  Le pilote vérifie leur position et prévient, il ne les manœuvre jamais.
-- En ESSAI, rien n'est envoyé. En passant sur OFF, le pilote referme la purge et la SMSI qu'il avait
-  ouvertes ; l'OMSI reste telle quelle (elle tient le vide en production).
-- Les anciens réglages enregistrés du vide (en % de vide), de la circulation minimale et de la
-  rétention sont remplacés une fois par ces nouvelles valeurs.
+- **"Ready for steam"** = circulation pump running and vacuum established (0.1 bar; lost above 0.2 bar): shown
+  on the card and under the "Condenser vacuum" dial. The condenser card does not touch the turbines or the
+  bypass (the turbine card takes care of that), but it warns you (even when OFF) if steam is going to the
+  condenser while it is not ready (to a turbine, or through the bypass without the SMSI using it to make the
+  vacuum).
+- **Manual valves** of the vacuum train: condenser suction (`VALVULA_VACIO_CONDENSADOR`), pump suction
+  (`VALVULA_ENTRADA_BOMBA_VACIO`), vacuum breaker (`VALVULA_CON_VACIO_RELIEF`). The pilot checks their position
+  and warns you; it never operates them.
+- In TEST, nothing is sent. When switched OFF, the pilot closes the drain and the SMSI it had opened; the OMSI
+  stays as it is (it holds the vacuum in production).
+- The old saved settings for the vacuum (in % of vacuum), the minimum circulation and the retention tank are
+  replaced once by these new values.
 
-### Turbines et production
+### Turbines and production
 
-Inspiré de la conduite réelle des turbines d'un REP, adapté au jeu. Chaque turbine suit ces étapes,
-affichées sur la carte :
+Inspired by how the turbines of a PWR are really run, adapted to the game. Each turbine goes through these
+stages, shown on the card:
 
-| Étape | Ce que fait le pilote |
+| Stage | What the pilot does |
 |---|---|
-| Arrêtée | Admission fermée (`MSCV_x_OPENING_ORDERED` à 0). Le **contournement** (`STEAM_TURBINE_x_BYPASS_ORDERED`) envoie la vapeur au condenseur pour tenir les GV sous 65 bar. |
-| Montée en vitesse | Seulement **en puissance**, pour les circuits **en service**, condenseur **prêt** (circulation + vide établi à 0,1 bar) et GV à 50 bar au moins. Un PID règle l'admission (20 % au plus) pour suivre une rampe de 10 tr/min par seconde jusqu'à 3 060 tr/min, en ralentissant sur la fin pour ne pas dépasser. Le **couple** (`STEAM_TURBINE_x_TORQUE`) encadre l'admission : jamais refermée sous 4 % de couple (dans le jeu, sous ≈ 2 % une turbine ralentit d'un coup), rouverte si le couple passe sous 3 %, et pas plus de **15 % de couple** (réglage « Couple max » de la montée), car l'alternateur découplé produit déjà ≈ 400 MW × couple × vitesse / 3 060, qui ne vont que dans les **bancs de résistances**. Ce couple est aussi **bridé par la capacité des bancs** (voir plus bas) : avec de petits bancs, la turbine monte plus lentement mais sans les dépasser. La consigne de vitesse ne court jamais plus de 100 tr/min devant la turbine. Montée en 5 à 6 minutes environ à ×1 avec de grands bancs, plus longue avec de petits. |
-| À la synchro | La turbine est tenue à 3 060 tr/min ± 10. La carte te dit **« à toi : coupler la turbine n »** : amène le point du synchroscope en haut, puis ferme son disjoncteur. Le pilote ne peut pas le faire : `GENERATOR_x_BREAKER` est en lecture seule. Si la turbine plafonne plus bas (vitesse max = 3 060 + le réglage du synchroscope), la carte te demande de régler sa vitesse au synchroscope. |
-| Couplée | Le pilote le sait par le **disjoncteur** (`GENERATOR_x_BREAKER` : `True` = ouvert), jamais par les kW : dans le jeu, un alternateur découplé qui tourne affiche déjà des kW. La charge monte en rampe (0,5 % de l'alternateur par seconde, 2 MW/s pour 400 MW) jusqu'à la **demande de la ville + 2 % + la consommation de la centrale** (`POWER_FROM_TURBINE_KW` + `POWER_FROM_EXTERNAL_KW`, ≈ 0,3 MW), partagée entre les turbines couplées, et ne descend jamais sous **4 % de couple** (≈ 16 MW pour un alternateur de 400 MW) : sous ≈ 2 %, le jeu fait décrocher l'alternateur. Si la demande est plus basse, la carte le dit ; l'excédent part aux bancs de résistances. La vanne d'admission du jeu ne bouge que **par crans de 1 %** (≈ 6,4 MW par cran à 73 bar dans la partie de référence : 3 % → 19,2 MW, 4 % → 25,6 MW, 5 % → 31,9 MW). Près de la consigne, le pilote **choisit le cran lui-même** : le plus proche de demande + marge parmi ceux qui gardent la production **au-dessus de la demande plus la consommation de la centrale** (20 MW demandés → 4 % = 25,6 MW, car 3 % = 19,2 MW laisserait la ville sous sa demande ; le surplus part aux bancs de résistances). Il ne change de cran qu'une fois la production stable (8 s après le précédent), n'en descend que si le cran du dessous garde 0,2 MW au-dessus de la demande, remonte d'un cran si la production passe 2 s sous la demande, et ne reprend plus pendant 10 minutes un cran qui y est passé (pas d'aller-retour). Ligne « Au cran près » sur la carte. Avant le 18/12, la production était tenue jusqu'à un tiers de cran sous la visée : 19,2 MW pour 20 MW demandés. L'admission n'ouvre plus si son GV passe sous 45 bar. Si le cœur repasse un moment sous sa température de puissance, la charge est tenue (pas de charge en plus). |
-| Baisse | Sur « Mettre à l'arrêt » (ou en baisse de puissance), ou si le condenseur perd son vide (baisse 5 fois plus rapide) : la charge descend à la charge minimale (4 % de couple), puis la carte te dit **d'ouvrir son disjoncteur**. Une fois découplée, l'admission se ferme. |
+| Stopped | MSCV closed (`MSCV_x_OPENING_ORDERED` at 0). The **bypass** (`STEAM_TURBINE_x_BYPASS_ORDERED`) sends the steam to the condenser to keep the SGs below 65 bar. |
+| Run-up | Only **at power**, for the loops **in service**, with the condenser **ready** (circulation + vacuum at 0.1 bar) and the SG at 50 bar at least. A PID sets the MSCV (20% at most) to follow a ramp of 10 rpm per second up to 3,060 rpm, slowing down at the end so as not to overshoot. The **torque** (`STEAM_TURBINE_x_TORQUE`) sets limits on the MSCV: never closed below 4% torque (in the game, below ≈ 2% a turbine slows down abruptly), reopened if the torque goes below 3%, and no more than **15% torque** ("Max torque" setting of the run-up), because a generator that is off the grid already produces ≈ 400 MW × torque × speed / 3,060, which can only go into the **resistor banks**. This torque is also **limited by the capacity of the banks** (see below): with small banks, the turbine runs up more slowly but without exceeding them. The speed setpoint is never more than 100 rpm ahead of the turbine. The run-up takes about 5 to 6 minutes at ×1 with large banks, longer with small ones. |
+| Ready to synchronize | The turbine is held at 3,060 rpm ± 10. The card tells you **"your turn: synchronize turbine n"**: bring the synchroscope needle to the top, then close its breaker. The pilot cannot do it: `GENERATOR_x_BREAKER` is read-only. If the turbine levels off lower (max speed = 3,060 + the synchroscope setting), the card asks you to adjust its speed at the synchroscope. |
+| On the grid | The pilot knows it from the **breaker** (`GENERATOR_x_BREAKER`: `True` = open), never from the kW: in the game, a spinning generator that is off the grid already shows some kW. The load rises in a ramp (0.5% of the generator per second, 2 MW/s for 400 MW) up to the **city demand + 2% + the plant's own consumption** (`POWER_FROM_TURBINE_KW` + `POWER_FROM_EXTERNAL_KW`, ≈ 0.3 MW), shared between the turbines on the grid, and never goes below **4% torque** (≈ 16 MW for a 400 MW generator): below ≈ 2%, the game makes the generator drop out. If demand is lower, the card says so; the excess goes to the resistor banks. The game's MSCV only moves **in 1% notches** (≈ 6.4 MW per notch at 73 bar in the reference game: 3% → 19.2 MW, 4% → 25.6 MW, 5% → 31.9 MW). Close to the setpoint, the pilot **picks the notch itself**: the closest to demand + margin among those that keep output **above demand plus the plant's own consumption** (20 MW requested → 4% = 25.6 MW, because 3% = 19.2 MW would leave the city short; the surplus goes to the resistor banks). It only changes notch once output is stable (8 s after the previous change), only goes down if the notch below stays 0.2 MW above demand, goes up one notch if output spends 2 s below demand, and for 10 minutes does not go back to a notch that fell below (no going back and forth). See the "To the notch" line on the card. Before December 18, output was held up to a third of a notch below the target: 19.2 MW for 20 MW requested. The MSCV stops opening if its SG goes below 45 bar. If the core briefly falls below its power temperature, the load is held (no extra load). |
+| Load reduction | On "Shut down" (or during a power reduction), or if the condenser loses its vacuum (5 times faster): the load goes down to the minimum load (4% torque), then the card tells you **to open its breaker**. Once off the grid, the MSCV closes. |
 
-- **Contournement et vide** : tant que la SMSI est ouverte, le contournement reste ouvert au moins
-  au prorata de la SMSI (25 % pour une SMSI à 100 %), **même sans vide**, et tient la pression : la
-  SMSI prend sa vapeur sur cette ligne, sans elle le vide ne se fait pas (panne du 17/12 à 22h44).
-- **Contournement** : un PID par boucle l'ouvre quand la pression du GV dépasse 65 bar. Il reste
-  **fermé si le condenseur n'a pas son vide** (comme l'interdiction réelle d'envoyer la vapeur à un
-  condenseur sans vide) : les évents des GV prennent alors le relais en surpression. Pendant une mise
-  à l'arrêt, une fois les turbines découplées, sa consigne baisse doucement jusqu'à ce que le cœur
-  atteigne sa température d'arrêt, puis elle est tenue (arrêt à chaud). Une info s'affiche s'il
-  reste ouvert à plus de 20 % turbines en charge : de la vapeur part au condenseur au lieu des
-  turbines. **Dans le jeu, le contournement se sert avant la turbine** (la sortie d'un GV est
-  plafonnée) : grand ouvert, il peut lui prendre toute la vapeur. Donc **tant que la turbine de son
-  GV tourne, le contournement reste à 90 % au plus**, et si elle manque de vapeur (couple sous 4 %
-  avec au moins 10 % d'admission, admission au maximum, ou en charge production sous sa consigne
-  avec au moins 10 % d'admission et qui ne monte plus) pendant 2 s, le plafond de son
-  contournement baisse (d'un coup de 5 % puis 5 %/s sous 3 % de couple, 1 %/s entre 3 et 4 %)
-  jusqu'à ce qu'elle reprenne ; il remonte doucement quand elle a de nouveau de la marge (ligne
-  « Vapeur aux turbines » sur la carte). Turbine pas encore lancée : seulement sous 2 % de couple,
-  pendant 6 s. Si le GV dépasse de 10 bar la pression tenue (75 bar), c'est une **info** : sa sortie
-  est au plafond, c'est la température du cœur qui fixe sa pression (cœur à 350 °C : GV vers 75 bar),
-  et rouvrir le contournement ne le ferait pas baisser. Baisse la température cible du cœur pour des
-  GV plus bas ; l'évent du GV reste la soupape. Avant le 18/12, le GV passait avant : le 17/12 à
-  23h53, le contournement est monté à 100 % et a pris toute la vapeur de la turbine 1 à 1 250 tr/min,
-  qui est retombée à 0 avant de repartir deux minutes plus tard.
-- **Contournement et turbine couplée** : dans le jeu, la sortie d'un GV vaut 0,5 × (contournement +
-  admission), 50 au plus (journal du 18/12 à 12h13). Le contournement laisse donc **d'avance** à une
-  turbine couplée la place de son admission : contournement ≤ 98 % − admission. Quand la demande
-  monte, la turbine prend la vapeur que le contournement jetait au condenseur, la sortie du GV ne
-  change pas : ni la pression du GV, ni son niveau, ni le cœur, ni le condenseur ne bougent (testé
-  sur le faux jeu réglé comme le jeu : 20 → 150 MW, GV entre 69,1 et 69,8 bar). Avant, le
-  contournement ne cédait qu'une fois la turbine à court de vapeur, et il cédait aussi pendant une
-  simple rampe de charge (production en retard sur la consigne), ce qui faisait monter le GV.
-- **Bancs de résistances** : un alternateur découplé envoie son courant dans les bancs de résistances
-  (code du jeu) ; ce qu'ils n'absorbent pas, au-delà de 1 MW, **use l'alternateur** (alarme « faible
-  intégrité alternateur »). La ligne « Courant à vide » de la carte montre ces MW et la capacité
-  annoncée par le jeu (`RES_ABSORPTION_CAPACITY_MW`). La montée est **bridée par cette capacité** :
-  une turbine découplée ne produit pas plus que la « Part des bancs de résistances » (80 % par défaut,
-  réglable) de la capacité, partagée entre les turbines découplées qui tournent. Le pilote apprend
-  combien de MW donne chaque % de couple et chaque % de vanne : au-dessus de la limite il referme,
-  près d'elle il n'ouvre plus, à mi-chemin il ouvre doucement (1 % toutes les 10 s). Le couple ne
-  descend pas sous 4 % (en dessous la turbine ne monte plus) : si 80 % des bancs ne couvrent pas ce
-  minimum (≈ 16 MW à la synchro), une alerte demande d'ajouter ou de réparer des bancs. Avec de petits
-  bancs, **une seule turbine se lance à la fois** : la suivante attend le couplage de la première.
-  Si le jeu annonce **0 MW** (barres de résistance pas activées après un remplacement, interrupteurs
-  coupés), **aucune turbine n'est lancée** : la carte dit « Lancement en attente » et une alerte
-  demande de les brancher ; une turbine déjà lancée reste tenue au plancher. Après une perte de
-  charge, la turbine est retenue avec un couple adapté aux bancs.
-- **Perte de charge** (disjoncteur ouvert en charge) : l'admission se referme, le contournement
-  s'ouvre d'un coup pour prendre la vapeur, et la turbine est retenue à 3 060 tr/min, prête à être
-  recouplée.
-- **Survitesse** : une turbine découplée au-dessus de 3 150 tr/min voit son admission fermée ;
-  au-dessus de 3 300 tr/min, le pilote envoie **`STEAM_TURBINE_TRIP`** une seule fois (déclenchement
-  des turbines, en dernier recours, décochable). Les turbines restent alors arrêtées jusqu'à ce que
-  tu appuies sur **« ↺ Réarmer les turbines »** sur la carte, après avoir vérifié.
-- **Circuit pas en service** : sa turbine est laissée au joueur (« circuit pas en service »), comme
-  si sa case était décochée.
-- **Turbine laissée au joueur** : décoche « En service » pour une turbine ; le pilote ne touche plus
-  à son admission ni à son contournement, et les autres turbines complètent la production.
-- En ESSAI, rien n'est envoyé. Réglages fins (montée en vitesse, gains, contournement, survitesse)
-  dans « Réglages avancés ». Les anciens réglages enregistrés des turbines (`gains`, `bypass_auto`,
-  `min_opening`, `steam_pressure_low`, et depuis le 17/12 au soir les gains de vitesse
-  `speed_gains`, remplacés par `roll_gains`) ne sont plus lus.
+- **Bypass and vacuum**: as long as the SMSI is open, the bypass stays open at least in proportion to the SMSI
+  (25% for an SMSI at 100%), **even without vacuum**, and holds the pressure: the SMSI takes its steam from that
+  line, and without it the vacuum is never made (failure of December 17 at 22:44).
+- **Bypass**: one PID per loop opens it when the SG pressure goes above 65 bar. It stays **closed if the
+  condenser does not have its vacuum** (like the real-world ban on sending steam to a condenser without vacuum):
+  the SG vents then take over on overpressure. During a shutdown, once the turbines are off the grid, its
+  setpoint goes down gently until the core reaches its shutdown temperature, and is then held (hot shutdown). A
+  message appears if it stays open above 20% with turbines on load: steam is going to the condenser instead of
+  the turbines. **In the game, the bypass is served before the turbine** (the output of an SG is capped): wide
+  open, it can take all the steam. So **as long as the turbine of its SG is spinning, the bypass stays at 90% at
+  most**, and if the turbine lacks steam (torque below 4% with at least 10% MSCV, MSCV at its maximum, or, on
+  load, output below its setpoint with at least 10% MSCV and no longer rising) for 2 s, the cap on its bypass
+  comes down (5% at once then 5%/s below 3% torque, 1%/s between 3 and 4%) until it recovers; it goes back up
+  gently when the turbine has margin again ("Steam to the turbines" line on the card). Turbine not started yet:
+  only below 2% torque, for 6 s. If the SG goes 10 bar above the held pressure (75 bar), it is an **information
+  message**: its output is at the cap, the core temperature is what sets its pressure (core at 350 °C: SG around
+  75 bar), and reopening the bypass would not bring it down. Lower the core target temperature for lower SG
+  pressures; the SG vent is still the relief. Before December 18, the SG came first: on December 17 at 23:53,
+  the bypass went up to 100% and took all the steam of turbine 1 at 1,250 rpm, which fell back to 0 before
+  starting again two minutes later.
+- **Bypass and turbine on the grid**: in the game, the output of an SG is 0.5 × (bypass + MSCV), 50 at most (log
+  of December 18 at 12:13). So the bypass gives a turbine on the grid the room for its MSCV **in advance**:
+  bypass ≤ 98% − MSCV. When demand rises, the turbine takes the steam that the bypass was dumping into the
+  condenser, and the output of the SG does not change: neither the SG pressure, nor its level, nor the core, nor
+  the condenser move (tested on the mock game set up like the real one: 20 → 150 MW, SG between 69.1 and 69.8
+  bar). Before, the bypass only gave way once the turbine was short of steam, and it also gave way during a
+  simple load ramp (output lagging behind the setpoint), which made the SG rise.
+- **Resistor banks**: a generator off the grid sends its current into the resistor banks (game code); whatever
+  they do not absorb, above 1 MW, **wears the generator** ("low generator integrity" alarm). The "Off-grid
+  current" line on the card shows these MW and the capacity reported by the game (`RES_ABSORPTION_CAPACITY_MW`).
+  The run-up is **limited by that capacity**: a turbine off the grid produces no more than the "Resistor bank
+  share" (80% by default, adjustable) of the capacity, shared between the spinning turbines that are off the
+  grid. The pilot learns how many MW each % of torque and each % of valve gives: above the limit it closes, near
+  it it stops opening, and halfway there it opens gently (1% every 10 s). The torque does not go below 4% (any
+  lower and the turbine stops running up): if 80% of the banks do not cover that minimum (≈ 16 MW at
+  synchronization), an alert asks you to add or repair banks. With small banks, **only one turbine starts at a
+  time**: the next one waits until the first is on the grid. If the game reports **0 MW** (resistor bars not
+  activated after a replacement, switches off), **no turbine is started**: the card says "Start on hold" and an
+  alert asks you to connect them; a turbine that is already running is held at the floor. After a load loss, the
+  turbine is caught with a torque suited to the banks.
+- **Load loss** (breaker opened under load): the MSCV closes, the bypass opens at once to take the steam, and
+  the turbine is caught at 3,060 rpm, ready to go back on the grid.
+- **Overspeed**: a turbine off the grid above 3,150 rpm has its MSCV closed; above 3,300 rpm, the pilot sends
+  **`STEAM_TURBINE_TRIP`** once (turbine trip, a last resort that can be unticked). The turbines then stay
+  stopped until you press **"↺ Reset the turbines"** on the card, after checking.
+- **Loop not in service**: its turbine is left to the player ("loop not in service"), as if its box were
+  unticked.
+- **Turbine left to the player**: untick "In service" for a turbine; the pilot no longer touches its MSCV or its
+  bypass, and the other turbines make up the output.
+- In TEST, nothing is sent. Fine settings (run-up, gains, bypass, overspeed) are in "Advanced settings". The old
+  saved turbine settings (`gains`, `bypass_auto`, `min_opening`, `steam_pressure_low`, and since the evening of
+  December 17 the speed gains `speed_gains`, replaced by `roll_gains`) are no longer read.
 
-### Demande totale (événement du jeu)
+### Total demand (game event)
 
-Événement du jeu (code lu le 18/12) : à partir du jour 5, 15 % de chances par jour qu'il soit
-programmé (fenêtre « Demande totale » au changement de jour), il commence le jour même entre 6 h et
-10 h et dure 1 à 3 jours. Pendant ce temps la ville prend **tout** ce que la centrale produit,
-chaque MW est payé, et ce qui dépasse la **puissance installée** (`POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW`,
-la somme des alternateurs des turbines installées) rapporte plus : ×2 à 110 %, ×4 à 120 %, ×8 à
-130 %, ×16 au plus. Le jeu cesse alors d'envoyer le surplus aux bancs de résistances (en dérivation
-automatique), et la ville ne pénalise plus l'excès.
+A game event (code read on December 18): from day 5, there is a 15% chance per day that it is scheduled ("Total
+demand" window at the change of day); it starts the same day between 6:00 and 10:00 and lasts 1 to 3 days. During
+that time the city takes **everything** the plant produces, every MW is paid for, and what goes beyond the
+**installed power** (`POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW`, the sum of the generators of the installed
+turbines) pays more: ×2 at 110%, ×4 at 120%, ×8 at 130%, ×16 at most. The game then stops sending the surplus to
+the resistor banks (when diversion is automatic), and the city no longer penalizes the excess.
 
-- **Réglage** sur la carte des turbines, ligne « Demande totale » : **Non** (la production suit
-  toujours la demande), **Auto** (par défaut : production au maximum tant que le pilote voit
-  l'événement en cours), **Forcé** (production au maximum tout de suite, événement repéré ou non ;
-  sans l'événement le surplus part aux bancs et une alerte te prévient).
-- **Repérage** : l'API ne dit pas si l'événement est en cours. Le pilote compare ce que les bancs
-  absorbent (`RES_EFFECTIVELY_DERIVED_ENERGY_MW`) à ce qu'ils devraient absorber sans l'événement
-  (production couplée au-dessus de la demande + courant des alternateurs découplés). Il faut au moins
-  0,3 MW de surplus pour trancher, donc la production tenue au cran au-dessus de la demande suffit.
-  Événement repéré après 20 s, fin repérée après 8 s. Sans alternateur couplé, sans bancs branchés ou
-  en dérivation réglée à la main, le pilote ne peut pas le voir (la carte dit pourquoi) ; s'il ne voit
-  plus rien pendant 60 s, il revient à la demande.
-- **Pendant l'événement** : la visée monte de **0,25 % par seconde** des alternateurs couplés
-  (1 MW/s pour un alternateur de 400 MW, réglable) jusqu'à
-  la **limite** (100 % de la puissance installée par défaut, de 10 à 150 %), jamais au-delà de la
-  capacité des transformateurs réglée sur leur carte (seuil d'alerte compris). Chaque alternateur va
-  au plus à la limite en % de couple, jamais moins de 100 % (au-delà de 100 % de couple, le jeu l'use
-  plus vite). La montée est **suspendue** si le cœur passe 8 °C sous sa cible ou à 10 °C de l'alarme
-  (390 °C), si un GV approche du seuil « admission bloquée » ou manque d'eau, ou si le vide du
-  condenseur se dégrade ; la visée **redescend** si le cœur atteint l'alarme, passe 16 °C sous sa
-  cible, si un GV passe sous ce seuil ou si le condenseur perd son vide. Les sécurités ne changent
-  pas (SCRAM automatique à 420 °C).
-- **Fin** : retour à la visée habituelle à 2 % par seconde des alternateurs couplés (8 MW/s pour
-  400 MW) ; le surplus de la descente part aux bancs.
-- La carte affiche la visée, la production livrée en % de la puissance installée et la prime du jeu
-  à ce niveau. Avec un seul circuit en service, la production plafonne vers 345 MW (un alternateur)
-  pour 1 200 MW installés : les primes au-delà de 110 % ne sont pas atteignables.
+- **Setting** on the turbine card, "Total demand" line: **No** (output always follows demand), **Auto**
+  (default: maximum output as long as the pilot sees the event in progress), **Forced** (maximum output right
+  away, event detected or not; without the event, the surplus goes to the banks and an alert warns you).
+- **Detection**: the API does not say whether the event is in progress. The pilot compares what the banks absorb
+  (`RES_EFFECTIVELY_DERIVED_ENERGY_MW`) with what they should absorb without the event (on-grid output above
+  demand + current of the generators off the grid). It takes at least 0.3 MW of surplus to decide, so output held
+  at the notch above demand is enough. The event is detected after 20 s, its end after 8 s. Without a generator
+  on the grid, without connected banks, or with diversion set by hand, the pilot cannot see it (the card says
+  why); if it sees nothing for 60 s, it goes back to demand.
+- **During the event**: the target rises by **0.25% per second** of the generators on the grid (1 MW/s for a 400
+  MW generator, adjustable) up to the **limit** (100% of the installed power by default, from 10 to 150%), never
+  beyond the transformer capacity set on their card (alert threshold included). Each generator goes at most to
+  the limit in % of torque, never less than 100% (above 100% torque, the game wears it faster). The rise is
+  **paused** if the core goes 8 °C below its target or within 10 °C of the alarm (390 °C), if an SG approaches the
+  "MSCV blocked" threshold or lacks water, or if the condenser vacuum gets worse; the target **comes back down**
+  if the core reaches the alarm or goes 16 °C below its target, if an SG goes below that threshold, or if the
+  condenser loses its vacuum. Safety does not change (automatic SCRAM at 420 °C).
+- **End**: back to the usual target at 2% per second of the generators on the grid (8 MW/s for 400 MW); the
+  surplus on the way down goes to the banks.
+- The card shows the target, the output delivered in % of the installed power, and the game's bonus at that level.
+  With a single loop in service, output levels off around 345 MW (one generator) for 1,200 MW installed: the
+  bonuses above 110% are out of reach.
 
-### Transformateur et bancs de résistances
+### Transformer and resistor banks
 
-D'après le code du jeu : le courant des alternateurs couplés passe par les transformateurs vers le
-réseau ; ce qui dépasse la demande (seuil de dérivation) et **tout le courant des alternateurs
-découplés** partent dans les bancs de résistances branchés. Sans banc branché, ce courant use les
-alternateurs.
+From the game's code: the current of the generators on the grid goes through the transformers to the grid;
+whatever exceeds demand (diversion threshold) and **all the current of the generators off the grid** go into the
+connected resistor banks. Without a connected bank, that current wears the generators.
 
-- **Capacité max** : nombre de bancs construits × capacité d'un banc, **mesurée dans le jeu**
-  (capacité annoncée ÷ bancs branchés, classe A = 90, B = 120, C = 250, +10 % par amélioration) ;
-  tant qu'aucun banc n'est branché, le réglage « Capacité d'un banc (secours) » sert (250 MW). **Capacité actuelle** : ce que le jeu annonce pour les bancs
-  branchés (`RES_ABSORPTION_CAPACITY_MW`), 0 MW si les barres de résistance manquent ou sont
-  grillées. **Absorbé maintenant** : `RES_EFFECTIVELY_DERIVED_ENERGY_MW`, en MW et en % de la
-  capacité actuelle. Jauges sur la carte « Poste électrique ».
-- **Chaque banc** (relu dans `RESISTOR_BANKS_JSON` toutes les secondes, à part du reste) : branché,
-  débranché, détruit ou absent, sa température et son interrupteur. Juste après un réarmement, la
-  capacité suit tout de suite mais l'état des bancs a une seconde ou deux de retard : la carte
-  affiche alors « réarmé, état relu dans un instant » et « état des bancs en cours de relecture »,
-  et ne conclut « sans effet » qu'une fois l'état relu.
-- **Le piège du jeu** : l'interrupteur d'un banc ne le branche qu'au moment où on l'actionne. Un banc
-  construit, réparé ou regarni pendant que son interrupteur était déjà sur marche reste débranché
-  (0 MW alors que tout est sur marche). En AUTO, le pilote le coupe puis le remet après 10 s
-  (2 essais, une minute d'écart) ; ensuite une alerte te demande de regarder dans le jeu (barres,
-  maintenance, levier de dérivation du banc). Sur OFF, une alerte te dit de le faire à la main. Un
-  banc détruit n'est pas touché. Repasser sur OFF pendant un réarmement remet l'interrupteur.
-- **Transformateurs** : le jeu ne donne rien sur eux (levier, classe, état). Leur charge est
-  **estimée** : production couplée moins le surplus parti dans les bancs, rapportée au nombre et à
-  la capacité réglés sur la carte (3 × 350 MW par défaut ; A = 150, B = 250, C = 350) : **règle-les
-  comme dans ta partie**, le pilote ne peut pas les déduire. Le jeu les
-  abîme au-delà de 120 % : alerte au-delà de 100 % pendant 30 s (réglable).
-- Alertes : bancs chargés à plus de 90 % pendant 20 s (ils s'usent et grillent leurs barres vers
-  90-100 %), interrupteur principal coupé alors qu'une turbine tourne, bancs branchés mais 0 MW.
-- Les **disjoncteurs des alternateurs** et les **leviers des transformateurs** ne se commandent pas
-  par l'API : ils restent au joueur.
+- **Maximum capacity**: number of banks built × capacity of one bank, **measured in the game** (reported capacity
+  ÷ connected banks, class A = 90, B = 120, C = 250, +10% per upgrade); as long as no bank is connected, the
+  "Capacity of one bank (fallback)" setting is used (250 MW). **Current capacity**: what the game reports for the
+  connected banks (`RES_ABSORPTION_CAPACITY_MW`), 0 MW if the resistor bars are missing or burnt out. **Absorbed
+  now**: `RES_EFFECTIVELY_DERIVED_ENERGY_MW`, in MW and in % of the current capacity. Gauges on the "Substation"
+  card.
+- **Each bank** (read from `RESISTOR_BANKS_JSON` every second, separately from the rest): connected,
+  disconnected, destroyed or missing, its temperature and its switch. Right after a re-arm, the capacity follows
+  at once but the state of the banks lags by a second or two: the card then shows "re-armed, state to be read
+  again shortly" and "reading the state of the banks again", and only concludes "no effect" once the state has
+  been read.
+- **The game's trap**: the switch of a bank only connects it at the moment it is operated. A bank that was built,
+  repaired or refitted while its switch was already on stays disconnected (0 MW although everything is on). In
+  AUTO, the pilot switches it off then on again after 10 s (2 attempts, one minute apart); after that an alert
+  asks you to look in the game (bars, maintenance, the bank's diversion lever). When OFF, an alert tells you to do
+  it by hand. A destroyed bank is left alone. Going back to OFF during a re-arm puts the switch back on.
+- **Transformers**: the game reports nothing about them (lever, class, state). Their load is **estimated**:
+  on-grid output minus the surplus sent to the banks, relative to the number and capacity set on the card (3 × 350
+  MW by default; A = 150, B = 250, C = 350): **set them to match your game**, the pilot cannot work them out. The
+  game damages them above 120%: alert above 100% for 30 s (adjustable).
+- Alerts: banks loaded above 90% for 20 s (they wear out and burn their bars around 90-100%), main switch off
+  while a turbine is spinning, banks connected but 0 MW.
+- The **generator breakers** and the **transformer levers** cannot be controlled through the API: they are left to
+  the player.
 
-### Seuils du cœur (réglables en degrés sur la carte du cœur)
+### Core thresholds (adjustable in degrees on the core card)
 
-Visée 350 °C (zone verte du cadran : 300-400 °C), **alarme 390 °C** (cadran en rouge, borication
-d'urgence si le bore est en AUTO), **insertion de sécurité 400 °C**, **SCRAM automatique 420 °C**.
-Les anciens seuils enregistrés (420 / 450 / 550 °C), l'ancien plancher des barres (94 %
-d'insertion) et les anciens paliers de 5 % ne sont plus lus : les nouvelles valeurs s'appliquent.
+Target 350 °C (green zone of the dial: 300-400 °C), **alarm 390 °C** (red dial, emergency boration if boron is in
+AUTO), **safety insertion 400 °C**, **automatic SCRAM 420 °C**. The old saved thresholds (420 / 450 / 550 °C), the
+old rod floor (94% insertion) and the old 5% steps are no longer read: the new values apply.
 
-## Composants améliorés
+## Upgraded components
 
-Dans le jeu, améliorer un composant change son effet : une pompe améliorée à fond donne bien plus
-de débit à la même vitesse, une turbine améliorée plus de MW pour la même ouverture… Les réglages
-du pilote ont été faits pour un certain effet : s'il double, la régulation réagit deux fois trop
-fort et se met à osciller. L'API du jeu ne donne pas les niveaux d'amélioration, sauf la
-**capacité des pompes** (`COOLANT_SEC_CIRCULATION_PUMP_x_CAPACITY` et
-`COOLANT_CORE_CIRCULATION_PUMP_x_CAPACITY`). Le pilote **mesure donc lui-même**, en marche, ce que
-donne chaque actionneur, et le compare à un effet de **référence** : la première mesure sûre (une
-minute de mesure), enregistrée dans `data/composants.json`. Il en tire un **facteur** (×2 =
-composant deux fois plus fort, borné entre ×0,2 et ×5) :
+In the game, upgrading a component changes its effect: a fully upgraded pump gives much more flow at the same
+speed, an upgraded turbine more MW for the same opening… The pilot's settings were made for a certain effect: if it
+doubles, the control reacts twice too strongly and starts to oscillate. The game's API does not give the upgrade
+levels, except for the **pump capacity** (`COOLANT_SEC_CIRCULATION_PUMP_x_CAPACITY` and
+`COOLANT_CORE_CIRCULATION_PUMP_x_CAPACITY`). So the pilot **measures for itself**, while running, what each actuator
+delivers, and compares it with a **reference** effect: the first reliable measurement (one minute of measuring),
+saved in `data/composants.json`. From that it gets a **factor** (×2 = a component twice as strong, limited to
+between ×0.2 and ×5):
 
-| Composant | Ce que le pilote mesure | Ce qu'il adapte |
+| Component | What the pilot measures | What it adapts |
 |---|---|---|
-| Pompes secondaires (GV) | eau entrée dans le GV par % de vitesse, et la capacité annoncée par le jeu | gains du PID de niveau divisés par le facteur, anticipation avec le débit mesuré, pas de commande plus fin |
-| Turbines | MW par % d'admission et par bar de vapeur, une fois couplée | gains des PID de puissance et de vitesse divisés par le facteur, pas de commande plus fin |
-| Pompes primaires | capacité annoncée par le jeu | rien par défaut (plus de débit refroidit mieux) ; option pour garder le débit d'origine |
-| Dosage du bore | ppm gagnés par g/min injecté, sur chaque injection | à-coups d'injection raccourcis d'autant |
-| Filtration du bore | part du bore retirée par % de filtre, sur chaque dilution | à-coups de dilution raccourcis d'autant |
-| Circulation du condenseur | pas de mesure fiable | facteur réglé à la main |
-| Barres | effet appris par le modèle du cœur | chaleur demandée traduite en position des barres |
+| Secondary pumps (SG) | water into the SG per % of speed, and the capacity reported by the game | gains of the level PID divided by the factor, feedforward using the measured flow, finer command step |
+| Turbines | MW per % of MSCV and per bar of steam, once on the grid | gains of the power and speed PIDs divided by the factor, finer command step |
+| Primary pumps | capacity reported by the game | nothing by default (more flow cools better); option to keep the original flow |
+| Boron dosing | ppm gained per g/min injected, on each injection | injection pulses shortened accordingly |
+| Boron filtration | share of the boron removed per % of filter, on each dilution | dilution pulses shortened accordingly |
+| Condenser circulation | no reliable measurement | factor set by hand |
+| Rods | effect learned by the core model | requested heat translated into rod position |
 
-Quand la capacité d'une pompe change, le pilote adapte **tout de suite**, sans attendre la mesure,
-puis l'affine, et l'annonce dans les alertes (en bleu). Un facteur qui change de plus de 15 % est
-aussi annoncé.
+When the capacity of a pump changes, the pilot adapts **right away**, without waiting for the measurement, then
+refines it, and announces it in the alerts (in blue). A factor that changes by more than 15% is also announced.
 
-Dans la page Réglages, la carte **« Composants améliorés »** montre pour chaque composant son
-facteur, d'où il vient (mesuré, capacité du jeu, à la main…) et ce qu'il adapte. En dessous,
-**« Réglages des composants (secours) »** permet, par groupe, de choisir « mesuré » (conseillé),
-« à la main » (tu donnes le facteur, si la mesure se trompe dans ton jeu) ou « ignoré » (réglages
-d'origine). Le bouton **« Prendre l'état actuel comme référence »** sert après avoir réglé des gains
-à la main pour tes composants actuels : tous les facteurs repartent de ×1.
+On the Settings page, the **"Upgraded components"** card shows, for each component, its factor, where it comes from
+(measured, game capacity, by hand…) and what it adapts. Below it, **"Component settings (fallback)"** lets you
+choose, for each group, "measured" (recommended), "by hand" (you give the factor, if the measurement is wrong in
+your game) or "ignored" (original settings). The **"Use the current state as the reference"** button is for after
+you have tuned gains by hand for your current components: all the factors start again from ×1.
 
-Sur le faux jeu, des turbines deux fois plus efficaces font battre les vannes d'admission en
-permanence sans compensation (4 800 % de mouvements cumulés en 40 minutes) ; avec, elles bougent
-comme avec les turbines d'origine (moins de 100 %) et la production suit la demande.
+On the mock game, turbines that are twice as effective make the MSCV valves flap constantly without compensation
+(4,800% of cumulative movement in 40 minutes); with it, they move as they do with the original turbines (less than
+100%) and output follows demand.
 
-## Journaux sur disque
+## Logs on disk
 
-À chaque lancement, le pilote écrit dans `data/journaux/` (bouton **« Ouvrir le dossier des
-journaux »** dans la page Réglages, carte « Journal complet ») :
+Each time it starts, the pilot writes to `data/journaux/` (**"Open the log folder"** button on the Settings page,
+"Full log" card):
 
-- **`journal_<date>_<heure>.jsonl.gz`** : le **journal complet** de la partie, un fichier par
-  lancement du pilote (ex. `journal_2026-12-17_15h32m10.jsonl.gz`). Il contient :
-  - **toutes les variables lues dans le jeu** (les 320), et le tableau des vannes quand il change ;
-  - **l'état du pilote** : mode de chaque élément (OFF / ESSAI / AUTO), état et lignes de chaque
-    carte (phase, étape, programme du cœur, consignes effectives…), chaque **PID** (consigne, mesure,
-    termes P, I, D, sortie et gains), les **facteurs des composants améliorés**, les **alertes** du
-    pilote, les alarmes du jeu, la santé de la liaison (lectures par seconde, temps de réponse) ;
-  - **à l'instant près** : chaque **commande** (envoyée, ESSAI ou refusée, avec le temps de réponse
-    du jeu), chaque **changement de réglage ou de mode** et chaque bouton (démarrer, arrêter,
-    réarmer…), chaque changement de **phase**, les **pauses** et les **coupures** de liaison.
-- `coeur.csv` : une ligne par seconde avec l'heure du jeu, la vitesse du jeu, la phase, le
-  programme du cœur, la température, la vitesse de chauffe, la consigne, les barres (position et
-  ordre), le bore, la sécurité, les modes et les alertes ;
-- `commandes.csv` : chaque commande du pilote, avec « envoyée », « ESSAI » ou « REFUSÉE ».
+- **`journal_<date>_<time>.jsonl.gz`**: the **full log** of the session, one file per start of the pilot (for example
+  `journal_2026-12-17_15h32m10.jsonl.gz`). It contains:
+  - **every variable read from the game** (all 320), and the valve panel when it changes;
+  - **the state of the pilot**: mode of each system (OFF / TEST / AUTO), state and lines of each card (phase, stage,
+    core program, effective setpoints…), each **PID** (setpoint, reading, P, I and D terms, output and gains), the
+    **factors of the upgraded components**, the pilot's **alerts**, the game's alarms, and the health of the link
+    (readings per second, response time);
+  - **to the instant**: each **command** (sent, TEST or refused, with the game's response time), each **change of
+    setting or mode** and each button (start, shut down, reset…), each change of **phase**, the **pauses** and the
+    link **dropouts**.
+- `coeur.csv`: one line per second with the game time, the game speed, the phase, the core program, the temperature,
+  the heating rate, the setpoint, the rods (position and order), the boron, the safety state, the modes and the
+  alerts;
+- `commandes.csv`: every command from the pilot, marked as sent, TEST or refused.
 
-Avec le faux jeu (`essai_faux_jeu.bat`), tout va dans `data/essai/journaux/`, à part.
+With the mock game (`essai_faux_jeu.bat`), everything goes to `data/essai/journaux/`, separately.
 
-Les deux tableurs (5 lancements gardés : `coeur-1.csv`, `coeur-2.csv`…) s'ouvrent directement dans
-Excel ou LibreOffice. Le journal complet, lui, est fait pour être analysé (une ligne JSON par
-enregistrement, compressé ; son format est décrit en tête de chaque fichier).
+The two spreadsheets (5 sessions kept: `coeur-1.csv`, `coeur-2.csv`…) open directly in Excel or LibreOffice. The full
+log is meant for analysis (one JSON line per record, compressed; its format is described at the top of each file).
 
-### Réglages du journal complet (carte « Journal complet »)
+### Full log settings ("Full log" card)
 
-- **Une ligne toutes les 0,5 s de jeu** par défaut (au choix : à chaque lecture, 0,2 s, 0,5 s,
-  1 s, 2 s ou 5 s de jeu). En pause, rien n'est écrit. Pendant une **alerte critique**, une ligne à
-  chaque lecture (case à cocher), pour voir un incident en détail.
-- **Taille maîtrisée** : chaque ligne ne garde que les valeurs qui ont changé (avec un état
-  complet toutes les minutes), le tout compressé. Mesuré sur le faux jeu : environ 5 Mo par heure de
-  jeu à 0,5 s ; le vrai jeu a plus de variables, compte 5 à 15 Mo. Au-delà de **25 Mo**, le journal
-  continue dans `…_suite2.jsonl.gz`, `…_suite3`… ; au-delà de **2 000 Mo** pour tous les journaux
-  complets, les plus anciens sont effacés (deux réglages modifiables).
-- **Aucun ralentissement de la lecture** : le thread de lecture se contente de copier les valeurs
-  (moins de 0,02 ms par lecture, mesuré) et les passe à un thread « journal » qui compresse et
-  écrit. Si le disque ne suit pas, des lignes sont perdues et comptées, la lecture n'attend jamais.
-  Les tableurs passent aussi par ce thread.
-- Le fichier est complété par blocs toutes les 10 s : si le pilote est fermé brutalement, on perd
-  au plus les 10 dernières secondes.
-- Case « Enregistrer le journal complet » : décochée, plus rien n'est écrit (les tableurs
-  continuent) ; recochée, un nouveau fichier `_suite` commence.
+- **One line every 0.5 s of game time** by default (choices: every reading, 0.2 s, 0.5 s, 1 s, 2 s or 5 s of game
+  time). Nothing is written while paused. During a **critical alert**, one line per reading (checkbox), to see an
+  incident in detail.
+- **Size under control**: each line only keeps the values that have changed (with a complete state every minute), all
+  of it compressed. Measured on the mock game: about 5 MB per game hour at 0.5 s; the real game has more variables, so
+  expect 5 to 15 MB. Above **25 MB**, the log continues in `…_suite2.jsonl.gz`, `…_suite3`…; above **2,000 MB** for all
+  the full logs together, the oldest are deleted (both settings can be changed).
+- **No slowdown of the readings**: the reading thread only copies the values (less than 0.02 ms per reading, measured)
+  and passes them to a "log" thread that compresses and writes. If the disk cannot keep up, lines are lost and
+  counted; the readings never wait. The spreadsheets go through this thread too.
+- The file is written in blocks every 10 s: if the pilot is closed abruptly, you lose the last 10 seconds at most.
+- "Save the full log" checkbox: unticked, nothing more is written (the spreadsheets continue); ticked again, a new
+  `_suite` file begins.
 
-### Envoyer un journal pour signaler un problème
+### Sending a log to report a problem
 
-1. Clique sur **« Ouvrir le dossier des journaux »** (page Réglages, carte « Journal complet »).
-2. Prends le fichier `journal_<date>_<heure>.jsonl.gz` de la partie qui t'intéresse (la date et
-   l'heure sont celles du lancement du pilote), et ses `_suite2`, `_suite3`… s'il y en a.
-3. Joins-le à une « issue » du dépôt GitHub en disant à peu près quand le souci est arrivé
-   (heure du PC ou heure du jeu). Pas besoin de le décompresser.
+1. Click **"Open the log folder"** (Settings page, "Full log" card).
+2. Take the file `journal_<date>_<time>.jsonl.gz` of the session in question (the date and time are those when the
+   pilot was started), and its `_suite2`, `_suite3`… if there are any.
+3. Attach it to an issue on the GitHub repository, saying roughly when the problem happened (PC time or game time). No
+   need to extract it.
 
-Après un incident sur le cœur, `coeur.csv` reste utile aussi (il est remplacé au lancement suivant,
-les 5 précédents sont gardés en `coeur-1.csv`…).
+After an incident on the core, `coeur.csv` is useful too (it is replaced at the next start; the previous 5 are kept as
+`coeur-1.csv`…).
 
-## Choses à vérifier dans le vrai jeu
+## Things to check in the real game
 
-- Le pilote suppose que 100 % = barres enfoncées (manuel du jeu). Modifiable dans « Format des
-  commandes et sens des barres », dans la page Réglages.
-- Les booléens sont envoyés en `True` / `False` et les décimales avec un point : si le jeu refuse
-  une commande, le journal l'indique et le format se change au même endroit.
-- La filtration du bore ne marche que si les vannes d'entrée et de sortie de la colonne à ions ont
-  été ouvertes **à la main** en salle chimie : le pilote prévient s'il voit la pompe de filtration
-  rester arrêtée.
-- Les gains des PID n'ont été réglés que sur le faux jeu : commence un élément à la fois, en
-  regardant la courbe dans le jeu.
-- Cœur : fais d'abord un démarrage avec le cœur en ESSAI (le journal montre les positions que le
-  pilote enverrait), puis en AUTO, avec le bore et les sécurités en AUTO aussi (c'est le bore qui
-  freine si les barres arrivent au plus bas). Surveille la vitesse de chauffe et la ligne « Le cœur
-  s'allume à » sur la carte : si la vitesse oscille, baisse le « PID de la chauffe » ; si les barres
-  bougent encore trop souvent, élargis la zone morte des barres (réglages avancés). Les gains n'ont
-  été réglés que sur le faux jeu, qui imite le cœur du jeu d'après son code et un journal de partie.
-- GV : mets-les d'abord en ESSAI et compare dans le journal ce que le pilote enverrait.
-  Points à confirmer : `STEAM_GEN_x_VENT_SWITCH` à `True` veut bien dire « évent ouvert » (c'est
-  le cas à l'arrêt à froid dans la partie de référence) ; les unités de `STEAM_GEN_x_OUTLET` et `_INLET` sont
-  les mêmes (sinon la ligne « anticipation » de la carte sera fausse : décoche-la dans les
-  réglages avancés) ; les GV sont vides à l'arrêt à froid, le remplissage à 25 % de pompe prend
-  du temps et vide le condenseur, qui doit avoir son appoint en marche.
-- Bore : le débit d'injection (`CHEM_BORON_DOSAGE_ORDERED_RATE`) et la vitesse du filtre n'ont pas
-  encore été vus en action dans le jeu. Mets d'abord le bore en ESSAI pendant une préborication et
-  un démarrage, puis en AUTO. Le pilote prévient si la pompe de dosage ou de filtration reste
-  arrêtée. La carte du bore affiche aussi `CORE_STATE_CRITICALITY` et `CORE_FACTOR` (−5 et 0 à
-  l'arrêt) pour apprendre leur sens au démarrage.
+- The pilot assumes that 100% = rods inserted (game manual). This can be changed under "Command format and rod
+  direction", on the Settings page.
+- Booleans are sent as `True` / `False` and decimals with a point: if the game refuses a command, the log says so and
+  the format can be changed in the same place.
+- Boron filtration only works if the inlet and outlet valves of the ion column have been opened **by hand** in the
+  chemistry room: the pilot warns you if it sees the filtration pump staying off.
+- The PID gains were only tuned on the mock game: start with one system at a time, watching the curve in the game.
+- Core: first do a start-up with the core in TEST (the log shows the positions the pilot would send), then in AUTO,
+  with boron and safety in AUTO as well (boron is what slows things down if the rods reach their lowest). Watch the
+  heating rate and the "The core ignites at" line on the card: if the rate oscillates, lower the "Heat-up PID"; if the
+  rods still move too often, widen the rod dead band (advanced settings). The gains were only tuned on the mock game,
+  which imitates the game's core from its code and a session log.
+- SGs: put them in TEST first and compare in the log what the pilot would send. To be confirmed:
+  `STEAM_GEN_x_VENT_SWITCH` at `True` does mean "vent open" (it is so in cold shutdown in the reference game);
+  `STEAM_GEN_x_OUTLET` and `_INLET` use the same units (otherwise the "feedforward" line of the card will be wrong:
+  untick it in the advanced settings); the SGs are empty in cold shutdown, and filling them at 25% pump speed takes time
+  and empties the condenser, whose make-up must be running.
+- Boron: the injection rate (`CHEM_BORON_DOSAGE_ORDERED_RATE`) and the filter speed have not been seen in action in the
+  game yet. Put boron in TEST first during a preboration and a start-up, then in AUTO. The pilot warns you if the dosing
+  or filtration pump stays off. The boron card also shows `CORE_STATE_CRITICALITY` and `CORE_FACTOR` (−5 and 0 in
+  shutdown) to learn what they mean during start-up.
+- Loops: switch on the primary pump and the secondary pump of the loop you are using yourself (the API cannot). The
+  "Loops in service" line of the SG card must show that loop alone; the others "not in service".
+- Condenser: the retention tank should no longer empty when cold. To be confirmed: the vacuum pump only starts when the
+  retention tank reaches 45% with steam in the SG; the condenser pressure (`CONDENSER_PRESSURE`) does come down to 0.1
+  bar when the vacuum is made; the vacuum pump accepts `START` (otherwise tick "True / False command" in its advanced
+  settings); the `STEAM_EJECTOR_*` valves are indeed the ones shown on the valve panel (`VALVULA_ENTRADA_EJECTOR_EVA` /
+  `_TUR`, `VALVULA_RETORNO_CONDENSADOR`): if the pilot warns that one of these valves "stays closed", open it by hand;
+  the capacity of the retention tank (2,000 in the reference game, 40,000 in NuCon); how long the vacuum takes to be made
+  in the game.
+- Turbines: put them in TEST first during a start-up. To be confirmed: `MSCV_x_OPENING_ORDERED` and
+  `STEAM_TURBINE_x_BYPASS_ORDERED` do go from 0 to 100% (the reference game in shutdown shows both at 100%: the pilot
+  will close them); the 50 bar starting pressure and the bypass setpoint (65 bar) suit your game (if the bypass stays
+  open in production, raise its setpoint); while you are adjusting the synchroscope, if its buttons and the pilot get in
+  each other's way, turn the turbines OFF while you synchronize, then back to AUTO (the pilot picks up the on-grid
+  turbine smoothly); `STEAM_TURBINE_TRIP` has never been tried: we do not know whether it resets by itself in the game.
+  The manual turbine valves (`VALVULA_ENTRADA_TURBINA_*`, open in the reference game) are not touched.
+- Upgraded components: look at the "Upgraded components" card after a first rise to power. To be confirmed: the pump
+  capacity (`..._CAPACITY`, 90 for the SG pumps and 3,000 for the primary pumps in the reference game) does change when
+  you upgrade them; the factors stay close to ×1 as long as you upgrade nothing (otherwise, set the group concerned "by
+  hand" to 1 or to "ignored", and report it); measuring boron needs injections or dilutions long enough for the
+  concentration to move by at least a few tenths of a ppm.
 
-- Circuits : allume toi-même la pompe primaire et la pompe secondaire du circuit que tu utilises
-  (l'API ne peut pas). La ligne « Circuits en service » de la carte des GV doit montrer ce circuit
-  seul ; les autres « pas en service ».
-- Condenseur : la rétention ne doit plus se vider à froid. Points à confirmer : la pompe à vide
-  démarre seulement quand la rétention atteint 45 % avec de la vapeur dans le GV ; la pression du
-  condenseur (`CONDENSER_PRESSURE`) descend bien à 0,1 bar quand le vide est fait ; la pompe à vide
-  accepte `START` (sinon coche « commande True / False » dans ses réglages avancés) ; les vannes `STEAM_EJECTOR_*` sont
-  bien celles que le tableau des vannes montre (`VALVULA_ENTRADA_EJECTOR_EVA` / `_TUR`,
-  `VALVULA_RETORNO_CONDENSADOR`) : si le pilote prévient qu'une de ces vannes « reste fermée »,
-  ouvre-la à la main ; la capacité de la rétention (2 000 dans la partie de référence, 40 000 chez NuCon) ; le
-  temps que met le vide à se faire dans le jeu.
-- Turbines : mets-les d'abord en ESSAI pendant un démarrage. Points à confirmer :
-  `MSCV_x_OPENING_ORDERED` et `STEAM_TURBINE_x_BYPASS_ORDERED` vont bien de 0 à 100 % (la partie de référence à
-  l'arrêt montre les deux à 100 % : le pilote les fermera) ; la pression de 50 bar pour lancer et
-  la consigne du contournement (65 bar) collent à ton jeu (si le contournement reste ouvert en
-  production, monte sa consigne) ; pendant que tu règles le synchroscope, si ses boutons et le
-  pilote se gênent, passe les turbines sur OFF le temps du couplage, puis remets AUTO (le pilote
-  reprend la turbine couplée sans à-coup) ; `STEAM_TURBINE_TRIP` n'a jamais été essayé : on ne sait
-  pas s'il se réarme seul dans le jeu. Les vannes manuelles des turbines (`VALVULA_ENTRADA_TURBINA_*`,
-  ouvertes dans la partie de référence) ne sont pas touchées.
-
-- Composants améliorés : regarde la carte « Composants améliorés » après une première montée en
-  puissance. Points à confirmer : la capacité des pompes (`..._CAPACITY`, 90 pour les pompes des
-  GV et 3 000 pour les primaires dans la partie de référence) change bien quand tu les améliores ; les facteurs
-  restent près de ×1 tant que tu n'améliores rien (sinon, mets le groupe concerné « à la main » à 1
-  ou « ignoré », et signale-le) ; la mesure du bore a besoin d'injections ou de dilutions assez
-  longues pour que la concentration bouge d'au moins quelques dixièmes de ppm.
-
-## Mode console
+## Console mode
 
 ```powershell
 cargo run --release -- --dump
 ```
 
-Interroge le jeu une fois, affiche toutes les variables dans la console et enregistre les fichiers
-dans `data/`. Autres options : `--port 8785`, `--url http://localhost:8785`, `--interval-ms 100`,
-`--data-dir data`, `--help`.
+Queries the game once, prints all the variables in the console and saves the files in `data/`. Other options:
+`--port 8785`, `--url http://localhost:8785`, `--interval-ms 100`, `--data-dir data`, `--help`.
 
-Le pilote optimisé (`--release`) n'a pas de console à lui : ces modes écrivent dans celle qui les
-a lancés (PowerShell, invite de commandes, `cargo run`, fichier .bat).
+The optimized pilot (`--release`) has no console of its own: these modes write to the one that started them (PowerShell,
+command prompt, `cargo run`, .bat file).
 
 ```powershell
 cargo run --release -- --mesure
 ```
 
-(ou double-clique sur `mesure_liaison.bat`). Mesure la liaison avec le jeu en lecture seule (aucune commande) : temps de réponse de
-`WEBSERVER_BATCH_GET`, connexion gardée ou non, deux lectures à la fois, tableau des vannes, et
-pendant 10 s le rythme auquel le jeu change ses valeurs. Le rapport est écrit dans
-`data/mesure_liaison.txt`.
+(or double-click `mesure_liaison.bat`). Measures the link with the game, read-only (no commands): response time of
+`WEBSERVER_BATCH_GET`, connection kept open or not, two readings at once, valve panel, and for 10 s how often the game
+changes its values. The report is written to `data/mesure_liaison.txt`.
 
-## Vitesse de lecture et vitesse du jeu
+## Reading speed and game speed
 
-- Le pilote lit tout le jeu **10 fois par seconde** à vitesse ×1 (`--interval-ms`, 100 ms par
-  défaut), avec une connexion gardée ouverte. En ×2 ou ×3, il lit 2 ou 3 fois plus souvent (jamais
-  plus vite que toutes les 40 ms) : il voit le jeu au même rythme en temps de jeu.
-- Les commandes partent dans leur propre file, sans retarder la lecture suivante ; une commande pas
-  encore partie est remplacée par une plus récente sur la même variable, et celles des sécurités
-  passent devant. Le tableau des vannes (réponse volumineuse) est relu à part toutes les 5 s, l'état
-  des bancs de résistances (petite réponse) toutes les secondes.
-- Tous les automatismes comptent en **temps de jeu** (temps réel × `GAME_SIM_SPEED`) : à ×3, une
-  rampe, une attente de 60 s ou une vitesse de chauffe valent la même chose en temps de jeu qu'à ×1.
-- Jeu en pause (`GAME_SIM_SPEED` = 0) : tout est gelé dès la première lecture (intégrales, rampes,
-  minuteries), et le pilote ne lit plus que 2 fois par seconde.
-- En haut de la fenêtre : lectures par seconde, temps de réponse du jeu, âge des valeurs affichées,
-  durée du calcul du pilote et commandes en attente. La case « Jeu », en haut de la fenêtre, montre ×1, ×2, ×3
-  ou « pause ».
+- The pilot reads the whole game **10 times per second** at ×1 speed (`--interval-ms`, 100 ms by default), over a
+  connection that is kept open. At ×2 or ×3, it reads 2 or 3 times more often (never faster than every 40 ms): it sees
+  the game at the same rate in game time.
+- Commands go out in their own queue, without delaying the next reading; a command that has not left yet is replaced by a
+  newer one for the same variable, and those from safety go first. The valve panel (a large response) is read separately
+  every 5 s, and the state of the resistor banks (a small response) every second.
+- All the automatic systems count in **game time** (real time × `GAME_SIM_SPEED`): at ×3, a ramp, a 60 s wait or a
+  heating rate are worth the same in game time as at ×1.
+- Game paused (`GAME_SIM_SPEED` = 0): everything is frozen from the first reading (integrals, ramps, timers), and the
+  pilot only reads twice per second.
+- At the top of the window: readings per second, the game's response time, the age of the values shown, how long the
+  pilot takes to calculate, and the commands waiting. The "Game" box, at the top of the window, shows ×1, ×2, ×3 or
+  "paused".
 
 ## Tests
 
@@ -766,84 +702,78 @@ pendant 10 s le rythme auquel le jeu change ses valeurs. Le rapport est écrit d
 cargo test --release
 ```
 
-212 tests (210 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
-pendant une heure de jeu, bore par phases avec un démarrage complet depuis l'arrêt à froid,
-démarrage et mise à l'arrêt du cœur sur ordre, pas de redémarrage après un SCRAM, préborication
-et reborication, dilution, emballement du cœur, cœur qui réagit comme dans le vrai jeu (allumage à 96,46 %
-d'insertion, d'après le code du jeu) démarré sans yo-yo ni pic de puissance à 700 et 2000 ppm et
-tenu à 350 °C, modèle du cœur appris puis réutilisé au démarrage suivant, démarrage sans
-`CORE_FACTOR`, barres calmes sans bore, borication d'urgence au-dessus de l'alarme, SCRAM automatique à 420 °C, pressuriseur, GV sur une procédure complète démarrage → puissance → arrêt,
-régulation à trois éléments, surpression avec évent, trop-plein avec purge, démarrage complet
-depuis l'arrêt à froid avec un seul circuit en service (GV à 60 % et circulation avant la criticité,
-rétention à 45 % avant la pompe à vide, vide puis turbine 1, circuits 2 et 3 jamais commandés),
-pompe secondaire éteinte signalée et démarrage qui l'attend, condenseur qui ne vide plus la
-rétention à froid, rétention tenue à 50 % par l'OMSI d'abord sans battre entre deux crans, vannes manuelles vérifiées, turbines sur une procédure
-complète arrêt à froid → montée en vitesse → couplage → charge → arrêt sans dépasser 3 060 tr/min,
-attente du vide, turbine découplée qui affiche des kW sans se croire couplée et qui garde sa vapeur
-face au contournement (les incidents du 17/12 à 20h19 et 23h53 : GV au plafond vers 76-81 bar,
-contournement jamais au-delà de 33 %, montée jusqu'à 3 060 tr/min avec 52 MW découplés au plus,
-alors que l'ancien code ouvrait le contournement à 100 % et laissait la turbine à 0), charge minimale de 4 % de couple, production couplée au cran d'admission le plus juste au-dessus de la demande plus la consommation de la centrale (20, 25, 18, 30 puis 20 MW demandés : jamais dessous, un seul cran par palier), forte hausse de la demande (20 → 150 MW) avec le contournement qui cède d'avance et un GV qui ne bouge pas, montée bridée par de petits bancs de résistances (25 MW : 21 MW découplés au plus), une turbine à la fois avec des bancs de 30 MW, montée à 15 % de couple avec 1 000 MW de bancs, Demande totale repérée puis poussée au maximum (≈ 390 MW sur un alternateur, cœur sous 310 °C, GV au-dessus de 60 bar) et retour à la demande à sa fin, sans fausse alerte avant, limite réglée et capacité des transformateurs respectées, mode forcé sans événement signalé, rien de repéré sans bancs ni en dérivation réglée à la main, pas de lancement avec des bancs à 0 MW, perte de charge et recouplage, survitesse avec déclenchement et réarmement,
-turbine laissée au joueur, mode ESSAI qui n'envoie rien, passage ESSAI → AUTO sans à-coup, PID qui
-va jusqu'à sa limite même avec une erreur constante, pompes des GV vraiment à 0 à l'arrêt, même
-conduite à ×1 et à ×3, tout gelé pendant la pause, boucle de lecture complète sur le faux jeu,
-composants améliorés : turbines ×2 sans battement, pompes des GV ×3 prises en compte dès que leur
-capacité change, pompe de bore ×2 aux à-coups raccourcis, débit primaire gardé sur option, réglages
-à la main, ignoré et nouvelle référence, journal complet relu à l'identique, suite dans un nouveau
-fichier et place limitée, disque trop lent sans blocage de la lecture, journal désactivé puis
-réactivé, bancs de résistances réarmés en AUTO mais pas sur OFF ni en ESSAI, interrupteur principal
-remis, banc détruit laissé et banc en maintenance abandonné après deux essais, réarmement réussi jamais
-annoncé « sans effet » quand l'état des bancs est relu en retard, bancs trop chargés, charge estimée
-des transformateurs, vue d'ensemble : zones sans recouvrement ni
-débordement, de 520 à 2 600 px de large, valeurs absentes ou folles affichées sans planter, textes
-lisibles sur tous les fonds, consignes et réglages avancés qui tiennent dans la colonne la plus
-étroite, production et mise à l'arrêt qui continuent après une mise à jour, mise à jour proposée
-seulement quand le contenu du code a changé ou qu'une version plus récente est publiée, téléchargement
-abîmé refusé…). La taille du journal sur une heure de faux jeu se mesure à part :
+218 tests (216 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
+
+- **Core and boron**: complete start-up from cold shutdown and shutdown on order, no restart after a SCRAM, preboration,
+  reboration and dilution, runaway core, start-up without hunting or power spikes at 700 and 2,000 ppm then holding
+  350 °C, core model learned then reused, start-up without `CORE_FACTOR`, steady rods without boron, emergency boration
+  above the alarm, automatic SCRAM at 420 °C.
+- **SGs, pressurizer and condenser**: a full start-up → power → shutdown procedure, three-element control, overpressure
+  with the vent, overfilling with the drain, start-up with a single loop in service (loops 2 and 3 never commanded),
+  secondary pump off reported and waited for, retention tank not emptied when cold then held at 50% without flapping,
+  manual valves checked, SG pumps really at 0 in shutdown.
+- **Turbines and production**: run-up without going over 3,060 rpm, waiting for the vacuum, turbine off the grid that
+  shows kW without being taken for on-grid, steam kept from the bypass, minimum load of 4% torque, output at the tightest
+  notch above demand (20, 25, 18, 30 then 20 MW), sharp rise in demand (20 → 150 MW) without the SG moving, run-up limited
+  by small resistor banks, one turbine at a time, no start with banks at 0 MW, load loss and going back on the grid,
+  overspeed with trip and reset, turbine left to the player.
+- **Total demand**: detected then pushed to the maximum, back to demand at the end, no false alarm before, limits
+  respected, forced mode.
+- **Resistor banks and transformers**: re-armed in AUTO but not when OFF or in TEST, main switch restored, destroyed bank
+  left alone, bank in maintenance given up after two attempts, overloaded banks, estimated transformer load.
+- **Upgraded components**: ×2 turbines without flapping, ×3 SG pumps taken into account as soon as their capacity changes,
+  ×2 boron pump, original primary flow kept as an option, settings by hand, ignored and new reference.
+- **Program**: TEST mode sends nothing, smooth change from TEST to AUTO, PID that reaches its limit, same behavior at ×1
+  and ×3, everything frozen while paused, full reading loop, log read back identically, limited disk space and slow disk,
+  screen areas without overlap from 520 to 2,600 px wide, missing or absurd values shown without crashing, readable text on
+  every background, update offered only when the content of the code has changed or a newer version is published, damaged
+  download refused.
+
+The size of the log over one hour of the mock game is measured separately:
 
 ```powershell
 cargo test --release -- --ignored --nocapture taille_du_journal
 ```
 
-## Organisation du code
+## How the code is organized
 
 ```
 src/
-  main.rs              point d'entrée (fenêtre sans console, mode --dump ou --mesure, data/erreurs.txt)
-  update/              mise à jour en un clic : versions publiées sur GitHub, empreinte des sources (aussi
-                       utilisée par build.rs), compilation par cargo, relais entre l'ancien programme et
-                       le nouveau
-  lib.rs               modules partagés par le pilote et le faux jeu
-  config.rs            adresse du jeu, cadence, options de la ligne de commande
-  pid.rs               régulateur PID générique (anti-emballement, reprise sans à-coup)
-  telemetry/           lecture du jeu, envoi des commandes, relecture des vannes et journal (journal.rs, logbook.rs), chacun dans son thread
+  main.rs              entry point (window without a console, --dump or --mesure mode, data/erreurs.txt)
+  update/              one-click update: versions published on GitHub, fingerprint of the sources (also used by
+                       build.rs), compilation by cargo, handover between the old program and the new one
+  lib.rs               modules shared by the pilot and the mock game
+  config.rs            game address, reading rate, command-line options
+  pid.rs               generic PID controller (anti-windup, bumpless transfer)
+  telemetry/           reading the game, sending commands, reading the valves and the log (journal.rs, logbook.rs), each in its own thread
   control/
-    mod.rs             le pilote : un cycle de régulation par lecture du jeu
-    settings.rs        modes OFF / ESSAI / AUTO, consignes et réglages
-    plant.rs           vue typée de la centrale à partir des variables du jeu
-    phase.rs           phase de conduite (arrêt, démarrage, puissance, baisse)
-    capacity.rs        capacité de la centrale déduite du jeu (alternateurs, circuits, bancs)
-    outbox.rs          commandes à envoyer (sans submerger le jeu, avec relecture)
-    safety.rs          sécurités anti-SCRAM
-    reactor.rs         cœur (démarrage, production, mise à l'arrêt) et bore (par phases)
-    core_model.rs      modèle du cœur appris (allumage, pente, chimie), data/modele_coeur.json
-    xenon.rs           prévision du xénon (équilibre, délai, barres suffisantes ou bore à filtrer)
-    primary.rs         pompes primaires et pressuriseur
-    secondary.rs       générateurs de vapeur (par phase, trois éléments, évents)
-    turbine.rs         turbines et production (lancement, synchro, charge, baisse, survitesse)
-    condenser.rs       condenseur (par phase : appoint, circulation, vide, éjecteurs, rétention)
-    handover.rs        passage de relais au pilote relancé par une mise à jour (modes, ordre au cœur)
-    grid.rs            transformateur et bancs de résistances (réarmement, capacité, charge estimée)
-    components.rs      composants améliorés : mesure de l'effet réel, facteurs, data/composants.json
-  sim/                 faux jeu (modèle simplifié + serveur HTTP) et tests en boucle fermée
-  bin/faux_jeu.rs      programme du faux jeu
-  ui/                  fenêtre
-    app.rs             menu, bandeau du haut, page Réglages, page Variables
-    overview.rs        vue d'ensemble : production, cadrans, alertes, cartes des éléments
-    element_view.rs    page d'un élément : alertes, mesures, réglages
-    pilot_view.rs      consignes, réglages avancés, outils, page Commandes
-    trend.rs           courbe de production des 10 dernières minutes
-    widgets.rs         briques : carte, cadran, jauge, interrupteur OFF / ESSAI / AUTO
-    theme.rs, icons.rs, fonts/   couleurs, pictogrammes, polices embarquées et leurs licences
-    steady.rs          hauteurs gardées 10 s : l'écran ne saute pas
-    update_view.rs     bandeau « Mettre à jour »
+    mod.rs             the pilot: one control cycle per reading of the game
+    settings.rs        OFF / TEST / AUTO modes, setpoints and settings
+    plant.rs           typed view of the plant built from the game's variables
+    phase.rs           operating phase (shutdown, start-up, power, reduction)
+    capacity.rs        plant capacity worked out from the game (generators, loops, banks)
+    outbox.rs          commands to send (without flooding the game, with read-back)
+    safety.rs          anti-SCRAM safety
+    reactor.rs         core (start-up, production, shutdown) and boron (by phase)
+    core_model.rs      learned core model (ignition, slope, chemistry), data/modele_coeur.json
+    xenon.rs           xenon forecast (equilibrium, delay, enough rods or boron to filter)
+    primary.rs         primary pumps and pressurizer
+    secondary.rs       steam generators (by phase, three-element control, vents)
+    turbine.rs         turbines and production (start, synchronization, load, reduction, overspeed)
+    condenser.rs       condenser (by phase: make-up, circulation, vacuum, ejectors, retention tank)
+    handover.rs        handover to the pilot restarted by an update (modes, core order)
+    grid.rs            transformer and resistor banks (re-arming, capacity, estimated load)
+    components.rs      upgraded components: measuring the real effect, factors, data/composants.json
+  sim/                 mock game (simplified model + HTTP server) and closed-loop tests
+  bin/faux_jeu.rs      the mock game program
+  ui/                  window
+    app.rs             menu, top banner, Settings page, Variables page
+    overview.rs        overview: production, dials, alerts, system cards
+    element_view.rs    system page: alerts, readings, settings
+    pilot_view.rs      setpoints, advanced settings, tools, Commands page
+    trend.rs           output curve over the last 10 minutes
+    widgets.rs         building blocks: card, dial, gauge, OFF / TEST / AUTO switch
+    theme.rs, icons.rs, fonts/   colors, icons, embedded fonts and their licenses
+    steady.rs          heights kept for 10 s: the screen does not jump
+    update_view.rs     "Update" banner
 ```

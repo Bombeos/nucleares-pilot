@@ -1,59 +1,65 @@
 # Nucleares Pilot
 
-Tableau de bord et pilote automatique pour le jeu **Nucleares**, écrit en Rust (`eframe`/`egui`).
-Il lit la centrale par le serveur web intégré au jeu et peut conduire à ta place les tâches pénibles,
-élément par élément. Il est prévu pour le mode chimique (bore et xénon).
+An unofficial dashboard and autopilot for the game **Nucleares**, written in Rust (`eframe`/`egui`).
+It reads the plant through the game's built-in web server and can take over the tedious jobs, one system
+at a time. It is designed for the chemistry mode (boron and xenon).
 
-> **English:** an unofficial dashboard and autopilot for the game *Nucleares*. It talks to the game's
-> built-in web server (`http://localhost:8785`) and can run the rods, boron, steam generators,
-> condenser and turbines, each with its own OFF / TEST / AUTO switch. The interface and the docs are in
-> French for now.
+## What it does
 
-## Ce qu'il fait
+- **Dashboard**: output and demand, core, rods, pressurizer, condenser vacuum, alerts, and one page per
+  plant system.
+- **An OFF / TEST / AUTO switch for each system**: core (rods), production (turbines), steam generators,
+  condenser, transformer and resistor banks, boron, primary pumps, pressurizer, safety. Everything is OFF
+  each time you start the program.
+- **TEST mode**: the pilot works out what it would do and shows it, without sending anything to the game.
+- **Reactor start-up and shutdown** on your order, step by step, like in a real plant.
+- **Xenon forecast**: how high it will climb, and whether the rods will be enough.
+- **A log** of every session, saved on your PC in `data/journaux/`.
 
-- **Tableau de bord** : production et demande, cœur, barres, pressuriseur, vide du condenseur, alertes,
-  et une page par élément de la centrale.
-- **Un interrupteur OFF / ESSAI / AUTO par élément** : cœur (barres), production (turbines),
-  générateurs de vapeur, condenseur, transformateur et bancs de résistances, bore, pompes primaires,
-  pressuriseur, sécurités. Tout est sur OFF à chaque lancement.
-- **Mode ESSAI** : le pilote calcule et montre ce qu'il ferait, sans rien envoyer au jeu.
-- **Démarrage et arrêt du réacteur** sur ton ordre, par étapes, comme dans une vraie centrale.
-- **Prévision du xénon** : jusqu'où il monte, et si les barres suffiront.
-- **Journal** de chaque partie, enregistré sur ton PC dans `data/journaux/`.
+You still have things to do: switch the pumps on, synchronize the generators, operate the manual valves.
 
-Il te reste des choses à faire : allumer les pompes, coupler les alternateurs, manœuvrer les vannes
-manuelles.
+## Before you use it
 
-## À savoir avant de l'utiliser
+- This is a player's project, **still in development**. The settings were mostly tuned on a simulator and
+  on one player's games: your plant may react differently.
+- **Work on a copy of your save**, and start each system in TEST before switching it to AUTO.
+- The **Esc** key turns everything OFF.
+- Unofficial project, not affiliated with the developers of the game.
 
-- C'est un projet de joueur, **en cours de développement**. Les réglages ont surtout été mis au point
-  sur un simulateur et sur les parties d'un seul joueur : ta centrale peut réagir autrement.
-- **Travaille sur une copie de ta sauvegarde**, et commence chaque élément en ESSAI avant de passer en AUTO.
-- La touche **Échap** remet tout sur OFF.
-- Projet non officiel, sans lien avec les développeurs du jeu.
+## Install and run (Windows)
 
-## Installer et lancer (Windows)
+1. Create a folder for the pilot (for example in Documents), then download `nucleares-pilot.exe` from the
+   [latest release](https://github.com/Bombeos/nucleares-pilot/releases/latest) and put it there.
+2. In Nucleares, load your game and start the web server from the in-game tablet (T key, Status tab,
+   port 8785).
+3. Double-click `nucleares-pilot.exe`. The program is not signed, so Windows may show a warning the first
+   time you open it.
 
-1. Installe **Rust** depuis [rustup.rs](https://rustup.rs). S'il te le propose, accepte aussi les outils
-   C++ de Visual Studio : ils sont nécessaires pour compiler.
-2. Télécharge ce dépôt : bouton vert **Code**, puis **Download ZIP**, et décompresse-le.
-3. Dans Nucleares, charge ta partie et démarre le serveur web depuis la tablette du jeu (touche T,
-   onglet Status, port 8785).
-4. Double-clique sur `lancer.bat`. La première fois, la compilation prend quelques minutes ; ensuite le
-   tableau de bord s'ouvre tout de suite.
+The settings and logs are saved in a `data` folder next to the program. When a new version is published, the
+pilot shows an update button at the top of its window: one click downloads it and restarts, and your settings
+are kept.
 
-Pour le voir travailler sans le jeu, double-clique sur `essai_faux_jeu.bat` : il lance une petite
-centrale simulée et le pilote branché dessus.
+### Compile it yourself
 
-## Aller plus loin
+1. Install **Rust** from [rustup.rs](https://rustup.rs). If it offers to install the Visual Studio C++ tools,
+   accept: they are needed to compile.
+2. Download this repository: green **Code** button, then **Download ZIP**, and extract it.
+3. Double-click `lancer.bat`. The first run takes several minutes to compile.
 
-Le **[guide complet](docs/GUIDE.md)** explique chaque élément, les réglages, le journal et
-l'organisation du code.
+To watch the pilot work without the game, double-click `essai_faux_jeu.bat`: it compiles and starts a small
+simulated plant with the pilot connected to it.
 
-Un souci ou une idée ? Ouvre une « issue » sur ce dépôt, en disant ce que faisait la centrale. Le journal
-de la partie (`data/journaux/journal_<date>_<heure>.jsonl.gz`) aide beaucoup.
+## Learn more
 
-## Licence
+The **[full guide](docs/GUIDE.md)** covers every system, the settings, the logs and how the code is
+organized. It is also available [in French](docs/GUIDE.fr.md).
 
-Code sous licence [MIT](LICENSE). Les polices et pictogrammes embarqués gardent leurs propres licences :
-voir [LICENCES.txt](src/ui/fonts/LICENCES.txt).
+Found a problem, or have an idea? Open an issue on this repository and describe what the plant was doing.
+The session log (`data/journaux/journal_<date>_<time>.jsonl.gz`) helps a lot.
+
+The program's interface and the comments in the source code are in French for now.
+
+## License
+
+The code is under the [MIT license](LICENSE). The embedded fonts and icons keep their own licenses: see
+[LICENCES.txt](src/ui/fonts/LICENCES.txt).
