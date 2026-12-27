@@ -27,22 +27,32 @@ A dashboard and autopilot for the game **Nucleares** (chemistry mode: boron + xe
 
 1. Start Nucleares, load your game, and start the web server from the in-game tablet (T key, Status tab,
    port 8785 by default).
-2. Double-click `nucleares-pilot.exe` if you downloaded it. If you are working from the source code, double-click
-   `lancer.bat` instead: it compiles the pilot if needed, opens the dashboard, then closes by itself (if there is a
-   compilation error, it stays open to show it). Or, in a terminal opened in this folder:
-
-```powershell
-cargo run --release
-```
+2. Open **Nucleares Pilot** from the Start menu or the desktop. If you work on the code, see
+   [Compiling the pilot yourself](#compiling-the-pilot-yourself).
 
 The dashboard opens without a console window. If the pilot cannot start or crashes, a message box says so
 and the details are saved, with the date and time, in `data/erreurs.txt`.
+
+### Where the setup puts things
+
+The setup (`nucleares-pilot-setup.exe`) installs the pilot for your Windows account only, by default in
+`%LOCALAPPDATA%\Programs\Nucleares Pilot`. The `data` folder mentioned throughout this guide is inside it. The
+pilot replaces its own program there when it updates, so the setup refuses the folders that Windows protects, such as
+Program Files.
+
+Running a newer setup over an existing installation keeps your settings. If the pilot is open, the setup asks you to
+close it first: it never closes it for you, as it may be running the plant. Uninstalling (Windows settings,
+**Installed apps**) asks whether to delete `data` too; answer No to find your settings again later.
+
+The program also works without the setup: put `nucleares-pilot.exe`, from the
+[latest release](https://github.com/Bombeos/nucleares-pilot/releases/latest), in a folder of its own. It creates its
+`data` folder next to it and updates itself in the same way.
 
 ## Updating the pilot
 
 The running pilot shows a banner with an **"Update"** button:
 
-- **downloaded program** (`nucleares-pilot.exe`): when a newer version is published on GitHub. It checks when it
+- **installed or downloaded program** (`nucleares-pilot.exe`): when a newer version is published on GitHub. It checks when it
   starts, then every 10 minutes;
 - **pilot compiled with `lancer.bat`**: when the code in the folder changes (it waits for 10 s without changes, so
   that all the files have time to arrive). It does not look at GitHub: get the new code first (`git pull`).
@@ -76,12 +86,15 @@ A normal start always begins with everything OFF. The old version stays next to 
 
 ### Publishing a new version
 
-Pushing code to the `main` branch is enough: GitHub runs the tests, compiles the program and publishes the next version
-(`.github/workflows/release.yml`). If a test fails, nothing is published. The first line of each commit becomes a line
+Pushing code to the `main` branch is enough: GitHub runs the tests, compiles the program, builds the setup, tries it
+(install, start, uninstall) and publishes the next version (`.github/workflows/release.yml`). If any of this fails,
+nothing is published. The first line of each commit becomes a line
 in the release notes shown to players, so write it in English. The published program keeps its data in the `data`
 folder, next to it.
 
 ## Trying it safely with the mock game
+
+This needs the source code and Rust: see [Compiling the pilot yourself](#compiling-the-pilot-yourself).
 
 With your real game, TEST mode is enough to see what the pilot would do. To see it actually act without any
 risk, double-click `essai_faux_jeu.bat`: it starts a small simulated plant (port 8786) with the pilot
@@ -696,6 +709,21 @@ changes its values. The report is written to `data/mesure_liaison.txt`.
   pilot takes to calculate, and the commands waiting. The "Game" box, at the top of the window, shows ×1, ×2, ×3 or
   "paused".
 
+## Compiling the pilot yourself
+
+Only needed to change the code, or to use the mock game.
+
+1. Install **Rust** from [rustup.rs](https://rustup.rs). If it offers to install the Visual Studio C++ tools, accept:
+   they are needed to compile.
+2. Download the repository: green **Code** button, then **Download ZIP**, and extract it (or use `git clone`).
+3. Double-click `lancer.bat`: it compiles the pilot if needed, opens the dashboard, then closes by itself (if there is a
+   compilation error, it stays open to show it). The first run takes several minutes. Or, in a terminal opened in this
+   folder:
+
+```powershell
+cargo run --release
+```
+
 ## Tests
 
 ```powershell
@@ -738,6 +766,7 @@ cargo test --release -- --ignored --nocapture taille_du_journal
 ## How the code is organized
 
 ```
+installer/             the setup: Inno Setup script (nucleares-pilot.iss), icon and pictures (drawn by images.py)
 src/
   main.rs              entry point (window without a console, --dump or --mesure mode, data/erreurs.txt)
   update/              one-click update: versions published on GitHub, fingerprint of the sources (also used by

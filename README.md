@@ -28,31 +28,27 @@ You still have things to do: switch the pumps on, synchronize the generators, op
 
 ## Install and run (Windows)
 
-1. Create a folder for the pilot (for example in Documents), then download `nucleares-pilot.exe` from the
-   [latest release](https://github.com/Bombeos/nucleares-pilot/releases/latest) and put it there.
-2. In Nucleares, load your game and start the web server from the in-game tablet (T key, Status tab,
+1. Download the setup:
+   **[nucleares-pilot-setup.exe](https://github.com/Bombeos/nucleares-pilot/releases/latest/download/nucleares-pilot-setup.exe)**.
+2. Run it. There is nothing else to install, and it does not ask for administrator rights. The setup is not
+   signed, so Windows may show a blue "Windows protected your PC" window: click **More info**, then
+   **Run anyway**.
+3. In Nucleares, load your game and start the web server from the in-game tablet (T key, Status tab,
    port 8785).
-3. Double-click `nucleares-pilot.exe`. The program is not signed, so Windows may show a warning the first
-   time you open it.
+4. Open **Nucleares Pilot** from the Start menu or the desktop.
 
-The settings and logs are saved in a `data` folder next to the program. When a new version is published, the
-pilot shows an update button at the top of its window: one click downloads it and restarts, and your settings
-are kept.
+When a new version is published, the pilot shows an update button at the top of its window: one click
+downloads it and restarts, and your settings are kept. You do not need the setup again.
 
-### Compile it yourself
-
-1. Install **Rust** from [rustup.rs](https://rustup.rs). If it offers to install the Visual Studio C++ tools,
-   accept: they are needed to compile.
-2. Download this repository: green **Code** button, then **Download ZIP**, and extract it.
-3. Double-click `lancer.bat`. The first run takes several minutes to compile.
-
-To watch the pilot work without the game, double-click `essai_faux_jeu.bat`: it compiles and starts a small
-simulated plant with the pilot connected to it.
+To remove it, use **Installed apps** in the Windows settings. It asks whether to delete your settings and logs
+too.
 
 ## Learn more
 
 The **[full guide](docs/GUIDE.md)** covers every system, the settings, the logs and how the code is
 organized. It is also available [in French](docs/GUIDE.fr.md).
+
+Want to change the code? The guide explains [how to compile the pilot](docs/GUIDE.md#compiling-the-pilot-yourself).
 
 Found a problem, or have an idea? Open an issue on this repository and describe what the plant was doing.
 The session log (`data/journaux/journal_<date>_<time>.jsonl.gz`) helps a lot.

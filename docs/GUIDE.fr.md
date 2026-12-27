@@ -26,23 +26,34 @@ Tableau de bord et pilote automatique pour le jeu **Nucleares** (mode chimique :
 
 1. Lance Nucleares, charge ta partie, et démarre le serveur web depuis la tablette du jeu
    (touche T, onglet Status, port 8785 par défaut).
-2. Double-clique sur `lancer.bat` : il compile le pilote si besoin, ouvre le tableau de bord puis
-   se ferme tout seul (s'il y a une erreur de compilation, il reste ouvert pour la montrer). Ou, dans
-   un terminal ouvert dans ce dossier :
-
-```powershell
-cargo run --release
-```
+2. Ouvre **Nucleares Pilot** depuis le menu Démarrer ou le bureau. Si tu travailles sur le code, voir
+   [Compiler le pilote soi-même](#compiler-le-pilote-soi-même).
 
 Le tableau de bord s'ouvre sans fenêtre console. Si le pilote ne peut pas démarrer ou s'il plante,
 une boîte de message le signale et le détail est noté, avec la date et l'heure, dans
 `data/erreurs.txt`.
 
+### Où le setup range le pilote
+
+Le setup (`nucleares-pilot-setup.exe`) installe le pilote pour ton compte Windows seulement, par défaut
+dans `%LOCALAPPDATA%\Programs\Nucleares Pilot`. Le dossier `data` dont parle ce guide est à l'intérieur.
+Le pilote y remplace son propre programme quand il se met à jour : le setup refuse donc les dossiers que
+Windows protège, comme Program Files.
+
+Relancer un setup plus récent par-dessus garde tes réglages. Si le pilote est ouvert, le setup te demande
+de le fermer d'abord : il ne le ferme jamais à ta place, car il conduit peut-être la centrale. La
+désinstallation (Paramètres de Windows, **Applications installées**) demande s'il faut aussi effacer
+`data` ; réponds Non pour retrouver tes réglages plus tard.
+
+Le programme marche aussi sans le setup : mets `nucleares-pilot.exe`, pris dans la
+[dernière version](https://github.com/Bombeos/nucleares-pilot/releases/latest), dans un dossier à lui. Il
+crée son dossier `data` à côté de lui et se met à jour de la même façon.
+
 ## Mettre à jour le pilote
 
 Le pilote ouvert affiche un bandeau avec un bouton **« Mettre à jour »** :
 
-- **programme téléchargé** (`nucleares-pilot.exe`) : quand une version plus récente est publiée sur
+- **programme installé ou téléchargé** (`nucleares-pilot.exe`) : quand une version plus récente est publiée sur
   GitHub. Il regarde au lancement, puis toutes les 10 minutes ;
 - **pilote compilé avec `lancer.bat`** : quand le code du dossier change (il attend 10 s sans
   changement, pour laisser arriver tous les fichiers). Il ne regarde pas GitHub : récupère d'abord le
@@ -79,12 +90,15 @@ jour suivante. Avec `essai_faux_jeu.bat`, une mise à jour arrête le faux jeu :
 
 ### Publier une nouvelle version
 
-Envoyer du code sur la branche `main` suffit : GitHub lance les tests, compile le programme et publie la
-version suivante (`.github/workflows/release.yml`). Si un test échoue, rien n'est publié. La première
+Envoyer du code sur la branche `main` suffit : GitHub lance les tests, compile le programme, fabrique le
+setup, l'essaie (installation, lancement, désinstallation) et publie la version suivante
+(`.github/workflows/release.yml`). Si quelque chose échoue, rien n'est publié. La première
 ligne de chaque commit devient une ligne des nouveautés affichées aux joueurs. Le programme publié range
 ses données dans le dossier `data`, à côté de lui.
 
 ## Essayer sans risque avec le faux jeu
+
+Il faut le code source et Rust : voir [Compiler le pilote soi-même](#compiler-le-pilote-soi-même).
 
 Avec ta vraie partie, le mode ESSAI suffit pour voir ce que ferait le pilote. Pour le voir
 vraiment agir sans risque, double-clique sur `essai_faux_jeu.bat` : il lance une petite centrale
@@ -762,6 +776,22 @@ pendant 10 s le rythme auquel le jeu change ses valeurs. Le rapport est écrit d
   durée du calcul du pilote et commandes en attente. La case « Jeu », en haut de la fenêtre, montre ×1, ×2, ×3
   ou « pause ».
 
+## Compiler le pilote soi-même
+
+Utile seulement pour changer le code, ou pour le faux jeu.
+
+1. Installe **Rust** depuis [rustup.rs](https://rustup.rs). S'il te propose les outils C++ de Visual
+   Studio, accepte : ils sont nécessaires pour compiler.
+2. Télécharge le dépôt : bouton vert **Code**, puis **Download ZIP**, et décompresse-le (ou utilise
+   `git clone`).
+3. Double-clique sur `lancer.bat` : il compile le pilote si besoin, ouvre le tableau de bord puis se
+   ferme tout seul (s'il y a une erreur de compilation, il reste ouvert pour la montrer). La première
+   fois, la compilation prend plusieurs minutes. Ou, dans un terminal ouvert dans ce dossier :
+
+```powershell
+cargo run --release
+```
+
 ## Tests
 
 ```powershell
@@ -809,6 +839,7 @@ cargo test --release -- --ignored --nocapture taille_du_journal
 ## Organisation du code
 
 ```
+installer/             le setup : script Inno Setup (nucleares-pilot.iss), icône et images (dessinées par images.py)
 src/
   main.rs              point d'entrée (fenêtre sans console, mode --dump ou --mesure, data/erreurs.txt)
   update/              mise à jour en un clic : versions publiées sur GitHub, empreinte des sources (aussi
