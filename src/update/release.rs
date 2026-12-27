@@ -1,8 +1,9 @@
 //! Nouvelle version publiée sur GitHub : la trouver, la télécharger et la mettre en place.
 //!
 //! À chaque envoi de code sur GitHub, `.github/workflows/release.yml` compile le pilote et publie une
-//! version : une étiquette `v0.1.12` et un fichier [`ASSET`]. Le programme publié connaît son numéro
-//! ([`super::RELEASE`]) et le compare à celui de la dernière version.
+//! version : une étiquette `v0.1.12`, le setup pour les joueurs, et le programme seul sous le nom
+//! [`ASSET`], pour les mises à jour. Le programme publié connaît son numéro ([`super::RELEASE`]) et le
+//! compare à celui de la dernière version.
 //!
 //! Le fichier téléchargé ne remplace le programme en marche que si son empreinte SHA-256 est celle que
 //! donne GitHub et s'il répond à `--version` par le bon numéro.
@@ -29,8 +30,9 @@ const LATEST_API: &str = match option_env!("NUCLEARES_RELEASE_API") {
     Some(url) => url,
     None => "https://api.github.com/repos/Bombeos/nucleares-pilot/releases/latest",
 };
-/// Nom du programme dans chaque version publiée.
-const ASSET: &str = "nucleares-pilot.exe";
+/// Nom du programme dans chaque version publiée. Pas « .exe » : sur la page de la version, un joueur ne
+/// peut pas le prendre pour le setup.
+const ASSET: &str = "update.bin";
 
 /// Temps laissé à GitHub pour répondre, ou pour envoyer la suite du fichier.
 const TIMEOUT: Duration = Duration::from_secs(30);

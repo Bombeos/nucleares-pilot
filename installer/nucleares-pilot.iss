@@ -43,7 +43,7 @@ CloseApplications=no
 
 SourceDir=..
 OutputDir=target\setup
-OutputBaseFilename=nucleares-pilot-setup
+OutputBaseFilename=nucleares-pilot-setup-{#Version}
 Compression=lzma2/max
 SolidCompression=yes
 

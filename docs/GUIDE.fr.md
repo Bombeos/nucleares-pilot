@@ -20,7 +20,7 @@ Tableau de bord et pilote automatique pour le jeu **Nucleares** (mode chimique :
 | + | Capacité de la centrale déduite du jeu (alternateurs, circuits, bancs, volumes des cuves) : réglages en % de cette capacité, du début à la fin de la partie | **fait, testé sur le faux jeu, à valider dans le vrai jeu** |
 | + | Prévision du xénon : jusqu'où il monte, dans combien de temps, si les barres suffiront ou s'il faudra filtrer du bore | **fait, vérifié sur un journal du 22/12, à essayer dans le vrai jeu** |
 | + | Mise à jour en un clic : le pilote voit que son code a changé, se recompile et redémarre avec les mêmes modes | **fait, testé sur le faux jeu, à essayer en vrai** |
-| + | Mise à jour depuis GitHub : le programme téléchargé voit qu'une nouvelle version est publiée, la télécharge et redémarre avec les mêmes modes | **fait, testé avec un faux GitHub, à essayer en vrai** |
+| + | Mise à jour depuis GitHub : le pilote installé voit qu'une nouvelle version est publiée, la télécharge et redémarre avec les mêmes modes | **fait, essayé en vrai avec le faux jeu** |
 
 ## Lancer le programme
 
@@ -35,7 +35,7 @@ une boîte de message le signale et le détail est noté, avec la date et l'heur
 
 ### Où le setup range le pilote
 
-Le setup (`nucleares-pilot-setup.exe`) installe le pilote pour ton compte Windows seulement, par défaut
+Le setup (`nucleares-pilot-setup-0.1.3.exe`, avec le numéro de la version) installe le pilote pour ton compte Windows seulement, par défaut
 dans `%LOCALAPPDATA%\Programs\Nucleares Pilot`. Le dossier `data` dont parle ce guide est à l'intérieur.
 Le pilote y remplace son propre programme quand il se met à jour : le setup refuse donc les dossiers que
 Windows protège, comme Program Files.
@@ -45,16 +45,12 @@ de le fermer d'abord : il ne le ferme jamais à ta place, car il conduit peut-ê
 désinstallation (Paramètres de Windows, **Applications installées**) demande s'il faut aussi effacer
 `data` ; réponds Non pour retrouver tes réglages plus tard.
 
-Le programme marche aussi sans le setup : mets `nucleares-pilot.exe`, pris dans la
-[dernière version](https://github.com/Bombeos/nucleares-pilot/releases/latest), dans un dossier à lui. Il
-crée son dossier `data` à côté de lui et se met à jour de la même façon.
-
 ## Mettre à jour le pilote
 
 Le pilote ouvert affiche un bandeau avec un bouton **« Mettre à jour »** :
 
-- **programme installé ou téléchargé** (`nucleares-pilot.exe`) : quand une version plus récente est publiée sur
-  GitHub. Il regarde au lancement, puis toutes les 10 minutes ;
+- **pilote installé** : quand une version plus récente est publiée sur GitHub. Il regarde au lancement,
+  puis toutes les 10 minutes ;
 - **pilote compilé avec `lancer.bat`** : quand le code du dossier change (il attend 10 s sans
   changement, pour laisser arriver tous les fichiers). Il ne regarde pas GitHub : récupère d'abord le
   nouveau code (`git pull`).
@@ -95,6 +91,13 @@ setup, l'essaie (installation, lancement, désinstallation) et publie la version
 (`.github/workflows/release.yml`). Si quelque chose échoue, rien n'est publié. La première
 ligne de chaque commit devient une ligne des nouveautés affichées aux joueurs. Le programme publié range
 ses données dans le dossier `data`, à côté de lui.
+
+Une version contient deux fichiers : le setup, pour les joueurs, et `update.bin`, le programme seul, que les
+pilotes installés téléchargent pour se mettre à jour.
+
+Chaque version augmente le dernier chiffre : 0.1.1, 0.1.2, 0.1.3… Pour une grosse nouveauté, mets la
+version à `0.2.0` dans `Cargo.toml` et lance `cargo check` (il met `Cargo.lock` à jour) avant l'envoi : les
+suivantes seront 0.2.1, 0.2.2…
 
 ## Essayer sans risque avec le faux jeu
 

@@ -35,7 +35,7 @@ manuelles.
 ## Installer et lancer (Windows)
 
 1. Télécharge le programme d'installation :
-   **[nucleares-pilot-setup.exe](https://github.com/Bombeos/nucleares-pilot/releases/latest/download/nucleares-pilot-setup.exe)**.
+   **nucleares-pilot-setup** dans la **[dernière version](https://github.com/Bombeos/nucleares-pilot/releases/latest)**.
 2. Lance-le. Il n'y a rien d'autre à installer, et il ne demande pas les droits d'administrateur. Il n'est pas
    signé : Windows peut afficher une fenêtre bleue « Windows a protégé votre ordinateur ». Clique alors sur
    **Informations complémentaires**, puis sur **Exécuter quand même**.

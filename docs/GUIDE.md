@@ -19,7 +19,7 @@ A dashboard and autopilot for the game **Nucleares** (chemistry mode: boron + xe
 | + | Plant capacity worked out from the game (generators, loops, banks, tank volumes): settings in % of that capacity, from the start to the end of a game | **done, tested on the mock game, to be confirmed in the real game** |
 | + | Xenon forecast: how high it climbs, how soon, and whether the rods will be enough or boron will have to be filtered out | **done, checked against a log from December 22, to be tried in the real game** |
 | + | One-click update: the pilot sees that its code has changed, recompiles itself and restarts in the same modes | **done, tested on the mock game, to be tried for real** |
-| + | Update from GitHub: the downloaded program sees that a new version has been published, downloads it and restarts in the same modes | **done, tested with a mock GitHub, to be tried for real** |
+| + | Update from GitHub: the installed pilot sees that a new version has been published, downloads it and restarts in the same modes | **done, tried for real with the mock game** |
 
 ## Starting the program
 
@@ -33,7 +33,7 @@ and the details are saved, with the date and time, in `data/erreurs.txt`.
 
 ### Where the setup puts things
 
-The setup (`nucleares-pilot-setup.exe`) installs the pilot for your Windows account only, by default in
+The setup (`nucleares-pilot-setup-0.1.3.exe`, with the number of the version) installs the pilot for your Windows account only, by default in
 `%LOCALAPPDATA%\Programs\Nucleares Pilot`. The `data` folder mentioned throughout this guide is inside it. The
 pilot replaces its own program there when it updates, so the setup refuses the folders that Windows protects, such as
 Program Files.
@@ -42,16 +42,11 @@ Running a newer setup over an existing installation keeps your settings. If the 
 close it first: it never closes it for you, as it may be running the plant. Uninstalling (Windows settings,
 **Installed apps**) asks whether to delete `data` too; answer No to find your settings again later.
 
-The program also works without the setup: put `nucleares-pilot.exe`, from the
-[latest release](https://github.com/Bombeos/nucleares-pilot/releases/latest), in a folder of its own. It creates its
-`data` folder next to it and updates itself in the same way.
-
 ## Updating the pilot
 
 The running pilot shows a banner with an **"Update"** button:
 
-- **installed or downloaded program** (`nucleares-pilot.exe`): when a newer version is published on GitHub. It checks when it
-  starts, then every 10 minutes;
+- **installed pilot**: when a newer version is published on GitHub. It checks when it starts, then every 10 minutes;
 - **pilot compiled with `lancer.bat`**: when the code in the folder changes (it waits for 10 s without changes, so
   that all the files have time to arrive). It does not look at GitHub: get the new code first (`git pull`).
 
@@ -89,6 +84,12 @@ Pushing code to the `main` branch is enough: GitHub runs the tests, compiles the
 nothing is published. The first line of each commit becomes a line
 in the release notes shown to players, so write it in English. The published program keeps its data in the `data`
 folder, next to it.
+
+A version contains two files: the setup, for players, and `update.bin`, the program alone, which installed pilots
+download to update themselves.
+
+Each version adds one to the last number: 0.1.1, 0.1.2, 0.1.3… For a big update, set the version to `0.2.0` in
+`Cargo.toml` and run `cargo check` (it updates `Cargo.lock`) before pushing: the next ones will be 0.2.1, 0.2.2…
 
 ## Trying it safely with the mock game
 

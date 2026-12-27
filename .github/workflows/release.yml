@@ -1,9 +1,13 @@
 # Publishes a new version of the pilot each time code is pushed to main.
 #
-# Version numbers start with the first two digits of the one in Cargo.toml and end with this workflow's
-# run number: 0.1.1, 0.1.2, 0.1.3… The number is built into the program (NUCLEARES_RELEASE). Installed
-# pilots look for the file "nucleares-pilot.exe" in the latest release (src/update/release.rs), so that
-# name and the tag format (v0.1.12) must not change. A release may contain other files as well.
+# Each version adds one to the last number of the previous one: 0.1.1, 0.1.2, 0.1.3… For a big update, set
+# the version to 0.2.0 in Cargo.toml (then run "cargo check", which copies it to Cargo.lock): that version
+# is published as 0.2.0, and the next ones are 0.2.1, 0.2.2… Never go back to a lower number, players would
+# not get the update.
+#
+# A release contains two files: the setup, for players, and "update.bin", the program alone, which installed
+# pilots download to update themselves (src/update/release.rs). That name and the tag format (v0.1.12) must
+# not change. The number is built into the program (NUCLEARES_RELEASE).
 #
 # If a test fails, nothing is published and players keep their current version.
 name: Release
@@ -47,7 +51,11 @@ jobs:
         run: |
           base=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\..*"$/\1/p' Cargo.toml | head -1)
           test -n "$base"
-          echo "NUCLEARES_RELEASE=$base.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          # Highest version already published with these first two numbers, if any.
+          last=$(git tag --list "v$base.*" | sed "s/^v$base\.//" | grep -xE '[0-9]+' | sort -n | tail -1 || true)
+          version="$base.$(( ${last:--1} + 1 ))"
+          echo "Version $version"
+          echo "NUCLEARES_RELEASE=$version" >> "$GITHUB_ENV"
 
       - name: Test
         run: cargo test --release --locked
@@ -55,11 +63,11 @@ jobs:
       - name: Build
         run: |
           cargo build --release --locked --bin nucleares-pilot
+          test "$(target/release/nucleares-pilot.exe --version | tr -d '\r')" = "$NUCLEARES_RELEASE"
           mkdir dist
-          cp target/release/nucleares-pilot.exe dist/
-          test "$(dist/nucleares-pilot.exe --version | tr -d '\r')" = "$NUCLEARES_RELEASE"
+          cp target/release/nucleares-pilot.exe dist/update.bin
 
-      # The README links to "nucleares-pilot-setup.exe" in the latest release: do not rename it.
+      # Makes dist\nucleares-pilot-setup-0.1.12.exe.
       - name: Setup
         shell: pwsh
         run: |
@@ -71,7 +79,7 @@ jobs:
         run: |
           $app = "$env:RUNNER_TEMP\Nucleares Pilot"
           $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-          $setup = Start-Process dist\nucleares-pilot-setup.exe ($silent + "/DIR=`"$app`"") -Wait -PassThru
+          $setup = Start-Process "dist\nucleares-pilot-setup-$env:NUCLEARES_RELEASE.exe" ($silent + "/DIR=`"$app`"") -Wait -PassThru
           if ($setup.ExitCode) { throw "The setup failed ($($setup.ExitCode))" }
           $version = (& "$app\nucleares-pilot.exe" --version | Out-String).Trim()
           if ($version -ne $env:NUCLEARES_RELEASE) { throw "The installed program says it is version '$version'" }
@@ -83,6 +91,8 @@ jobs:
         run: |
           previous=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
           {
+            echo "**To install the pilot, download \`nucleares-pilot-setup-$NUCLEARES_RELEASE.exe\`.** The other file, \`update.bin\`, is only used by automatic updates."
+            echo
             if [ -n "$previous" ]; then
               echo "Changes since $previous:"
               echo
@@ -90,8 +100,6 @@ jobs:
             else
               echo "First downloadable version."
             fi
-            echo
-            echo "New here? Download and run **nucleares-pilot-setup.exe**."
             echo
             echo "Already have the pilot? Click the update button in the banner at the top of its window."
           } > notes.md

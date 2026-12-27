@@ -32,7 +32,7 @@ You still have things to do: switch the pumps on, synchronize the generators, op
 ## Install and run (Windows)
 
 1. Download the setup:
-   **[nucleares-pilot-setup.exe](https://github.com/Bombeos/nucleares-pilot/releases/latest/download/nucleares-pilot-setup.exe)**.
+   **nucleares-pilot-setup** from the **[latest version](https://github.com/Bombeos/nucleares-pilot/releases/latest)**.
 2. Run it. There is nothing else to install, and it does not ask for administrator rights. The setup is not
    signed, so Windows may show a blue "Windows protected your PC" window: click **More info**, then
    **Run anyway**.
