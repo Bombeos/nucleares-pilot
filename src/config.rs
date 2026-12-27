@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::update::Resume;
+use crate::update::{RELEASE, Resume};
 
 /// Port par défaut du serveur web du jeu.
 pub const DEFAULT_PORT: u16 = 8785;
@@ -27,6 +27,8 @@ pub enum RunMode {
     Measure,
     /// Écrit l'empreinte des sources de ce programme et quitte (contrôle après une compilation).
     Fingerprint,
+    /// Écrit la version de ce programme et quitte (contrôle après un téléchargement).
+    Version,
     /// Affiche l'aide de la ligne de commande.
     Help,
 }
@@ -64,6 +66,11 @@ impl Config {
     /// Lit la configuration depuis `NUCLEARES_URL` puis depuis les arguments de la ligne de commande.
     pub fn from_env_and_args() -> Result<(Self, RunMode), String> {
         let mut config = Self::default();
+        if RELEASE.is_some()
+            && let Some(data_dir) = data_beside_program()
+        {
+            config.data_dir = data_dir;
+        }
         let mut mode = RunMode::Gui;
 
         if let Ok(url) = std::env::var("NUCLEARES_URL")
@@ -78,6 +85,7 @@ impl Config {
                 "--dump" => mode = RunMode::Dump,
                 "--mesure" => mode = RunMode::Measure,
                 "--empreinte" => mode = RunMode::Fingerprint,
+                "--version" => mode = RunMode::Version,
                 "-h" | "--help" => mode = RunMode::Help,
                 "--url" => {
                     let url = args.next().ok_or("--url attend une adresse, ex. http://localhost:8785")?;
@@ -124,6 +132,12 @@ impl Config {
     }
 }
 
+/// Programme publié : ses données sont dans `data`, à côté de lui, d'où qu'il soit lancé (raccourci,
+/// menu Démarrer…). Compilé depuis le dossier du projet, il garde le `data` de ce dossier.
+fn data_beside_program() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join("data"))
+}
+
 /// Ajoute `http://` et le `/` final si besoin : « localhost:8785 » devient « http://localhost:8785/ ».
 pub fn normalize_url(input: &str) -> String {
     let mut url = input.trim().to_string();
@@ -149,7 +163,8 @@ Options :
   --port <PORT>       Raccourci pour http://localhost:<PORT>/
   --interval-ms <MS>  Intervalle entre deux lectures à vitesse x1 (défaut : 100 ms, minimum 20 ms) ;
                       divisé par la vitesse du jeu en x2, x3 (jamais sous 40 ms)
-  --data-dir <DOSSIER> Dossier des fichiers enregistrés (défaut : data)
+  --data-dir <DOSSIER> Dossier des fichiers enregistrés (défaut : data, à côté du programme)
+  --version           Écrit la version de ce programme et quitte
   --empreinte         Écrit l'empreinte du code dont vient ce programme et quitte
   --reprise <JSON>    Ajoutée par le bouton « Mettre à jour » quand il relance le pilote
   -h, --help          Affiche cette aide

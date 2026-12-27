@@ -10,13 +10,16 @@ default-run = "nucleares-pilot"
 [dependencies]
 # Interface graphique (egui) et sa fenêtre native.
 eframe = "0.38.1"
-# Client HTTP bloquant, utilisé dans un thread dédié. Sans TLS : le jeu ne parle qu'en HTTP local.
-reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "query"] }
+# Client HTTP bloquant, utilisé dans des threads dédiés. Le jeu ne parle qu'en HTTP local ; le TLS (celui
+# de Windows, rien à compiler en C) sert à chercher les nouvelles versions sur GitHub.
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "query", "native-tls"] }
 # Lecture et écriture du JSON renvoyé par le jeu.
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Compression gzip du journal complet (data/journaux/journal_*.jsonl.gz).
 flate2 = "1.1.11"
+# Empreinte SHA-256 des nouvelles versions téléchargées, comparée à celle donnée par GitHub.
+sha2 = "0.11.3"
 
 # En mode debug, on optimise les dépendances (egui) pour garder une interface fluide.
 [profile.dev.package."*"]

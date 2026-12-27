@@ -5,9 +5,9 @@ use std::time::SystemTime;
 use eframe::egui::{self, Color32, RichText};
 
 use super::theme;
-use crate::update::UpdateState;
+use crate::update::{RELEASE, UpdateState, release};
 
-/// Hauteur maximale du texte de l'erreur de compilation, au-delà il défile (px).
+/// Hauteur maximale du texte de l'erreur, au-delà il défile (px).
 const ERROR_HEIGHT: f32 = 260.0;
 
 /// Ce que le joueur a demandé dans le bandeau.
@@ -16,6 +16,8 @@ pub enum Action {
     Update,
     RestartNow,
     DismissNotice,
+    /// Ouvrir une page dans le navigateur.
+    OpenPage(&'static str),
 }
 
 /// Vrai s'il y a quelque chose à afficher.
@@ -37,6 +39,21 @@ pub fn banner(ui: &mut egui::Ui, state: &UpdateState, blocker: Option<&str>, not
     }
     match state {
         UpdateState::Unknown | UpdateState::UpToDate => {}
+        UpdateState::Published { version } => frame(ui, theme::AMBER, |ui| {
+            if ui.add(button("Mettre à jour")).clicked() {
+                action = Some(Action::Update);
+            }
+            if ui.button("Voir les nouveautés").clicked() {
+                action = Some(Action::OpenPage(release::LATEST_PAGE));
+            }
+            ui.label(strong(format!("La version {version} est sortie.")));
+            ui.label(RichText::new("Le pilote continue pendant le téléchargement, puis redémarre avec les mêmes modes.").color(theme::SOFT));
+        }),
+        UpdateState::Downloading { version, percent } => frame(ui, theme::BLUE, |ui| {
+            ui.spinner();
+            ui.label(strong(format!("Téléchargement de la version {version}… {percent} %.")));
+            ui.label(RichText::new("Le pilote continue de conduire la centrale.").color(theme::SOFT));
+        }),
         UpdateState::Arriving => frame(ui, theme::MUTED, |ui| {
             ui.spinner();
             ui.label(strong("Le code du pilote est en train de changer…"));
@@ -53,7 +70,7 @@ pub fn banner(ui: &mut egui::Ui, state: &UpdateState, blocker: Option<&str>, not
             ui.label(strong(format!("Compilation de la nouvelle version… {} s.", since.elapsed().as_secs())));
             ui.label(RichText::new("Le pilote continue de conduire la centrale.").color(theme::SOFT));
         }),
-        UpdateState::Compiled { .. } => frame(ui, theme::BLUE, |ui| match blocker {
+        UpdateState::Ready { .. } => frame(ui, theme::BLUE, |ui| match blocker {
             Some(alert) => {
                 if ui.add(button("Redémarrer maintenant")).clicked() {
                     action = Some(Action::RestartNow);
@@ -68,6 +85,9 @@ pub fn banner(ui: &mut egui::Ui, state: &UpdateState, blocker: Option<&str>, not
         UpdateState::Failed { message, detail } => frame(ui, theme::RED, |ui| {
             if ui.button("Réessayer").clicked() {
                 action = Some(Action::Update);
+            }
+            if RELEASE.is_some() && ui.button("Télécharger à la main").clicked() {
+                action = Some(Action::OpenPage(release::LATEST_PAGE));
             }
             if ui.button("Copier l'erreur").clicked() {
                 ui.ctx().copy_text(detail.clone());

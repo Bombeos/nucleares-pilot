@@ -5,6 +5,7 @@
 //! arrière-plan : si le nouveau s'arrête sur une erreur, il relance l'ancienne version à sa place.
 
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -93,8 +94,18 @@ impl Relaunch {
             }
         };
         log(&format!("La nouvelle version du pilote n'a pas démarré ({why}) : l'ancienne est relancée."));
+        self.restore();
         let resume = Resume { rolled_back: true, ..self.resume.clone() };
         self.spawn(&self.previous, &resume).map(|_| ())
+    }
+
+    /// Remet l'ancienne version sous le nom habituel : le prochain lancement ne retombe pas sur celle qui
+    /// ne démarre pas.
+    fn restore(&self) {
+        if self.exe != self.previous {
+            // Effacé d'abord : cargo donne deux noms au même fichier, écrire dedans changerait les deux.
+            let _ = fs::remove_file(&self.exe).and_then(|()| fs::copy(&self.previous, &self.exe));
+        }
     }
 
     fn spawn(&self, exe: &Path, resume: &Resume) -> Result<std::process::Child, String> {
@@ -111,6 +122,23 @@ impl Relaunch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn une_version_qui_ne_demarre_pas_laisse_sa_place_a_l_ancienne() {
+        let dir = std::env::temp_dir().join(format!("pilote-relais-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (exe, previous) = (dir.join("pilote.exe"), dir.join("pilote-ancien.exe"));
+        // Ni l'un ni l'autre n'est un programme : aucun ne se lance.
+        fs::write(&exe, "nouveau").unwrap();
+        fs::write(&previous, "ancien").unwrap();
+        let resume = Resume::new(Handover::default(), None);
+        let relaunch = Relaunch { exe: exe.clone(), previous, args: Vec::new(), resume };
+        let noted = std::cell::RefCell::new(String::new());
+        assert!(relaunch.run(|message| noted.borrow_mut().push_str(message)).is_err());
+        assert!(noted.borrow().contains("n'a pas démarré"), "{}", noted.borrow());
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "ancien");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn une_reprise_recente_est_relue_une_vieille_est_ignoree() {

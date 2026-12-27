@@ -1,0 +1,83 @@
+# Publishes a new version of the pilot each time code is pushed to main.
+#
+# Version numbers start with the first two digits of the one in Cargo.toml and end with this workflow's
+# run number: 0.1.1, 0.1.2, 0.1.3… The number is built into the program (NUCLEARES_RELEASE). Installed
+# pilots look for the file "nucleares-pilot.exe" in the latest release (src/update/release.rs), so that
+# name and the tag format (v0.1.12) must not change. A release may contain other files as well.
+#
+# If a test fails, nothing is published and players keep their current version.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    # Only what changes the program: editing the docs does not make a new version.
+    paths: ["src/**", "tests/**", "Cargo.toml", "Cargo.lock", "build.rs", ".github/workflows/release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One release at a time, in order.
+concurrency:
+  group: release
+
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # C runtime built into the program: players have nothing else to install.
+      RUSTFLAGS: -C target-feature=+crt-static
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full history: the release notes list the changes since the previous version.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Update Rust
+        run: rustup update stable --no-self-update && rustup default stable && rustc --version
+
+      - name: Version number
+        run: |
+          base=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\..*"$/\1/p' Cargo.toml | head -1)
+          test -n "$base"
+          echo "NUCLEARES_RELEASE=$base.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build
+        run: |
+          cargo build --release --locked --bin nucleares-pilot
+          mkdir dist
+          cp target/release/nucleares-pilot.exe dist/
+          test "$(dist/nucleares-pilot.exe --version | tr -d '\r')" = "$NUCLEARES_RELEASE"
+
+      - name: Release notes
+        run: |
+          previous=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+          {
+            if [ -n "$previous" ]; then
+              echo "Changes since $previous:"
+              echo
+              git log --no-merges --format='- %s' "$previous..HEAD"
+            else
+              echo "First downloadable version."
+            fi
+            echo
+            echo "Already have the pilot? Click the update button in the banner at the top of its window."
+          } > notes.md
+          cat notes.md
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$NUCLEARES_RELEASE" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Nucleares Pilot $NUCLEARES_RELEASE" --notes-file notes.md --latest

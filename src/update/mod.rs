@@ -1,17 +1,24 @@
-//! Mise à jour du pilote en un clic : il voit que son code a changé, se recompile et redémarre.
+//! Mise à jour du pilote en un clic. Selon d'où vient le programme :
 //!
+//! - version publiée sur GitHub (`nucleares-pilot.exe` téléchargé) : il regarde toutes les
+//!   [`RELEASE_CHECK_INTERVAL`] si une version plus récente est publiée, la télécharge et redémarre ;
+//! - compilé depuis le dossier du projet (`lancer.bat`) : il voit que le code du dossier a changé, se
+//!   recompile et redémarre.
+//!
+//! - [`release`]     : versions publiées sur GitHub ;
 //! - [`fingerprint`] : empreinte des sources, gravée dans le programme à la compilation (`build.rs`) ;
 //! - [`compile`]     : compilation par `cargo`, à côté du programme en marche ;
 //! - [`relaunch`]    : relais entre l'ancien programme et le nouveau.
 //!
-//! Déroulement : le thread « mise_a_jour » compare toutes les [`CHECK_INTERVAL`] les sources du dossier
-//! à celles du programme en marche. Au clic, il compile **pendant que le pilote continue de conduire la
-//! centrale** : une compilation ratée ne change donc rien pour elle. Une fois le nouveau programme
-//! compilé et essayé (`--empreinte`), l'interface se ferme et le lance (voir `ui/app.rs`).
+//! Déroulement : le thread « mise_a_jour » surveille GitHub ou les sources du dossier. Au clic, il
+//! télécharge ou compile **pendant que le pilote continue de conduire la centrale** : une mise à jour
+//! ratée ne change donc rien pour elle. Une fois le nouveau programme essayé (`--version` ou
+//! `--empreinte`), l'interface se ferme et le lance (voir `ui/app.rs`).
 
 pub mod compile;
 pub mod fingerprint;
 pub mod relaunch;
+pub mod release;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -22,31 +29,42 @@ use std::time::{Duration, Instant, SystemTime};
 use compile::Project;
 use fingerprint::Source;
 pub use relaunch::{Relaunch, Resume, WindowPlace};
+use release::{Channel, Release, Version};
 
 /// Empreinte des sources de ce programme.
 pub const BUILT_FROM: &str = env!("NUCLEARES_SOURCES");
 
+/// Numéro de ce programme s'il a été publié sur GitHub (gravé par `.github/workflows/release.yml`).
+pub const RELEASE: Option<&str> = option_env!("NUCLEARES_RELEASE");
+/// Réponse à `--version` d'un programme qui n'a pas été publié.
+pub const LOCAL_BUILD: &str = "compilé sur ce PC";
+
+/// Intervalle entre deux questions à GitHub (qui en accepte 60 par heure et par connexion Internet).
+const RELEASE_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// Intervalle entre deux vérifications des sources (dates et tailles ; le contenu n'est relu que si
 /// elles ont bougé).
 const CHECK_INTERVAL: Duration = Duration::from_secs(3);
 /// Calme demandé avant de proposer la mise à jour : une livraison dépose plusieurs fichiers.
 const SETTLE: Duration = Duration::from_secs(10);
-/// Sortie complète de la dernière compilation, dans le dossier de données.
+/// Compte rendu de la dernière mise à jour, dans le dossier de données.
 pub const LOG_FILE: &str = "mise_a_jour.txt";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UpdateState {
-    /// Pas encore vérifié, ou pas de sources à côté du programme : rien à proposer.
+    /// Pas encore vérifié, GitHub injoignable, ou pas de sources à côté du programme : rien à proposer.
     Unknown,
     UpToDate,
+    /// Une version plus récente est publiée sur GitHub.
+    Published { version: Version },
+    Downloading { version: Version, percent: u8 },
     /// Des fichiers sont en train de changer.
     Arriving,
     /// Le code a changé (date du fichier le plus récent).
     Changed { modified: SystemTime },
     Compiling { since: Instant },
-    /// Compilé et essayé : reste à redémarrer sur ce programme. `previous` : celui qui tourne.
-    Compiled { exe: PathBuf, previous: PathBuf },
-    /// La compilation a échoué, le programme en marche continue.
+    /// Prêt et essayé : reste à redémarrer sur ce programme. `previous` : celui qui tourne.
+    Ready { exe: PathBuf, previous: PathBuf },
+    /// La compilation ou le téléchargement a échoué, le programme en marche continue.
     Failed { message: String, detail: String },
 }
 
@@ -89,15 +107,21 @@ pub struct Updater {
 }
 
 impl Updater {
-    /// Démarre la surveillance des sources. `notify` est appelé à chaque changement d'état.
+    /// Démarre la surveillance de GitHub ou des sources. `notify` est appelé à chaque changement d'état.
     pub fn spawn(data_dir: PathBuf, notify: impl Fn() + Send + 'static) -> Self {
         let state = Arc::new(Mutex::new(UpdateState::Unknown));
         let (orders, inbox) = mpsc::channel();
-        if let Some(project) = Project::of_this_program() {
-            let worker = Worker { project, data_dir, watch: Watch::new(BUILT_FROM), state: Arc::clone(&state), notify };
-            // Sans ce thread, il n'y a pas de bouton « Mettre à jour » : le reste du pilote marche.
-            let _ = thread::Builder::new().name("mise_a_jour".into()).spawn(move || worker.run(&inbox));
-        }
+        let board = Board { state: Arc::clone(&state), log: data_dir.join(LOG_FILE), notify };
+        // Sans ce thread, il n'y a pas de bouton « Mettre à jour » : le reste du pilote marche.
+        let _ = thread::Builder::new().name("mise_a_jour".into()).spawn(move || {
+            if RELEASE.is_some() {
+                if let Some(channel) = Channel::of_this_program() {
+                    Follower { channel, latest: None, board }.run(&inbox);
+                }
+            } else if let Some(project) = Project::of_this_program() {
+                Worker { project, watch: Watch::new(BUILT_FROM), board }.run(&inbox);
+            }
+        });
         Self { state, orders }
     }
 
@@ -105,18 +129,110 @@ impl Updater {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Lance la compilation (sans effet si elle est déjà en cours).
+    /// Lance la mise à jour (sans effet si elle est déjà en cours).
     pub fn start(&self) {
         let _ = self.orders.send(());
     }
 }
 
+/// Ce que le thread montre à l'interface, et son compte rendu.
+struct Board<N> {
+    state: Arc<Mutex<UpdateState>>,
+    log: PathBuf,
+    notify: N,
+}
+
+impl<N: Fn()> Board<N> {
+    fn get(&self) -> UpdateState {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set(&self, new: UpdateState) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if *state != new {
+            *state = new;
+            drop(state);
+            (self.notify)();
+        }
+    }
+
+    fn write_log(&self, text: &str) {
+        let _ = self.log.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&self.log, text));
+    }
+}
+
+/// Programme publié : suit les versions de GitHub.
+struct Follower<N> {
+    channel: Channel,
+    /// Version plus récente que ce programme, une fois trouvée.
+    latest: Option<Release>,
+    board: Board<N>,
+}
+
+impl<N: Fn()> Follower<N> {
+    fn run(mut self, orders: &Receiver<()>) {
+        self.channel.clean();
+        self.check();
+        loop {
+            match orders.recv_timeout(RELEASE_CHECK_INTERVAL) {
+                Ok(()) => {
+                    self.update();
+                    // Clics arrivés pendant le téléchargement.
+                    while orders.try_recv().is_ok() {}
+                }
+                Err(RecvTimeoutError::Timeout) => self.check(),
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    /// GitHub injoignable : rien ne change à l'écran, on redemandera.
+    fn check(&mut self) {
+        if matches!(self.board.get(), UpdateState::Ready { .. }) {
+            return;
+        }
+        match self.channel.newer() {
+            Ok(None) => {
+                self.latest = None;
+                self.board.set(UpdateState::UpToDate);
+            }
+            // L'erreur reste affichée tant qu'une autre version n'est pas publiée.
+            Ok(found) if found == self.latest && matches!(self.board.get(), UpdateState::Failed { .. }) => {}
+            Ok(Some(release)) => {
+                self.board.set(UpdateState::Published { version: release.version });
+                self.latest = Some(release);
+            }
+            Err(error) => self.board.write_log(&format!("Recherche d'une nouvelle version sur GitHub : {error}.\n")),
+        }
+    }
+
+    fn update(&mut self) {
+        // Une version encore plus récente a pu sortir depuis la dernière vérification.
+        if let Ok(Some(release)) = self.channel.newer() {
+            self.latest = Some(release);
+        }
+        let Some(release) = self.latest.clone() else { return };
+        let version = release.version;
+        self.board.set(UpdateState::Downloading { version, percent: 0 });
+        let board = &self.board;
+        let result = self.channel.install(&release, |percent| board.set(UpdateState::Downloading { version, percent }));
+        let detail = match &result {
+            Ok(_) => format!("Version {version} téléchargée, vérifiée et mise en place.\n"),
+            Err(message) => format!("Version {version} : {message}\nÀ télécharger à la main : {}\n", release::LATEST_PAGE),
+        };
+        self.board.write_log(&detail);
+        self.board.set(match result {
+            Ok(built) => UpdateState::Ready { exe: built.exe, previous: built.previous },
+            Err(message) => UpdateState::Failed { message, detail },
+        });
+    }
+}
+
+/// Programme compilé depuis le dossier du projet : suit ses sources.
 struct Worker<N> {
     project: Project,
-    data_dir: PathBuf,
     watch: Watch,
-    state: Arc<Mutex<UpdateState>>,
-    notify: N,
+    board: Board<N>,
 }
 
 impl<N: Fn()> Worker<N> {
@@ -136,35 +252,24 @@ impl<N: Fn()> Worker<N> {
         }
     }
 
-    fn set(&self, new: UpdateState) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if *state != new {
-            *state = new;
-            drop(state);
-            (self.notify)();
-        }
-    }
-
     fn check(&mut self) {
         let Some((new, moved)) = self.watch.look(&self.project.root) else { return };
-        let current = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        match current {
-            UpdateState::Compiled { .. } => {}
+        match self.board.get() {
+            UpdateState::Ready { .. } => {}
             // L'erreur reste affichée tant que personne n'a retouché le code.
             UpdateState::Failed { .. } if !moved => {}
-            _ => self.set(new),
+            _ => self.board.set(new),
         }
     }
 
     fn update(&mut self) {
-        self.set(UpdateState::Compiling { since: Instant::now() });
+        self.board.set(UpdateState::Compiling { since: Instant::now() });
         let result = self.project.update();
-        let log = self.data_dir.join(LOG_FILE);
-        let _ = std::fs::create_dir_all(&self.data_dir).and_then(|()| std::fs::write(&log, &result.log));
+        self.board.write_log(&result.log);
         // Les sources vues par cette compilation : seul un changement ultérieur efface son erreur.
         let _ = self.watch.look(&self.project.root);
-        self.set(match result.outcome {
-            Ok(built) => UpdateState::Compiled { exe: built.exe, previous: built.previous },
+        self.board.set(match result.outcome {
+            Ok(built) => UpdateState::Ready { exe: built.exe, previous: built.previous },
             Err(message) => UpdateState::Failed { message, detail: result.log },
         });
     }

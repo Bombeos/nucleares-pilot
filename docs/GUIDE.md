@@ -18,6 +18,7 @@ Tableau de bord et pilote automatique pour le jeu **Nucleares** (mode chimique :
 | + | Capacité de la centrale déduite du jeu (alternateurs, circuits, bancs, volumes des cuves) : réglages en % de cette capacité, du début à la fin de la partie | **fait, testé sur le faux jeu, à valider dans le vrai jeu** |
 | + | Prévision du xénon : jusqu'où il monte, dans combien de temps, si les barres suffiront ou s'il faudra filtrer du bore | **fait, vérifié sur un journal du 22/12, à essayer dans le vrai jeu** |
 | + | Mise à jour en un clic : le pilote voit que son code a changé, se recompile et redémarre avec les mêmes modes | **fait, testé sur le faux jeu, à essayer en vrai** |
+| + | Mise à jour depuis GitHub : le programme téléchargé voit qu'une nouvelle version est publiée, la télécharge et redémarre avec les mêmes modes | **fait, testé avec un faux GitHub, à essayer en vrai** |
 
 ## Lancer le programme
 
@@ -37,21 +38,32 @@ une boîte de message le signale et le détail est noté, avec la date et l'heur
 
 ## Mettre à jour le pilote
 
-Quand le code du dossier change, le pilote ouvert affiche un bandeau avec un bouton **« Mettre à
-jour »** (il attend 10 s sans changement, pour laisser arriver tous les fichiers). Un clic suffit :
+Le pilote ouvert affiche un bandeau avec un bouton **« Mettre à jour »** :
 
-1. il compile la nouvelle version **pendant que le pilote continue de conduire la centrale** ;
+- **programme téléchargé** (`nucleares-pilot.exe`) : quand une version plus récente est publiée sur
+  GitHub. Il regarde au lancement, puis toutes les 10 minutes ;
+- **pilote compilé avec `lancer.bat`** : quand le code du dossier change (il attend 10 s sans
+  changement, pour laisser arriver tous les fichiers). Il ne regarde pas GitHub : récupère d'abord le
+  nouveau code (`git pull`).
+
+Un clic suffit :
+
+1. il télécharge ou compile la nouvelle version **pendant que le pilote continue de conduire la
+   centrale** ;
 2. il se ferme et ouvre la nouvelle version au même endroit de l'écran, avec les mêmes éléments en
    AUTO et en ESSAI. La centrale reste une à deux secondes sans pilote et garde ses dernières
    consignes ; chaque automatisme repart ensuite sans à-coup des valeurs du jeu. Une mise à l'arrêt ou
    un démarrage du cœur en cours continue.
 
-« à jour » à côté du titre veut dire que le programme ouvert vient bien du code actuel du dossier.
+Un téléchargement n'est mis en place que si son empreinte SHA-256 est celle donnée par GitHub et si le
+nouveau programme répond par le bon numéro de version. Le pilote n'envoie rien à GitHub, à part son
+propre numéro de version. Hors ligne, il continue normalement et redemande plus tard.
 
 Ce qui peut arriver :
 
-- **La compilation échoue** : rien ne change, la version ouverte continue. Le bandeau montre l'erreur,
-  notée aussi dans `data/mise_a_jour.txt`. Un nouveau changement du code repropose la mise à jour.
+- **La compilation ou le téléchargement échoue** : rien ne change, la version ouverte continue. Le bandeau montre l'erreur,
+  notée aussi dans `data/mise_a_jour.txt`. « Réessayer » recommence ; un nouveau changement du code ou
+  une autre version publiée repropose la mise à jour.
 - **Une alerte critique est en cours** quand la nouvelle version est prête : elle attend la fin de
   l'alerte, une minute au plus. « Redémarrer maintenant » n'attend pas.
 - **La nouvelle version s'arrête sur une erreur au démarrage** : l'ancienne est relancée à sa place, et
@@ -59,9 +71,16 @@ Ce qui peut arriver :
 - **Une turbine est déclenchée, ou le pilote est en pause** : les turbines (ou tout) restent sur OFF
   après la mise à jour, et le bandeau le dit.
 
-Un lancement normal (`lancer.bat`) repart toujours avec tout sur OFF. L'ancienne version reste dans
-`target\release\nucleares-pilot-ancien.exe` jusqu'à la mise à jour suivante. Avec
-`essai_faux_jeu.bat`, une mise à jour arrête le faux jeu : relance le fichier.
+Un lancement normal repart toujours avec tout sur OFF. L'ancienne version reste à côté du programme,
+sous le nom `nucleares-pilot-ancien.exe` (dans `target\release` avec `lancer.bat`), jusqu'à la mise à
+jour suivante. Avec `essai_faux_jeu.bat`, une mise à jour arrête le faux jeu : relance le fichier.
+
+### Publier une nouvelle version
+
+Envoyer du code sur la branche `main` suffit : GitHub lance les tests, compile le programme et publie la
+version suivante (`.github/workflows/release.yml`). Si un test échoue, rien n'est publié. La première
+ligne de chaque commit devient une ligne des nouveautés affichées aux joueurs. Le programme publié range
+ses données dans le dossier `data`, à côté de lui.
 
 ## Essayer sans risque avec le faux jeu
 
@@ -778,7 +797,8 @@ des transformateurs, vue d'ensemble : zones sans recouvrement ni
 débordement, de 520 à 2 600 px de large, valeurs absentes ou folles affichées sans planter, textes
 lisibles sur tous les fonds, consignes et réglages avancés qui tiennent dans la colonne la plus
 étroite, production et mise à l'arrêt qui continuent après une mise à jour, mise à jour proposée
-seulement quand le contenu du code a changé…). La taille du journal sur une heure de faux jeu se mesure à part :
+seulement quand le contenu du code a changé ou qu'une version plus récente est publiée, téléchargement
+abîmé refusé…). La taille du journal sur une heure de faux jeu se mesure à part :
 
 ```powershell
 cargo test --release -- --ignored --nocapture taille_du_journal
@@ -789,8 +809,9 @@ cargo test --release -- --ignored --nocapture taille_du_journal
 ```
 src/
   main.rs              point d'entrée (fenêtre sans console, mode --dump ou --mesure, data/erreurs.txt)
-  update/              mise à jour en un clic : empreinte des sources (aussi utilisée par build.rs),
-                       compilation par cargo, relais entre l'ancien programme et le nouveau
+  update/              mise à jour en un clic : versions publiées sur GitHub, empreinte des sources (aussi
+                       utilisée par build.rs), compilation par cargo, relais entre l'ancien programme et
+                       le nouveau
   lib.rs               modules partagés par le pilote et le faux jeu
   config.rs            adresse du jeu, cadence, options de la ligne de commande
   pid.rs               régulateur PID générique (anti-emballement, reprise sans à-coup)

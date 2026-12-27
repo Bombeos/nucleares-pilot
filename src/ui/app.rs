@@ -19,7 +19,7 @@ use crate::telemetry::client::ClientError;
 use crate::telemetry::export::{self, ExportReport};
 use crate::telemetry::poller::PollEvent;
 use crate::telemetry::{GameClient, LinkStatus, Poller, PollerCommand, TelemetryState, Value, group_of};
-use crate::update::{Relaunch, Resume, UpdateState, Updater, WindowPlace};
+use crate::update::{self, Relaunch, Resume, UpdateState, Updater, WindowPlace};
 
 /// Durée pendant laquelle une valeur qui vient de changer reste surlignée.
 const CHANGE_HIGHLIGHT: Duration = Duration::from_millis(1500);
@@ -165,7 +165,7 @@ impl PilotApp {
 
     /// Ferme la fenêtre pour laisser la place au nouveau programme (voir [`Self::on_exit`]).
     fn restart(&mut self, ctx: &egui::Context) {
-        if let UpdateState::Compiled { exe, previous } = self.updater.state()
+        if let UpdateState::Ready { exe, previous } = self.updater.state()
             && self.restarting.is_none()
         {
             self.restarting = Some((exe, previous));
@@ -405,7 +405,12 @@ impl PilotApp {
                 }
             })
             .response;
-        let up_to_date = if self.updater.state() == UpdateState::UpToDate { "\nProgramme à jour avec le code du dossier." } else { "" };
+        let up_to_date = match (update::RELEASE, self.updater.state()) {
+            (None, UpdateState::UpToDate) => "\nProgramme à jour avec le code du dossier.".to_string(),
+            (None, _) => String::new(),
+            (Some(version), UpdateState::UpToDate) => format!("\nVersion {version}, la dernière publiée sur GitHub."),
+            (Some(version), _) => format!("\nVersion {version}."),
+        };
         let error = self.telemetry.last_error.as_deref().map_or(String::new(), |e| format!("\n{e}"));
         response.on_hover_text(format!("{text}\n{detail}{error}{up_to_date}"));
     }
@@ -536,6 +541,7 @@ impl PilotApp {
                 }
                 Some(update_view::Action::RestartNow) => self.restart(ui.ctx()),
                 Some(update_view::Action::DismissNotice) => self.update_notice = None,
+                Some(update_view::Action::OpenPage(page)) => ui.ctx().open_url(egui::OpenUrl::new_tab(page)),
                 None => {}
             }
         });
@@ -769,7 +775,7 @@ impl eframe::App for PilotApp {
         }
         self.save_settings_if_due();
         self.follow_window(ctx);
-        if matches!(self.updater.state(), UpdateState::Compiled { .. }) {
+        if matches!(self.updater.state(), UpdateState::Ready { .. }) {
             let ready_since = *self.ready_since.get_or_insert_with(Instant::now);
             if self.restart_blocker().is_none() || ready_since.elapsed() >= RESTART_PATIENCE {
                 self.restart(ctx);

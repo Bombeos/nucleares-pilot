@@ -55,6 +55,10 @@ fn main() -> ExitCode {
             println!("{}", update::BUILT_FROM);
             ExitCode::SUCCESS
         }
+        RunMode::Version => {
+            println!("{}", update::RELEASE.unwrap_or(update::LOCAL_BUILD));
+            ExitCode::SUCCESS
+        }
         RunMode::Dump => dump(&config),
         RunMode::Measure => measure(&config),
         RunMode::Gui => gui(config),
@@ -64,7 +68,7 @@ fn main() -> ExitCode {
 fn gui(config: Config) -> ExitCode {
     let data_dir = config.data_dir.clone();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Nucleares Pilot")
+        .with_title(update::RELEASE.map_or("Nucleares Pilot".to_string(), |v| format!("Nucleares Pilot {v}")))
         .with_inner_size([1280.0, 900.0])
         .with_min_inner_size([700.0, 400.0]);
     if let Some(WindowPlace { x, y, width, height, scale, .. }) = config.resume.as_ref().and_then(|r| r.window) {

@@ -167,19 +167,19 @@ fn is_project(dir: &Path) -> bool {
 
 /// Empreinte du nouveau programme ; s'il ne s'exécute pas, une copie de l'ancien reprend sa place.
 fn probe_or_restore(exe: &Path, previous: &Path) -> Result<String, String> {
-    probe(exe).inspect_err(|_| {
+    probe(exe, "--empreinte").inspect_err(|_| {
         // Effacé d'abord : écrire dedans changerait aussi le fichier de `deps/` (lien dur).
         let _ = fs::remove_file(exe).and_then(|()| fs::copy(previous, exe));
     })
 }
 
-/// Demande son empreinte au nouveau programme : vérifie au passage qu'il s'exécute.
-fn probe(exe: &Path) -> Result<String, String> {
-    let fail = |why: String| format!("Le nouveau programme est compilé mais ne s'exécute pas ({why}).");
+/// Demande au nouveau programme son empreinte ou sa version : vérifie au passage qu'il s'exécute.
+pub(super) fn probe(exe: &Path, question: &str) -> Result<String, String> {
+    let fail = |why: String| format!("Le nouveau programme ne s'exécute pas ({why}).");
     let mut command = Command::new(exe);
     quiet(&mut command);
     let mut child = command
-        .arg("--empreinte")
+        .arg(question)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -236,10 +236,10 @@ fn exe_name(stem: &str) -> String {
     format!("{stem}{}", std::env::consts::EXE_SUFFIX)
 }
 
-fn file_name(path: &Path) -> String {
+pub(super) fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-fn files(dir: &Path) -> Vec<PathBuf> {
+pub(super) fn files(dir: &Path) -> Vec<PathBuf> {
     fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect()
 }
