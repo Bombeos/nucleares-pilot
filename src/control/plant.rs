@@ -11,6 +11,7 @@ use serde_json::Value as Json;
 
 use super::cells::RodBank;
 use super::inventory::Inventory;
+use super::savegame::SaveNote;
 use super::wear::WearReport;
 use crate::lang::{Joined, Text, text};
 use crate::telemetry::Value;
@@ -346,6 +347,9 @@ pub struct ValvePanel {
     pub wear: Option<WearReport>,
     /// Puissance des équipements électriques (INVENTORY_HTML, relu en même temps que l'usure).
     pub inventory: Option<Inventory>,
+    /// Sauvegardes du jeu trouvées sur ce PC (relues avec le tableau des vannes) ; vide si le jeu
+    /// tourne ailleurs.
+    pub saves: Arc<[SaveNote]>,
 }
 
 /// Volume maximal des cuves que le pilote conduit, lu dans la partie `vessels` de VALVE_PANEL_JSON

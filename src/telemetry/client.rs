@@ -107,6 +107,14 @@ impl GameClient {
         Ok(Self { http, base_url: base_url.to_string(), batch_wildcard: AtomicBool::new(false) })
     }
 
+    /// Le jeu tourne sur ce PC.
+    pub fn is_local(&self) -> bool {
+        ["localhost", "127.0.0.1", "[::1]"].iter().any(|host| {
+            let rest = self.base_url.trim_start_matches("http://").strip_prefix(host);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
+        })
+    }
+
     pub fn base_url(&self) -> &str {
         &self.base_url
     }

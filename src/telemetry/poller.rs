@@ -45,10 +45,12 @@ use crate::lang::{text, tr};
 use super::client::{ClientError, GameClient};
 use super::journal::{Journal, JournalMonitor, JournalStatus};
 use super::logbook::Logbook;
+use super::saves::SaveFolder;
 use super::values::BatchData;
 use crate::config::Config;
 use crate::control::inventory::Inventory;
 use crate::control::plant::{ValvePanel, num, parse_resistor_banks, parse_valve_panel};
+use crate::control::savegame::SaveNote;
 use crate::control::wear::WearReport;
 use crate::control::{Alert, Command, ComponentBook, CoreModel, Level, Outcome, Pilot, PilotReport, Settings, Subsystem};
 
@@ -700,6 +702,9 @@ impl ValveReader {
                 let mut wear: Option<WearReport> = None;
                 let mut wear_asked: Option<Instant> = None;
                 let mut inventory: Option<Inventory> = None;
+                let folder_of = |target: &Option<Arc<GameClient>>| target.as_ref().and_then(|c| SaveFolder::locate(c.is_local()));
+                let mut folder = folder_of(&target);
+                let mut saves: Arc<[SaveNote]> = Arc::default();
                 loop {
                     if let Some(client) = &target {
                         if panel_asked.is_none_or(|at| at.elapsed() >= VALVE_PANEL_INTERVAL) {
@@ -708,6 +713,9 @@ impl ValveReader {
                                 && let Some(fresh) = parse_valve_panel(&body)
                             {
                                 panel = Some(fresh);
+                            }
+                            if let Some(folder) = &mut folder {
+                                saves = folder.refresh();
                             }
                         }
                         if wear_asked.is_none_or(|at| at.elapsed() >= WEAR_INTERVAL) {
@@ -722,6 +730,7 @@ impl ValveReader {
                         if let Some(panel) = &mut panel {
                             panel.wear = wear.clone();
                             panel.inventory = inventory.clone();
+                            panel.saves = Arc::clone(&saves);
                             // Bancs de résistances : petite réponse, relue à chaque tour (une illisible
                             // est notée absente, jamais remplacée par l'ancienne).
                             panel.resistor_banks =
@@ -743,6 +752,8 @@ impl ValveReader {
                             wear = None;
                             wear_asked = None;
                             inventory = None;
+                            folder = folder_of(&target);
+                            saves = Arc::default();
                         }
                         Ok(ValveMessage::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                     }

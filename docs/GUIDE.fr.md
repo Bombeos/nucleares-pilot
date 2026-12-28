@@ -644,17 +644,28 @@ automatique), et la ville ne pénalise plus l'excès.
   toujours la demande), **Auto** (par défaut : production au maximum tant que le pilote voit
   l'événement en cours), **Forcé** (production au maximum tout de suite, événement repéré ou non ;
   sans l'événement le surplus part aux bancs et une alerte te prévient).
-- **Repérage** : l'API ne dit pas si l'événement est en cours. Le pilote compare ce que les bancs
+- **Lecture dans la sauvegarde** : l'API ne dit pas si l'événement est en cours (« MAXIMALE » n'est
+  écrit que sur l'écran du jeu), mais la sauvegarde contient ses heures exactes de début et de fin. Le
+  pilote lit donc les sauvegardes du jeu sur ce PC (`AppData\LocalLow\Aerilian\Nucleares\Savegames`),
+  sans jamais les modifier. Celle de la partie en cours se reconnaît à son heure de jeu, au moment où la
+  partie est chargée ou enregistrée. Le jeu programme l'événement à minuit et sa sauvegarde automatique
+  passe juste après : le pilote peut le connaître avant qu'il commence. Si le jeu envoie quand même le
+  surplus aux bancs pendant 48 s, ce n'était pas la bonne sauvegarde et le pilote revient à la demande.
+- **Repérage sans sauvegarde** (pilote ouvert longtemps après le chargement, jeu sur un autre PC,
+  sauvegarde automatique coupée) : le pilote compare ce que les bancs
   absorbent (`RES_EFFECTIVELY_DERIVED_ENERGY_MW`) à ce qu'ils devraient absorber sans l'événement
   (production couplée au-dessus de la demande + courant des alternateurs découplés). Il faut au moins
   0,3 MW de surplus pour trancher, donc la production tenue au cran au-dessus de la demande suffit.
   Le jeu annonce ce que les bancs absorbent avec 20 à 34 s de retard : le pilote le compare donc à la
-  plus basse production et à la plus forte demande des 60 dernières secondes. Sans cela, une hausse
+  plus basse production et à la plus forte demande des 40 dernières secondes. Sans cela, une hausse
   de la demande passait pour l'événement et la production s'emballait (97 MW pour 30 demandés, le
-  27/12). Événement repéré 20 à 80 s après son début, fin repérée en moins d'une minute (secondes de
+  27/12). Événement repéré en 45 s environ, fin repérée en moins d'une minute (secondes de
   jeu). Sans alternateur couplé, sans bancs branchés ou en dérivation réglée à la main, le pilote ne
   peut pas le voir (la carte dit pourquoi) ; s'il ne voit plus rien pendant 60 s, il revient à la
   demande.
+- **Pilote démarré ou partie rechargée en plein événement** : si la centrale produit bien plus que la
+  demande sans que le surplus parte aux bancs, le pilote garde la production pendant ces 45 s au lieu de
+  redescendre vers la demande. La vue d'ensemble affiche l'avancement de la vérification.
 - **Pendant l'événement** : la visée monte de **0,25 % par seconde** des alternateurs couplés
   (1 MW/s pour un alternateur de 400 MW, réglable) jusqu'à
   la **limite** (100 % de la puissance installée par défaut, de 10 à 150 %), jamais au-delà de la
@@ -939,7 +950,7 @@ cargo run --release
 cargo test --release
 ```
 
-282 tests (280 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
+292 tests (290 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
 pendant une heure de jeu, bore par phases avec un démarrage complet depuis l'arrêt à froid,
 démarrage et mise à l'arrêt du cœur sur ordre, arrêt complet jusqu'au cœur froid (découplage, barres, pompes à
 fond), avec un ou trois circuits, avec ou sans alimentation externe, annulé, accéléré ou repris après une mise à jour, pas de redémarrage après un SCRAM, préborication
@@ -1002,6 +1013,7 @@ src/
     phase.rs           phase de conduite (arrêt, démarrage, puissance, baisse)
     capacity.rs        capacité de la centrale déduite du jeu (alternateurs, transformateurs, circuits, bancs)
     inventory.rs       capacité de chaque transformateur, banc et alternateur, lue dans l'inventaire du jeu
+    savegame.rs        événement « Demande totale » lu dans la sauvegarde de la partie en cours
     outbox.rs          commandes à envoyer (sans submerger le jeu, avec relecture)
     safety.rs          sécurités anti-SCRAM
     reactor.rs         cœur (démarrage, production, mise à l'arrêt) et bore (par phases)

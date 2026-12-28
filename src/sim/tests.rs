@@ -4113,6 +4113,176 @@ fn demande_totale_sans_inventaire_prend_le_reglage_de_secours() {
     assert!(grid_line(&pilot, "Transformateurs").contains("réglage de secours"), "{}", grid_line(&pilot, "Transformateurs"));
 }
 
+/// Événement en cours depuis `seconds`, production au maximum d'un transformateur de 150 MW.
+fn total_demand_running(seconds: usize) -> (Sim, Settings, Pilot) {
+    let (mut sim, settings, mut pilot) = game_like_coupled(56.0, 1200.0);
+    sim.transformers = SimTransformers::new([Some(150.0), None, None]);
+    total_demand_event(&mut sim, &mut pilot, &settings, seconds);
+    assert!(sim.gen_kw[0] / 1000.0 > 135.0, "{:.1} MW", sim.gen_kw[0] / 1000.0);
+    (sim, settings, pilot)
+}
+
+/// Horloge du jeu (minutes), comme TIME_STAMP.
+fn game_stamp(sim: &Sim) -> f64 {
+    crate::control::plant::num(&sim.values(), "TIME_STAMP").unwrap()
+}
+
+/// Le joueur charge une partie : le jeu ne répond plus pendant une vingtaine de secondes.
+fn load_game(sim: &mut Sim, pilot: &mut Pilot, settings: &Settings) {
+    pilot.set_valves(sim.panel());
+    pilot.step(&sim.values(), settings, 20.0);
+}
+
+/// Suit un pilote qui ne sait pas encore si l'événement est en cours : production la plus basse (MW),
+/// moment où il le repère (s), et secondes où l'écran a montré la vérification.
+fn watch_check(sim: &mut Sim, pilot: &mut Pilot, settings: &Settings, seconds: usize) -> (f64, Option<usize>, usize) {
+    let (mut lowest, mut seen, mut shown) = (f64::INFINITY, None, 0);
+    for k in 1..=seconds {
+        run(sim, pilot, settings, 1.0, 0.5, |_, _| {});
+        lowest = lowest.min(sim.gen_kw[0] / 1000.0);
+        let key = pilot.report().key;
+        if pilot.total_demand().0 {
+            seen.get_or_insert(k);
+        }
+        if let Some(check) = key.total_demand_check {
+            assert!(key.total_demand.is_none() && check.elapsed_s <= check.total_s, "{check:?}");
+            shown += 1;
+        }
+    }
+    (lowest, seen, shown)
+}
+
+#[test]
+fn demande_totale_deja_en_cours_au_demarrage_du_pilote() {
+    // Partie de l'auteur du 28/12/2026 : rechargée en plein événement, 148 MW pour 56 MW demandés. Le
+    // pilote redescendait vers la demande pendant les 80 s qu'il lui fallait pour repérer l'événement.
+    // Sans sauvegarde lisible, il lui en faut 45, et il garde la production en attendant.
+    let (mut sim, settings, _) = total_demand_running(500);
+    let start = sim.gen_kw[0] / 1000.0;
+    let mut pilot = Pilot::new();
+    run(&mut sim, &mut pilot, &settings, 30.0, 0.5, |_, _| {});
+    let line = turb_line(&pilot, "Demande totale");
+    assert!(line.contains("vérification (30 s sur 45 s de jeu)") || line.contains("vérification (29 s sur 45 s de jeu)"), "{line}");
+    assert!(turb_line(&pilot, "Production").contains("gardée à"), "{}", turb_line(&pilot, "Production"));
+    let (lowest, seen, shown) = watch_check(&mut sim, &mut pilot, &settings, 200);
+    let load = sim.transformer_load_pct();
+    eprintln!("{start:.1} MW au départ, {lowest:.1} au plus bas, repéré après {seen:?} s, vérification {shown} s, charge {load:.0} %");
+    assert!(lowest >= start - 7.0, "production descendue à {lowest:.1} MW depuis {start:.1} MW");
+    assert!(seen.is_some_and(|k| k <= 17), "repéré après {seen:?} s de plus");
+    assert!(pilot.report().key.total_demand.is_some_and(|g| g.limited_by_transformers()));
+    assert!(load <= 100.5 && sim.stalls == 0, "{load:.1} %");
+}
+
+#[test]
+fn demande_totale_lue_dans_la_sauvegarde_chargee() {
+    // Même rechargement, sauvegarde trouvée sur le PC : l'événement est connu dès la première lecture, et
+    // sa fin aussi.
+    use crate::control::savegame::{EventWindow, tests::note};
+    let (mut sim, settings, _) = total_demand_running(500);
+    let start = sim.gen_kw[0] / 1000.0;
+    let now = game_stamp(&sim);
+    let event = EventWindow { start: now - 600.0, end: now + 30.0 };
+    sim.saves = vec![note(now - 4000.0, 900, None), note(now - 2.0, 100, Some(event))];
+    let mut pilot = Pilot::new();
+    let (lowest, seen, shown) = watch_check(&mut sim, &mut pilot, &settings, 150);
+    assert_eq!((seen, shown), (Some(1), 0));
+    assert!(lowest >= start - 7.0, "production descendue à {lowest:.1} MW depuis {start:.1} MW");
+    let line = turb_line(&pilot, "Demande totale");
+    assert!(line.contains("lu dans ta sauvegarde") && line.contains("en cours jusqu'au jour"), "{line}");
+    // Fin à l'heure annoncée : la production redescend, le retard du jeu ne relance pas l'événement.
+    while event.contains(game_stamp(&sim)) {
+        run(&mut sim, &mut pilot, &settings, 0.5, 0.5, |_, _| {});
+        assert!(pilot.total_demand().0);
+    }
+    sim.total_demand_event = false;
+    run(&mut sim, &mut pilot, &settings, 1.0, 0.5, |_, _| {});
+    assert!(!pilot.total_demand().0, "{}", turb_line(&pilot, "Demande totale"));
+    let (_, seen, shown) = watch_check(&mut sim, &mut pilot, &settings, 200);
+    let mw = sim.gen_kw[0] / 1000.0;
+    eprintln!("après la fin annoncée : {mw:.1} MW");
+    assert!((seen, shown) == (None, 0) && mw < 75.0, "{seen:?}, {shown} s, {mw:.1} MW");
+}
+
+#[test]
+fn demande_totale_annoncee_par_la_sauvegarde_automatique() {
+    // Le jeu programme l'événement à minuit et enregistre juste après : le pilote, déjà ouvert, le connaît
+    // avant qu'il commence et pousse la production dès la première minute.
+    use crate::control::savegame::{EventWindow, tests::note};
+    let (mut sim, settings, mut pilot) = game_like_coupled(56.0, 1200.0);
+    sim.saves = vec![note(0.0, 900, None)];
+    run(&mut sim, &mut pilot, &settings, 5.0, 0.5, |_, _| {});
+    let now = game_stamp(&sim);
+    let event = EventWindow { start: now + 20.0, end: now + 200.0 };
+    sim.saves.push(note(now, 100, Some(event)));
+    run(&mut sim, &mut pilot, &settings, 5.0, 0.5, |_, _| {});
+    let line = turb_line(&pilot, "Demande totale");
+    assert!(line.contains("prévue du jour") && !pilot.total_demand().0, "{line}");
+    while game_stamp(&sim) < event.start {
+        run(&mut sim, &mut pilot, &settings, 0.5, 0.5, |_, _| {});
+    }
+    sim.total_demand_event = true;
+    let (_, seen, _) = watch_check(&mut sim, &mut pilot, &settings, 120);
+    let mw = sim.gen_kw[0] / 1000.0;
+    eprintln!("annoncé : repéré après {seen:?} s, {mw:.1} MW deux minutes plus tard");
+    assert_eq!(seen, Some(1));
+    assert!(mw > 120.0, "{mw:.1} MW");
+}
+
+#[test]
+fn demande_totale_mauvaise_sauvegarde_dementie_par_le_jeu() {
+    // Sauvegarde d'une autre partie à la même heure de jeu : le surplus part aux bancs, le pilote n'insiste pas.
+    use crate::control::savegame::{EventWindow, tests::note};
+    let (mut sim, settings, _) = game_like_coupled(56.0, 1200.0);
+    let now = game_stamp(&sim);
+    sim.saves = vec![note(now, 100, Some(EventWindow { start: now - 60.0, end: now + 900.0 }))];
+    let mut pilot = Pilot::new();
+    let mut highest: f64 = 0.0;
+    for _ in 0..300 {
+        run(&mut sim, &mut pilot, &settings, 1.0, 0.5, |_, _| {});
+        highest = highest.max(sim.gen_kw[0] / 1000.0);
+    }
+    let mw = sim.gen_kw[0] / 1000.0;
+    eprintln!("mauvaise sauvegarde : {highest:.1} MW au plus, fin {mw:.1} MW");
+    assert!(!pilot.total_demand().0 && mw < 75.0, "{mw:.1} MW");
+    assert!(highest < 150.0, "{highest:.1} MW");
+}
+
+#[test]
+fn demande_totale_partie_rechargee_pilote_ouvert() {
+    // Le pilote suit une partie sans événement, puis le joueur charge une sauvegarde où il est en cours.
+    let (mut event, settings, _) = total_demand_running(500);
+    let (mut sim, _, mut pilot) = game_like_coupled(56.0, 1200.0);
+    run(&mut sim, &mut pilot, &settings, 1500.0, 0.5, |_, _| {});
+    assert!(!pilot.total_demand().0 && pilot.report().key.total_demand_check.is_none());
+    let start = event.gen_kw[0] / 1000.0;
+    load_game(&mut event, &mut pilot, &settings);
+    let (lowest, seen, _) = watch_check(&mut event, &mut pilot, &settings, 100);
+    eprintln!("partie avec événement : {start:.1} MW, {lowest:.1} au plus bas, repéré après {seen:?} s");
+    assert!(lowest >= start - 7.0, "production descendue à {lowest:.1} MW depuis {start:.1} MW");
+    assert!(seen.is_some_and(|k| (44..=48).contains(&k)), "repéré après {seen:?} s");
+    // L'inverse : retour à la partie sans événement, il ne reste rien de ce que le pilote savait.
+    load_game(&mut sim, &mut pilot, &settings);
+    assert!(!pilot.total_demand().0 && pilot.report().key.total_demand.is_none());
+    let (_, seen, _) = watch_check(&mut sim, &mut pilot, &settings, 200);
+    let mw = sim.gen_kw[0] / 1000.0;
+    assert!(seen.is_none() && mw < 75.0, "{mw:.1} MW, {seen:?}");
+}
+
+#[test]
+fn demande_totale_demarrage_sans_evenement_ne_garde_pas_la_production() {
+    // Forte production au démarrage du pilote parce que la demande vient de tomber : le surplus part aux
+    // bancs dès que le jeu l'affiche, le pilote redescend vers la demande.
+    let (mut sim, settings, mut pilot) = game_like_coupled(150.0, 1200.0);
+    run(&mut sim, &mut pilot, &settings, 300.0, 0.5, |_, _| {});
+    sim.demand_profile = vec![(0.0, 56.0)];
+    let mut pilot = Pilot::new();
+    let (_, seen, shown) = watch_check(&mut sim, &mut pilot, &settings, 200);
+    let mw = sim.gen_kw[0] / 1000.0;
+    eprintln!("sans événement : vérification {shown} s, fin {mw:.1} MW");
+    assert!(seen.is_none() && shown <= 40, "{seen:?}, vérification {shown} s");
+    assert!(mw < 75.0, "{mw:.1} MW pour 56 MW demandés");
+}
+
 #[test]
 fn demande_totale_forcee_sans_evenement_previent() {
     // Forcé alors que l'événement n'est pas en cours : le jeu envoie le surplus aux bancs. Le pilote

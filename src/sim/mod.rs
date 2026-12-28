@@ -578,6 +578,8 @@ pub struct Sim {
     pub transformers: SimTransformers,
     /// INVENTORY_HTML : `false` imite un jeu qui ne le connaît pas.
     pub has_inventory: bool,
+    /// Sauvegardes du jeu, comme le pilote les lit sur le PC.
+    pub saves: Vec<crate::control::savegame::SaveNote>,
     /// Consommation de la centrale (kW, unités de GENERATOR_x_KW) : ≈ 320 dans la partie du 17/12.
     pub consumption_kw: f64,
     /// Disjoncteurs des alternateurs : `true` = fermé (couplé). Le jeu renvoie l'inverse dans
@@ -749,6 +751,7 @@ impl Sim {
             banks: Some(SimBanks::healthy()),
             transformers: SimTransformers::healthy(),
             has_inventory: true,
+            saves: Vec::new(),
             consumption_kw: 320.0,
             breaker_closed: [true; LOOPS],
             auto_couple: false,
@@ -1732,6 +1735,7 @@ impl Sim {
         panel.resistor_banks = crate::control::plant::parse_resistor_banks(&self.resistor_banks_json());
         panel.wear = crate::control::wear::WearReport::parse(&self.maintenance_report());
         panel.inventory = crate::control::inventory::Inventory::parse(&self.inventory());
+        panel.saves = self.saves.as_slice().into();
         panel
     }
 

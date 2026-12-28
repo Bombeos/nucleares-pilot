@@ -13,7 +13,7 @@ use super::widgets::{self, Bar, CARD_MARGIN, Dial, GAP, METRIC_HEIGHT, Metric, n
 use super::{cells_view, icons, theme};
 use crate::control::{
     CoreOrder, CoreProgram, KeyValues, Level, LoopState, MaintenanceTarget, Mode, Phase, PilotReport, SUBSYSTEMS, Settings, Subsystem, SubsystemReport,
-    TotalDemandGauge,
+    TotalDemandCheck, TotalDemandGauge,
 };
 
 /// Ordre des éléments, du plus important au moins important : le cœur et la production en tête,
@@ -197,8 +197,10 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
                 ui.vertical(|ui| {
                     ui.add_space(8.0);
                     let event = k.and_then(|k| k.total_demand);
+                    let check = k.and_then(|k| k.total_demand_check);
                     let (text, color) = match (power, demand) {
                         (Some(p), _) if event.is_some() => total_demand(p, event),
+                        (Some(_), _) if check.is_some() => (total_demand_check(check), theme::GOLD),
                         (Some(p), Some(d)) => gap(p, d, k.and_then(|k| k.grid.absorbed_mw)),
                         _ => ("—".to_string(), theme::MUTED),
                     };
@@ -219,6 +221,12 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
                                  les transformateurs en porter {} : le pilote s'arrête à la plus basse des deux limites.",
                                 number(Some(event.turbines_mw), 0),
                                 number(event.transformers_mw, 0)
+                            ));
+                        } else if check.is_some() {
+                            line.on_hover_text(tr!(
+                                "La centrale produit plus que la demande et le surplus ne part pas aux bancs de résistances : une Demande \
+                                 totale est peut-être déjà en cours. Le jeu ne l'annonce pas, le pilote le vérifie et garde la production \
+                                 en attendant."
                             ));
                         }
                     });
@@ -253,6 +261,12 @@ fn total_demand(power: f64, event: Option<TotalDemandGauge>) -> (String, Color32
         tr!("max {max:.0} MW (turbines)")
     };
     (text, if power >= 0.9 * max { theme::GREEN } else { theme::GOLD })
+}
+
+/// Demande totale peut-être déjà en cours : l'avancement de la vérification, à la place de l'écart.
+fn total_demand_check(check: Option<TotalDemandCheck>) -> String {
+    let (elapsed, total) = check.map_or((0.0, 0.0), |c| (c.elapsed_s, c.total_s));
+    tr!("Demande MAX ? vérification {elapsed:.0} s sur {total:.0} s")
 }
 
 fn signed(x: f64) -> String {
@@ -844,6 +858,9 @@ mod tests {
         assert_eq!(total_demand(395.0, Some(event)), ("max 400 MW (turbines)".to_string(), theme::GREEN));
         event.max_mw = None;
         assert_eq!(total_demand(38.0, Some(event)).0, "le pilote ne pousse pas la production");
+        // Partie rechargée en plein événement : pas d'écart rouge pendant la vérification.
+        let check = TotalDemandCheck { elapsed_s: 36.2, total_s: 45.0 };
+        assert_eq!(total_demand_check(Some(check)), "Demande MAX ? vérification 36 s sur 45 s");
     }
 
     #[test]

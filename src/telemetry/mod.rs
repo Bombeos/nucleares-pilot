@@ -6,6 +6,7 @@
 //! - [`bench`] : mesure de la liaison (`--mesure`) ;
 //! - [`state`] : dernières valeurs et santé de la liaison, côté interface ;
 //! - [`values`] : typage des valeurs et lecture du JSON ;
+//! - [`saves`] : sauvegardes du jeu, lues pour l'événement « Demande totale » ;
 //! - [`export`] : enregistrement des réponses brutes dans `data/` ;
 //! - [`journal`] : journal complet de chaque partie (toutes les variables, état du pilote, commandes),
 //!   écrit dans son propre thread, compressé ; [`logbook`] : tableurs `coeur.csv` et `commandes.csv`.
@@ -18,6 +19,7 @@ pub mod export;
 pub mod journal;
 pub mod logbook;
 pub mod poller;
+pub mod saves;
 pub mod state;
 pub mod values;
 

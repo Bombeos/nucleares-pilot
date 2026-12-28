@@ -595,15 +595,25 @@ the resistor banks (when diversion is automatic), and the city no longer penaliz
 - **Setting** on the turbine card, "Total demand" line: **No** (output always follows demand), **Auto**
   (default: maximum output as long as the pilot sees the event in progress), **Forced** (maximum output right
   away, event detected or not; without the event, the surplus goes to the banks and an alert warns you).
-- **Detection**: the API does not say whether the event is in progress. The pilot compares what the banks absorb
+- **Reading the save**: the API does not say whether the event is in progress ("MAXIMUM" is only written on the
+  screen of the game), but the save holds its exact start and end. So the pilot reads the saves of the game on this
+  PC (`AppData\LocalLow\Aerilian\Nucleares\Savegames`), and never changes them. The save of the current game is
+  recognized by its game time, when the game is loaded or saved. The game schedules the event at midnight and
+  autosaves right after, so the pilot can know about it before it starts. If the game still sends the surplus to the
+  banks for 48 s, it was not the right save and the pilot goes back to demand.
+- **Detection without a save** (pilot opened long after loading, game on another PC, autosave turned off): the pilot
+  compares what the banks absorb
   (`RES_EFFECTIVELY_DERIVED_ENERGY_MW`) with what they should absorb without the event (on-grid output above
   demand + current of the generators off the grid). It takes at least 0.3 MW of surplus to decide, so output held
   at the notch above demand is enough. The game reports what the banks absorb 20 to 34 s late, so the pilot
-  compares it with the lowest output and the highest demand of the last 60 seconds. Without this, a rise in
+  compares it with the lowest output and the highest demand of the last 40 seconds. Without this, a rise in
   demand was mistaken for the event and output surged (97 MW for a demand of 30, on December 27). The event is
-  detected 20 to 80 s after it starts, its end in less than a minute (game seconds). Without a generator on the
+  detected in about 45 s, its end in less than a minute (game seconds). Without a generator on the
   grid, without connected banks, or with diversion set by hand, the pilot cannot see it (the card says why); if
   it sees nothing for 60 s, it goes back to demand.
+- **Pilot started, or game reloaded, in the middle of the event**: if the plant produces much more than the demand
+  and the surplus does not go to the banks, the pilot holds the output during these 45 s instead of going back down
+  to the demand. The overview shows the progress of the check.
 - **During the event**: the target rises by **0.25% per second** of the generators on the grid (1 MW/s for a 400
   MW generator, adjustable) up to the **limit** (100% of the installed power by default, from 10 to 150%), never
   beyond the capacity of the transformers read in the game (alert threshold included). Each generator goes at most to
@@ -857,7 +867,7 @@ cargo run --release
 cargo test --release
 ```
 
-282 tests (280 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
+292 tests (290 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
 
 - **Core and boron**: complete start-up from cold shutdown and shutdown on order, full shutdown down to a cold core (off
   the grid, rods, pumps at full speed), with one or three loops, with or without the external supply, cancelled, sped up or resumed after an
@@ -918,6 +928,7 @@ src/
     phase.rs           operating phase (shutdown, start-up, power, reduction)
     capacity.rs        plant capacity worked out from the game (generators, transformers, loops, banks)
     inventory.rs       capacity of each transformer, bank and generator, read in the inventory of the game
+    savegame.rs        "Total demand" event read in the save of the current game
     outbox.rs          commands to send (without flooding the game, with read-back)
     safety.rs          anti-SCRAM safety
     reactor.rs         core (start-up, production, shutdown) and boron (by phase)

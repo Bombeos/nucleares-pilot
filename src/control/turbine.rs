@@ -113,6 +113,7 @@ use super::grid::{TRANSFORMER_DAMAGE_PCT, is_transformer_overload_alarm};
 use super::phase::{Phase, PhaseInfo};
 use super::plant::{LOOPS, Plant};
 use super::reactor::CoreProgram;
+use super::savegame::{EventWindow, SaveLink, SaveNote, day_and_time};
 use super::settings::{Settings, TotalDemandMode, TurbineSettings};
 use super::{Ctx, DriftWatch, Level, LoopState, Subsystem, SubsystemReport, show, show_rpm};
 use crate::pid::{Pid, PidGains, PidSnapshot, SafeClamp, ramp};
@@ -317,16 +318,31 @@ const STEADY_S: f64 = 20.0;
 /// le pilote y voyait l'événement et poussait la production (97 MW pour 30 demandés, le 27/12). La
 /// puissance dérivée est donc comparée à tout ce que le jeu a pu y mettre depuis [`TD_LAG_S`]
 /// ([`EventHistory`]), pas seulement à la production du moment.
+///
+/// Quand la sauvegarde de la partie est lisible, elle donne le début et la fin exacts de l'événement
+/// ([`super::savegame`]) : le pilote les suit sans attendre, et ce repérage ne sert plus que de contrôle.
 const TD_PROBE_MW: f64 = 0.3;
-const TD_SEEN_S: f64 = 20.0;
-/// Retard possible de la puissance dérivée (s de jeu) : près de deux fois le plus long mesuré.
-const TD_LAG_S: f64 = 60.0;
+const TD_SEEN_S: f64 = 5.0;
+/// Retard possible de la puissance dérivée (s de jeu) : 34 s au plus dans les journaux. Rejoués (≈ 230 000
+/// lectures, du 18 au 28/12), ils donnent deux faux événements avec 25 s + 5 s, aucun à partir de 30 + 5.
+const TD_LAG_S: f64 = 40.0;
+/// Temps laissé à l'alarme des transformateurs pour s'éteindre après une baisse (s de jeu).
+const TD_ALARM_LAG_S: f64 = 60.0;
 /// Plus long écart entre deux lectures (s de jeu) sans repartir de zéro.
 const TD_HOLE_S: f64 = 10.0;
 const TD_GONE_S: f64 = 8.0;
 /// Repérage impossible (bancs débranchés, dérivation manuelle…) pendant ce temps (s) alors que
 /// l'événement était vu : en Auto, le pilote revient au suivi de la demande (il ne verrait pas la fin).
 const TD_BLIND_S: f64 = 60.0;
+/// Vérification au démarrage du pilote ou après une partie rechargée : le temps de couvrir le retard du
+/// jeu, puis de confirmer (s de jeu).
+const TD_CHECK_S: f64 = TD_LAG_S + TD_SEEN_S;
+/// Un événement est peut-être déjà en cours si la production dépasse la visée habituelle d'au moins ça
+/// (% de la puissance des alternateurs couplés, soit 10 MW pour un alternateur de 400 MW).
+const TD_CHECK_PCT: f64 = 2.5;
+/// Saut de l'horloge du jeu (minutes) entre deux lectures, en plus du temps passé : partie rechargée, ou
+/// liaison coupée longtemps. Le pilote ne sait plus si un événement est en cours.
+const TD_STAMP_JUMP_MIN: f64 = 5.0;
 /// La consigne de la centrale ne court jamais plus loin que ça (% de la puissance des alternateurs
 /// couplés, soit 20 MW pour un alternateur de 400 MW) devant la production : si la vapeur ou un GV
 /// retient les turbines, elle attend au lieu de filer vers la limite.
@@ -359,7 +375,8 @@ enum EventSign {
     /// Impossible de juger.
     Blind(Text),
     /// Surplus trop petit, ou trop récent pour le retard du jeu : on ne peut pas encore juger.
-    Unsure,
+    /// `suspect` : lectures trop récentes, mais le surplus du moment ne part pas aux bancs.
+    Unsure { suspect: bool },
     /// Le surplus au-delà de la demande ne part plus aux bancs : l'événement est en cours.
     Event { surplus: f64 },
     /// Le surplus part aux bancs comme d'habitude : pas d'événement.
@@ -435,6 +452,24 @@ struct EventHistory {
     samples: VecDeque<EventSample>,
 }
 
+/// Vérification d'un événement peut-être déjà en cours, pour l'écran (s de jeu).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TotalDemandCheck {
+    pub elapsed_s: f64,
+    pub total_s: f64,
+}
+
+/// Le pilote démarre (ou la partie est rechargée) et la centrale produit bien plus que la demande sans
+/// que le surplus parte aux bancs : un événement est peut-être déjà en cours, mais il faut [`TD_CHECK_S`]
+/// pour en être sûr. En attendant la production est gardée, au lieu de redescendre vers la demande.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EventCheck {
+    /// Première lecture (horloge du pilote).
+    since: f64,
+    /// Production à garder (MW).
+    hold: f64,
+}
+
 impl EventHistory {
     /// Note cet instant et dit ce que la puissance dérivée montre. Jeu en pause, `clock` s'arrête :
     /// l'instant remplace le précédent.
@@ -482,8 +517,16 @@ impl EventHistory {
         } else if covered && gap_min >= TD_PROBE_MW && derived <= event_min + 0.2 * gap_min {
             EventSign::Event { surplus: gap_min }
         } else {
-            EventSign::Unsure
+            // Trop tôt pour conclure : ce que dirait la seule lecture du moment.
+            let gap_now = (now.free + (now.net - now.demand).max(0.0)).min(now.capacity) - now.free.min(now.capacity);
+            let suspect = !covered && gap_now >= TD_PROBE_MW && derived <= event_min + 0.2 * gap_now;
+            EventSign::Unsure { suspect }
         }
+    }
+
+    /// Première lecture de la fenêtre.
+    fn since(&self) -> Option<f64> {
+        self.samples.front().map(|first| first.at)
     }
 }
 
@@ -503,6 +546,20 @@ struct TotalDemand {
     history: EventHistory,
     /// Événement vu en cours.
     seen: bool,
+    /// Le pilote a eu le temps de savoir si un événement est en cours (faux au démarrage et après une
+    /// partie rechargée).
+    known: bool,
+    /// Vérification en cours tant que ce n'est pas le cas.
+    check: Option<EventCheck>,
+    /// Horloge du jeu (minutes) et du pilote (s) à la dernière lecture.
+    stamp: Option<(f64, f64)>,
+    /// Sauvegarde de la partie en cours, et l'événement qu'elle annonce (jusqu'à sa fin).
+    link: SaveLink,
+    planned: Option<EventWindow>,
+    /// L'événement annoncé est en cours.
+    from_save: bool,
+    /// Le jeu envoie pourtant le surplus aux bancs : ce n'était pas la bonne sauvegarde.
+    denied_watch: DriftWatch,
     seen_watch: DriftWatch,
     gone_watch: DriftWatch,
     blind_watch: DriftWatch,
@@ -513,6 +570,7 @@ struct TotalDemand {
     /// Plafond appris de l'alarme « transformateurs surchargés » du jeu, jusqu'à la fin de l'événement.
     ceiling: Option<TransformerCeiling>,
     gauge: Option<TotalDemandGauge>,
+    check_shown: Option<TotalDemandCheck>,
     /// Fin de l'événement (ou du mode forcé) : baisse rapide jusqu'à la visée habituelle.
     unwinding: bool,
     unwinding_since: f64,
@@ -566,14 +624,141 @@ impl TotalDemand {
         }
         // Le jeu mesure la charge avec du retard : tant que la baisse n'a pas pu se voir, l'alarme encore
         // allumée ne prouve pas que le plafond est trop haut.
-        if overloaded && self.ceiling.is_none_or(|c| clock - c.since >= TD_LAG_S) {
+        if overloaded && self.ceiling.is_none_or(|c| clock - c.since >= TD_ALARM_LAG_S) {
             let mw = to_grid.max(0.0) / (TRANSFORMER_DAMAGE_PCT / 100.0);
             self.ceiling = Some(TransformerCeiling { mw, since: clock, capacity });
         }
     }
 
+    /// Partie rechargée (l'horloge du jeu recule ou saute) : ce que le pilote savait ne vaut plus.
+    fn watch_reload(&mut self, stamp: Option<f64>, clock: f64) {
+        let Some(stamp) = stamp.filter(|s| s.is_finite()) else { return };
+        match self.stamp {
+            None => self.link.restart(stamp),
+            // Une minute de jeu dure ≈ 8 s ; large, pour une partie plus rapide.
+            Some((last, at)) if stamp < last || stamp - last > TD_STAMP_JUMP_MIN + (clock - at).max(0.0) / 2.0 => {
+                self.link.restart(stamp);
+                // Saut en avant : peut-être la même partie après une coupure, l'événement annoncé vaut encore.
+                if stamp < last {
+                    self.planned = None;
+                }
+                self.history = EventHistory::default();
+                self.seen = false;
+                self.from_save = false;
+                self.known = false;
+                self.check = None;
+                self.ceiling = None;
+                self.seen_watch.reset();
+                self.gone_watch.reset();
+                self.blind_watch.reset();
+            }
+            _ => {}
+        }
+        self.stamp = Some((stamp, clock));
+    }
+
+    /// Suit l'événement annoncé par la sauvegarde de la partie en cours.
+    fn follow_save(&mut self, saves: &[SaveNote], sign: &EventSign, clock: f64) {
+        let Some((now, _)) = self.stamp else { return };
+        if let Some(save) = self.link.find(saves, now) {
+            self.planned = save.event;
+        }
+        let Some(window) = self.planned else {
+            // Une sauvegarde plus récente ne l'annonce plus : le repérage reprend la main.
+            self.from_save = false;
+            return;
+        };
+        if window.contains(now) {
+            if !self.from_save {
+                self.from_save = true;
+                self.seen = true;
+                self.known = true;
+                self.denied_watch.reset();
+                let (day, time) = day_and_time(window.end);
+                self.note = Some((
+                    text!("événement lu dans ta sauvegarde, en cours jusqu'au jour {day} à {time}"),
+                    clock + NOTE_S,
+                    Level::Info,
+                ));
+            }
+            // Au début de l'événement, la puissance dérivée date encore d'avant.
+            if self.denied_watch.check(matches!(sign, EventSign::Normal { .. }), clock, TD_LAG_S + TD_GONE_S) {
+                self.planned = None;
+                self.from_save = false;
+                self.seen = false;
+                self.note = Some((
+                    text!("la sauvegarde annonce l'événement, mais le jeu envoie le surplus aux bancs de résistances : retour au suivi de la demande"),
+                    clock + NOTE_S,
+                    Level::Warning,
+                ));
+            }
+        } else if now >= window.end {
+            self.planned = None;
+            if self.from_save {
+                self.from_save = false;
+                self.seen = false;
+                // La puissance dérivée date encore de l'événement : le repérage repart de zéro.
+                self.history = EventHistory::default();
+                self.seen_watch.reset();
+                self.note = Some((
+                    text!("fin de l'événement, à l'heure annoncée par ta sauvegarde : retour au suivi de la demande"),
+                    clock + NOTE_S,
+                    Level::Info,
+                ));
+            }
+        }
+    }
+
+    /// Prise en main par le pilote : ce qui vient du jeu reste, les consignes repartent de zéro.
+    fn engage(&mut self) {
+        let old = std::mem::take(self);
+        *self = Self {
+            history: old.history,
+            seen: old.seen,
+            known: old.known,
+            check: old.check,
+            stamp: old.stamp,
+            link: old.link,
+            planned: old.planned,
+            from_save: old.from_save,
+            ..Self::default()
+        };
+    }
+
+    /// Suit la vérification du démarrage, après [`Self::observe`]. `power` : production couplée ;
+    /// `least` : production à partir de laquelle un événement est plausible (MW).
+    fn verify(&mut self, sign: &EventSign, power: Option<f64>, least: f64) {
+        let pending = match sign {
+            EventSign::Unsure { suspect } => *suspect,
+            // Fenêtre couverte : reste à confirmer.
+            EventSign::Event { .. } => !self.seen,
+            EventSign::Normal { .. } | EventSign::Blind(_) => false,
+        };
+        match sign {
+            EventSign::Normal { .. } => self.known = true,
+            EventSign::Event { .. } if self.seen => self.known = true,
+            EventSign::Unsure { suspect: false } if self.check.is_some() => self.known = true,
+            _ => {}
+        }
+        if self.known || !pending {
+            self.check = None;
+        } else if self.check.is_none()
+            && let (Some(since), Some(power)) = (self.history.since(), power)
+            && power >= least
+        {
+            self.check = Some(EventCheck { since, hold: power });
+        }
+    }
+
     /// Met à jour le repérage avec ce que dit la dérivation à ce cycle.
     fn observe(&mut self, sign: &EventSign, clock: f64) {
+        if self.from_save {
+            // Début et fin connus : la dérivation n'a rien à décider.
+            self.seen_watch.reset();
+            self.gone_watch.reset();
+            self.blind_watch.reset();
+            return;
+        }
         match sign {
             EventSign::Event { .. } => {
                 self.gone_watch.reset();
@@ -599,7 +784,7 @@ impl TotalDemand {
                     ));
                 }
             }
-            EventSign::Unsure => {
+            EventSign::Unsure { .. } => {
                 self.seen_watch.reset();
                 self.gone_watch.reset();
                 self.blind_watch.reset();
@@ -987,13 +1172,12 @@ impl TurbineLoop {
         let phase = self.last_phase;
         let vacuum_ok = self.vacuum_ok;
         // L'événement « Demande totale » vu en cours le reste (c'est l'état du jeu, pas du pilote).
-        let seen = self.total.seen;
-        let history = std::mem::take(&mut self.total.history);
+        let mut total = std::mem::take(&mut self.total);
+        total.engage();
         *self = Self::default();
         self.last_phase = phase;
         self.vacuum_ok = vacuum_ok;
-        self.total.seen = seen;
-        self.total.history = history;
+        self.total = total;
         let s = &settings.turbine;
         self.rearm_seq = s.rearm_seq;
         for (i, u) in self.units.iter_mut().enumerate() {
@@ -1035,6 +1219,11 @@ impl TurbineLoop {
     /// Événement en cours et maximum visé, pour l'écran ; `None` hors événement.
     pub fn total_demand_gauge(&self) -> Option<TotalDemandGauge> {
         self.total.gauge
+    }
+
+    /// Vérification d'un événement peut-être déjà en cours, pour l'écran ; `None` s'il n'y a rien à vérifier.
+    pub fn total_demand_check(&self) -> Option<TotalDemandCheck> {
+        self.total.check_shown
     }
 
     pub fn step(&mut self, ctx: &mut Ctx, active: bool, phase: &PhaseInfo, core: Option<CoreProgram>) -> SubsystemReport {
@@ -1106,8 +1295,16 @@ impl TurbineLoop {
         // --- Demande totale : repérage de l'événement (même turbines sur OFF, pour l'affichage), puis
         // consigne de la centrale poussée vers la limite, en rampe, tant que cœur, GV et condenseur suivent.
         let base_total = target_total;
+        self.total.watch_reload(p.time_stamp, clock);
         let sign = self.total.history.judge(p, consumption, clock);
+        self.total.follow_save(&p.valves.saves, &sign, clock);
         self.total.observe(&sign, clock);
+        self.total.verify(&sign, power, base_total.unwrap_or(0.0) + TD_CHECK_PCT / 100.0 * fleet_mw);
+        self.total.check_shown = self
+            .total
+            .check
+            .filter(|_| s.total_demand != TotalDemandMode::Off)
+            .map(|c| TotalDemandCheck { elapsed_s: (clock - c.since).clamp_safe(0.0, TD_CHECK_S), total_s: TD_CHECK_S });
         let td_wanted = match s.total_demand {
             TotalDemandMode::Off => false,
             TotalDemandMode::Auto => self.total.seen,
@@ -1157,10 +1354,16 @@ impl TurbineLoop {
             let max_mw = (td_on && !loaded_now.is_empty()).then_some(max);
             TotalDemandGauge { max_mw, turbines_mw, transformers_mw: transfo_cap }
         });
+        // Peut-être un événement déjà en cours : la production est gardée le temps de le vérifier.
+        let td_kept = self
+            .total
+            .check
+            .filter(|_| s.total_demand == TotalDemandMode::Auto && active && wants_power && !td_on && !loaded_now.is_empty())
+            .map(|c| c.hold.min(td_limit).max(base_total.unwrap_or(0.0)));
         // Ce qui suspend la montée (hold) ou fait baisser la production (back).
         let mut td_hold: Vec<Text> = Vec::new();
         let mut td_back: Vec<Text> = Vec::new();
-        if td_on {
+        if td_on || td_kept.is_some() {
             if let Some(t) = p.core_temp {
                 let alarm = settings.safety.alarm_temp;
                 let target = settings.rods.target_temp;
@@ -1215,7 +1418,7 @@ impl TurbineLoop {
             sp = sp.min(start + TD_LEAD_PCT / 100.0 * fleet_mw).min(reach).clamp_safe(base, top);
             self.total.sp = Some(sp);
             self.total.unwinding = false;
-        } else if self.total.sp.take().is_some() {
+        } else if self.total.sp.take().is_some() && td_kept.is_none() {
             // Fin de l'événement (ou mode quitté) : la production redescend vite à la visée habituelle.
             self.total.unwinding = true;
             self.total.unwinding_since = clock;
@@ -1226,9 +1429,17 @@ impl TurbineLoop {
         {
             self.total.unwinding = false;
         }
+        // Production gardée, sauf si le cœur, un GV ou le condenseur ne suivent plus : elle redescend, et le
+        // pilote garde ensuite ce qui en reste.
+        let td_kept = if td_back.is_empty() { td_kept } else { None };
+        if !td_back.is_empty()
+            && let (Some(check), Some(power)) = (&mut self.total.check, power)
+        {
+            check.hold = check.hold.min(power);
+        }
         let target_total = match self.total.sp {
             Some(sp) if td_on => Some(sp),
-            _ => base_total,
+            _ => td_kept.or(base_total),
         };
 
         let program = if core == Some(CoreProgram::Stop) && matches!(ph, Phase::Power | Phase::Startup) {
@@ -1256,6 +1467,7 @@ impl TurbineLoop {
                 show(p.demand_mw, 1, "MW"),
                 match target_total {
                     Some(t) if td_on => text!(", visée {t:.0} MW : Demande totale"),
+                    Some(t) if td_kept.is_some() => text!(", gardée à {t:.0} MW : Demande totale peut-être en cours"),
                     Some(t) if s.follow_demand && consumption >= 0.05 => text!(
                         ", visée {t:.1} MW = demande + {:.0} % + {consumption:.1} MW pour la centrale",
                         s.demand_margin_pct
@@ -1281,7 +1493,10 @@ impl TurbineLoop {
                 _ => Text::default(),
             };
             let mut text = if td_on {
-                let why = if self.total.seen && s.total_demand == TotalDemandMode::Auto {
+                let why = if self.total.from_save && let Some(window) = self.total.planned {
+                    let (day, time) = day_and_time(window.end);
+                    text!("événement en cours jusqu'au jour {day} à {time} (lu dans ta sauvegarde)")
+                } else if self.total.seen && s.total_demand == TotalDemandMode::Auto {
                     text!("événement en cours (repéré : le jeu n'envoie plus le surplus aux bancs de résistances)")
                 } else if self.total.seen {
                     text!("forcée, événement en cours")
@@ -1323,6 +1538,18 @@ impl TurbineLoop {
                     (_, true) | (TotalDemandMode::Forced, _) => {
                         text!("en attente de la puissance (cœur à sa température, ni arrêt ni baisse en cours)")
                     }
+                    (TotalDemandMode::Auto, false) if self.total.check_shown.is_some() => {
+                        let elapsed = self.total.check_shown.map_or(0.0, |c| c.elapsed_s);
+                        text!(
+                            "événement peut-être déjà en cours : vérification ({elapsed:.0} s sur {TD_CHECK_S:.0} s de jeu), le surplus \
+                             ne part pas aux bancs de résistances"
+                        )
+                    }
+                    (TotalDemandMode::Auto, false) if self.total.planned.is_some() => {
+                        let window = self.total.planned.unwrap_or(EventWindow { start: 0.0, end: 0.0 });
+                        let ((day, time), (last_day, last_time)) = (day_and_time(window.start), day_and_time(window.end));
+                        text!("prévue du jour {day} à {time} au jour {last_day} à {last_time} (lu dans ta sauvegarde)")
+                    }
                     (TotalDemandMode::Auto, false) => match &sign {
                         EventSign::Blind(reason) => text!("en veille, repérage impossible pour l'instant : {reason}"),
                         _ => text!("en veille : le pilote guette l'événement (surplus au-delà de la demande que le jeu n'enverrait plus \
@@ -1335,7 +1562,10 @@ impl TurbineLoop {
             }
             if let Some((note, until, level)) = &self.total.note {
                 if clock <= *until {
-                    text.push(text!(" · {note}"));
+                    // Lu dans la sauvegarde : la ligne le dit déjà.
+                    if !self.total.from_save {
+                        text.push(text!(" · {note}"));
+                    }
                     ctx.alerts.push(super::Alert {
                         level: *level,
                         subsystem: Subsystem::Turbine,
