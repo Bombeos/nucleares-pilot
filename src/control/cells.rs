@@ -169,6 +169,14 @@ impl Layout {
         self.bays.iter().map(|(fuel, _)| fuel).sum::<f64>() / self.cells().max(1) as f64
     }
 
+    /// Les mêmes cellules quand elles auront brûlé `percent` % de combustible de plus.
+    pub fn burnt(mut self, percent: f64) -> Self {
+        for (fuel, _) in self.bays.iter_mut().filter(|(fuel, _)| *fuel > 0.0) {
+            *fuel = (*fuel - percent / 100.0 * FULL_CELL).max(0.0);
+        }
+        self
+    }
+
     /// Mêmes cellules et mêmes barres conduites, au combustible brûlé et aux positions près.
     pub fn same_kind(&self, other: &Self) -> bool {
         self.bays.iter().zip(&other.bays).all(|(a, b)| (a.0 > 0.0) == (b.0 > 0.0) && std::mem::discriminant(&a.1) == std::mem::discriminant(&b.1))
@@ -207,6 +215,11 @@ impl Curve {
             }
         }
         [through, spare / MODERATION, d_through, d_spare / MODERATION]
+    }
+
+    /// La même loi quand les cellules auront brûlé `percent` % de combustible de plus.
+    pub fn burnt(self, percent: f64) -> Self {
+        Self { layout: self.layout.burnt(percent), ..self }
     }
 
     /// CORE_FACTOR à cette extraction et à cette chimie ; négatif quand les barres absorbent tout.

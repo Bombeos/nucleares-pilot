@@ -142,14 +142,26 @@ const BLACKOUT_RECOVERY: f64 = 0.7;
 /// Batteries de secours : ce qu'elles donnent quand il n'y a rien d'autre (kW).
 const BATTERIES_KW: f64 = 120.0;
 const XENON_TAU: f64 = 1800.0;
-/// Iode et xénon du vrai jeu, par minute de jeu, calés sur les journaux de l'auteur du 17 au
-/// 22/12/2026 : production d'iode 0,92 × CORE_FACTOR, production de xénon selon l'iode, le bore et
-/// CORE_FACTOR (voir [`GameCore::xenon_generation`]) ; chacun gagne une part de sa production et perd
-/// une part de lui-même. À CORE_FACTOR 3,73 et 2 447 ppm, l'iode va vers 68 % et le xénon vers 58 %.
-const IODINE_GAIN: f64 = 0.0350;
-const IODINE_DECAY: f64 = 0.00175;
-const XENON_GAIN: f64 = 0.0056;
-const XENON_DECAY: f64 = 0.00128;
+/// Iode et xénon du vrai jeu, par minute de jeu (code lu le 28/12/2026, vérifié sur les journaux de
+/// l'auteur du 17 au 28/12) : voir [`GameCore::iodine_generation`] et [`GameCore::xenon_generation`] ;
+/// chacun gagne une part de sa production et perd une part de lui-même. À CORE_FACTOR 3,73 et 2 447 ppm,
+/// l'iode va vers 67 % et le xénon vers 57 %.
+const IODINE_GAIN: f64 = 0.0352;
+const IODINE_DECAY: f64 = std::f64::consts::LN_2 / 394.2;
+const XENON_GAIN: f64 = 0.00556;
+const XENON_DECAY: f64 = std::f64::consts::LN_2 / 548.4;
+/// Combustible brûlé par une cellule descendue, à toute puissance (% par minute de jeu).
+const FUEL_BURN: f64 = 0.002;
+/// Chaleur du cœur comme dans le jeu ([`Sim::with_game_heat`]). À chaque cycle de fission, une unité de
+/// CORE_FACTOR réchauffe le cœur de 0,93 °C, et il perd 1 % de son écart avec l'air (code lu le
+/// 28/12/2026) : la vapeur ne prend que le reste, quelques dixièmes de CORE_FACTOR. Au-dessus de 120 °C,
+/// une variation de moins de 0,2 °C par cycle est annulée : la température ne bouge pas.
+const DEGREES_PER_FACTOR: f64 = 0.93;
+const PASSIVE_LOSS: f64 = 0.01;
+const STEADY_ABOVE: f64 = 120.0;
+const STEADY_DEGREES: f64 = 0.2;
+/// MW thermiques par unité de CORE_FACTOR dans ce cas.
+const GAME_MW_PER_FACTOR: f64 = 4200.0;
 /// Durée d'une minute de jeu du faux jeu (s).
 const GAME_MINUTE_S: f64 = 8.0;
 const NOMINAL_THERMAL: f64 = 3000.0;
@@ -291,15 +303,15 @@ impl GameCore {
             * (1.0 - 0.5 * self.iodine_pct / 100.0).clamp(0.0, 1.0)
     }
 
-    /// CORE_IODINE_GENERATION.
-    pub fn iodine_generation(&self) -> f64 {
-        0.92 * self.factor
+    /// CORE_IODINE_GENERATION : la chaleur, moins ce que le bore en retire.
+    pub fn iodine_generation(&self, ppm: f64) -> f64 {
+        (self.factor - ppm / 7200.0).max(0.0)
     }
 
     /// CORE_XENON_GENERATION : l'iode qui se désintègre (un peu moins quand le bore monte), et une part
     /// directe du cœur.
     pub fn xenon_generation(&self, ppm: f64) -> f64 {
-        self.iodine_pct * (0.2522 - 0.02617 * ppm / 1000.0) + 0.0954 * self.factor
+        0.2466 * (1.0 - ppm / 10_000.0).max(0.5) * (self.iodine_pct + 0.738 * self.iodine_generation(ppm))
     }
 
     /// CORE_FACTOR d'un cœur à une cellule pleine, pour une insertion, un bore et un xénon donnés.
@@ -664,6 +676,11 @@ pub struct Sim {
     rate_filtered: f64,
     /// Température de l'eau de chaque GV, avec le refroidissement du jeu ([`Sim::with_game_cooling`]).
     game_cooling: Option<[f64; LOOPS]>,
+    /// Chaleur et température comme dans le jeu ([`Sim::with_game_heat`]) : température au début du cycle en
+    /// cours, et ce qu'il en reste (s).
+    steady: Option<(f64, f64)>,
+    /// Minute de jeu de la dernière dose de bore, pendant une injection.
+    dose_minute: Option<f64>,
     /// Interrupteur de l'alimentation externe, manœuvré par le joueur seulement (comme le jeu).
     pub external_supply: bool,
     /// Secondes passées sans turbine ni alimentation externe, et les mêmes avec le cœur allumé.
@@ -803,6 +820,8 @@ impl Sim {
             rod_moving: false,
             rate_filtered: 0.0,
             game_cooling: None,
+            steady: None,
+            dose_minute: None,
             external_supply: true,
             blackout_s: 0.0,
             blackout_lit_s: 0.0,
@@ -894,6 +913,30 @@ impl Sim {
     pub fn with_game_cooling(mut self) -> Self {
         self.game_cooling = Some(self.sg_pressure.map(saturation_temp));
         self
+    }
+
+    /// Chaleur du cœur comme dans le jeu en difficulté Normale (voir [`DEGREES_PER_FACTOR`]) : l'essentiel
+    /// se perd, et la température ne bouge pas tant que la chaleur est à ≈ 0,2 de l'équilibre.
+    pub fn with_game_heat(mut self) -> Self {
+        self.gc.mw_per_factor = GAME_MW_PER_FACTOR;
+        self.steady = Some((self.core_temp, self.gc.cycle_s));
+        self
+    }
+
+    /// Bore versé à ce pas (ppm), comme par le jeu : une dose d'un coup par minute de jeu, et une petite dès
+    /// que la pompe démarre (journaux de l'auteur : 4 ppm puis 20 par minute, pour 20 g/min commandés).
+    fn game_dose(&mut self) -> f64 {
+        if self.dosage_rate <= 0.0 {
+            self.dose_minute = None;
+            return 0.0;
+        }
+        let minute = (self.time / GAME_MINUTE_S).floor();
+        let share = match self.dose_minute.replace(minute) {
+            None => 0.2,
+            Some(last) if last != minute => 1.0,
+            Some(_) => 0.0,
+        };
+        share * self.dosage_rate * self.upgrades.dosing_pump
     }
 
     /// Une turbine donne son courant à la centrale : couplée, ou découplée mais lancée et chargée par
@@ -1234,17 +1277,19 @@ impl Sim {
 
         // Chimie et xénon.
         let up = self.upgrades;
-        self.boron_ppm += (self.dosage_rate / 100.0 * 4.0 * up.dosing_pump
-            - self.filter_speed / 100.0 * 0.01 * up.filter_pump * self.boron_ppm)
-            * dt;
+        let dosed = if self.steady.is_some() { self.game_dose() } else { self.dosage_rate / 100.0 * 4.0 * up.dosing_pump * dt };
+        self.boron_ppm += dosed - self.filter_speed / 100.0 * 0.01 * up.filter_pump * self.boron_ppm * dt;
         self.boron_ppm = self.boron_ppm.max(0.0);
         if self.game_poison {
             let minutes = dt / GAME_MINUTE_S;
             let iodine = self.gc.iodine_pct;
             let xenon = self.xenon_pct();
             let xenon_generation = self.gc.xenon_generation(self.boron_ppm);
-            self.gc.iodine_pct += (IODINE_GAIN * self.gc.iodine_generation() - IODINE_DECAY * iodine) * minutes;
+            self.gc.iodine_pct += (IODINE_GAIN * self.gc.iodine_generation(self.boron_ppm) - IODINE_DECAY * iodine) * minutes;
             self.xenon += (XENON_GAIN * xenon_generation - XENON_DECAY * xenon) * minutes / XENON_PCT_NOMINAL;
+            for (fuel, _) in self.fuel.iter_mut().zip(&self.bays).filter(|(_, bay)| **bay == 1) {
+                *fuel = (*fuel - FUEL_BURN * minutes).max(0.0);
+            }
         } else {
             let xe_eq = self.power_th / NOMINAL_THERMAL;
             self.xenon += (xe_eq - self.xenon) / XENON_TAU * dt;
@@ -1296,7 +1341,21 @@ impl Sim {
             Some(_) => COOLING_LOSS * (self.core_temp - 20.0) - DECAY_HEAT_MW,
         };
         self.prev_core_temp = self.core_temp;
-        self.core_temp += (self.power_th - q_total - loss) / CORE_HEAT_CAPACITY * dt;
+        if self.steady.is_none() {
+            self.core_temp += (self.power_th - q_total - loss) / CORE_HEAT_CAPACITY * dt;
+        }
+        if let Some((start, left)) = &mut self.steady {
+            let heat = DEGREES_PER_FACTOR * (self.power_th - q_total) / self.gc.mw_per_factor;
+            self.core_temp += (heat - PASSIVE_LOSS * (self.core_temp - 20.0)) / self.gc.cycle_s * dt;
+            *left -= dt;
+            if *left <= 0.0 {
+                if self.core_temp > STEADY_ABOVE && (self.core_temp - *start).abs() < STEADY_DEGREES {
+                    self.core_temp = *start;
+                }
+                *start = self.core_temp;
+                *left += self.gc.cycle_s;
+            }
+        }
         let core_rate = (self.core_temp - self.prev_core_temp) / dt;
         self.rate_filtered += (core_rate - self.rate_filtered) * dt / (6.0 + dt);
 
@@ -1517,7 +1576,7 @@ impl Sim {
         n("CORE_XENON_CUMULATIVE", self.xenon_pct());
         n("CORE_IODINE_CUMULATIVE", self.gc.iodine_pct);
         if self.game_poison {
-            n("CORE_IODINE_GENERATION", self.gc.iodine_generation());
+            n("CORE_IODINE_GENERATION", self.gc.iodine_generation(self.boron_ppm));
             n("CORE_XENON_GENERATION", self.gc.xenon_generation(self.boron_ppm));
         }
         n("GAME_DIFFICULTY", 1.0);
@@ -2083,3 +2142,6 @@ mod tests;
 mod maintenance_tests;
 #[cfg(test)]
 mod cells_tests;
+
+#[cfg(test)]
+mod boron_tests;

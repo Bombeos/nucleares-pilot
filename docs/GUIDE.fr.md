@@ -19,6 +19,7 @@ Tableau de bord et pilote automatique pour le jeu **Nucleares** (mode chimique :
 | + | Circuits en service (un seul au début d'une partie) ; GV et condenseur démarrés dans l'ordre de la procédure du jeu (GV à 60 %, rétention à 45 % puis pompe à vide) | **fait, testé sur le faux jeu, à valider dans le vrai jeu** |
 | + | Capacité de la centrale déduite du jeu (alternateurs, circuits, bancs, volumes des cuves) : réglages en % de cette capacité, du début à la fin de la partie | **fait, testé sur le faux jeu, à valider dans le vrai jeu** |
 | + | Prévision du xénon : jusqu'où il monte, dans combien de temps, si les barres suffiront ou s'il faudra filtrer du bore | **fait, vérifié sur un journal du 22/12, à essayer dans le vrai jeu** |
+| + | Tenir le plus longtemps au xénon : niveau de bore choisi par le pilote (avant l'allumage, puis en puissance) et chaleur du cœur au plus juste | **fait, testé sur le faux jeu, à essayer dans le vrai jeu** |
 | + | Mise à jour en un clic : le pilote voit que son code a changé, se recompile et redémarre avec les mêmes modes | **fait, testé sur le faux jeu, à essayer en vrai** |
 | + | Mise à jour depuis GitHub : le pilote installé voit qu'une nouvelle version est publiée, la télécharge et redémarre avec les mêmes modes | **fait, essayé en vrai avec le faux jeu** |
 | + | Mode maintenance : la centrale entière, ou un seul circuit pendant que les autres produisent, mis et tenus dans l'état que le jeu exige pour réparer | **fait, testé sur le faux jeu, à essayer dans le vrai jeu** |
@@ -204,7 +205,7 @@ langue, pour comparer les parties d'un joueur à l'autre.
 | Élément | En AUTO |
 |---|---|
 | Cœur (barres) | Conduit les barres (`RODS_ALL_POS_ORDERED`) comme dans une vraie centrale : **démarrage** et **mise à l'arrêt** sur tes ordres (boutons sur la carte, voir plus bas), et **en production** un PID tient la température visée (350 °C par défaut) pendant que les turbines tirent la vapeur. Les régulateurs demandent une **chaleur** (`CORE_FACTOR`), que le **modèle du cœur** traduit en position des barres (voir « Modèle du cœur » plus bas) : le bore, le xénon et l'iode sont pris en compte tout seuls. Contre le « claquement » et le yo-yo : zone morte (0,1 % de barres, resserrée à faible puissance ; 0,3 °C de température en maintien), 3 s au moins entre deux mouvements (sauf pour enfoncer franchement), le double de la zone morte pour changer de sens. Contre les pics de puissance (qui font produire du xénon) : la chaleur demandée ne monte pas de plus de 0,25 par seconde, ni de plus de 60 % du seuil du jeu en un mouvement (seuil +0,5 par cycle en difficulté Normale, +0,2 au-delà). Les barres ne descendent jamais plus bas qu'un peu avant la position d'allumage (plus bas, elles n'ont plus d'effet). |
-| Bore | Suit la phase de la centrale (voir plus bas), comme dans une vraie centrale : **à l'arrêt**, il prépare la dose de bore (700 ppm par défaut, réglable sur la carte) par injection continue ; **au démarrage**, il dilue par petits à-coups tant que les barres sont hautes (insertion < 20 %) et que le cœur ne chauffe pas, et s'arrête dès qu'il chauffe ; **en puissance**, il garde les barres dans la plage idéale (insertion 30-40 %) : petites injections si elles sont trop enfoncées (> 60 %), sans attendre que le cœur soit stable (sauf s'il refroidit déjà vite), petites dilutions si elles sont trop sorties (< 20 %) mais seulement quand le cœur est stable depuis 1 min, ce qui compense le xénon au fil des heures ; **borication d'urgence**, dans toutes les phases sauf l'arrêt : injection continue dès que le cœur dépasse l'alarme (390 °C) sans redescendre, ou que les barres sont au plus bas et que le cœur chauffe encore (plus de 5 °C au-dessus de la consigne, ou chauffe deux fois trop vite), jusqu'au retour à la normale ; **en baisse de puissance**, il ne fait rien, puis remet la dose (reborication) une fois les barres enfoncées à fond. |
+| Bore | Suit la phase de la centrale (voir plus bas), comme dans une vraie centrale : **à l'arrêt**, il prépare par injection continue la dose de bore avec laquelle le cœur tiendra le plus longtemps ; **au démarrage**, il dilue par petits à-coups tant que les barres sont hautes (insertion < 20 %) et que le cœur ne chauffe pas, et s'arrête dès qu'il chauffe ; **en puissance**, il amène le bore au meilleur niveau par petites doses (voir « Tenir le plus longtemps au xénon » plus bas) ; si tu décoches ce réglage, ou en difficulté Avancée, la dose à l'arrêt est fixe (700 ppm par défaut) et le bore garde les barres dans la plage idéale (insertion 30-40 %) : petites injections si elles sont trop enfoncées (> 60 %), sans attendre que le cœur soit stable (sauf s'il refroidit déjà vite), petites dilutions si elles sont trop sorties (< 20 %) mais seulement quand le cœur est stable depuis 1 min, ce qui compense le xénon au fil des heures ; **borication d'urgence**, dans toutes les phases sauf l'arrêt : injection continue dès que le cœur dépasse l'alarme (390 °C) sans redescendre, ou que les barres sont au plus bas et que le cœur chauffe encore (plus de 5 °C au-dessus de la consigne, ou chauffe deux fois trop vite), jusqu'au retour à la normale ; **en baisse de puissance**, il ne fait rien, puis remet la dose (reborication) une fois les barres enfoncées à fond. |
 | GV | Pilote l'alimentation de chaque générateur de vapeur par sa pompe secondaire (`COOLANT_SEC_CIRCULATION_PUMP_x_ORDERED_SPEED`), comme dans un vrai REP (voir « Générateurs de vapeur » plus bas) : niveau visé selon la phase, régulation à trois éléments (vapeur sortante, eau entrante, niveau), sauvegardes niveau bas / haut, évents et purge. |
 | Production | Conduit les turbines comme dans une vraie centrale (voir « Turbines et production » plus bas) : vapeur admise seulement si le condenseur a son vide, **montée en vitesse** jusqu'à 3 060 tr/min, puis **c'est toi qui couples** l'alternateur (synchroscope + disjoncteur) ; ensuite les vannes MSCV suivent la demande du réseau (+2 % de marge) en rampe, au cran de 1 % le plus juste **au-dessus de la demande**, le contournement tient la pression des GV en laissant d'avance sa place à l'admission, et à l'arrêt la charge baisse avant que tu découples. Survitesse surveillée. |
 | Condenseur | Suit la phase, comme dans une vraie centrale (voir « Condenseur » plus bas) : appoint d'eau qui suit le remplissage des GV, pompe de circulation avant la pompe à vide, vide fait **avant** que la vapeur arrive puis tenu en économie, éjecteurs de vapeur, vidange du réservoir de rétention. |
@@ -358,7 +359,8 @@ bonne position. La carte du cœur affiche « Le cœur s'allume à », la sensibi
 dernier allumage ; « Oublier le modèle appris » (réglages avancés) repart des valeurs du jeu.
 Ces nombres sont ceux d'un cœur à une cellule neuve ; avec d'autres cellules, voir ci-dessous.
 
-Bore et barres travaillent ensemble : la carte du bore affiche le bore qu'il faudrait pour
+**Barres dans leur plage idéale** (niveau de bore choisi par le pilote décoché, ou difficulté Avancée ; ce paragraphe et le
+suivant). Bore et barres travaillent ensemble : la carte du bore affiche le bore qu'il faudrait pour
 ramener les barres au milieu de la plage idéale (calculé par le modèle). En puissance, les
 à-coups de bore sont plus longs quand les barres sont loin de la plage (jusqu'à 6 fois), car dans
 le jeu ramener des barres de 35 à 65 % de sortie demande des centaines de ppm. Pas d'injection à
@@ -382,21 +384,52 @@ et refait le calcul toutes les 10 s.
   vitesse actuelle du jeu. Après un arrêt : le maximum, puis la baisse.
 - « Barres prévues » : la position la plus sortie à venir. Soit elles suffiront, soit elles passeront
   sous 20 % d'insertion (seuil de dilution), avec le délai et le bore à viser, soit filtrer n'y
-  suffirait pas et il faudra baisser la puissance.
+  suffirait pas et il faudra baisser la température visée du cœur, ou prévoir un arrêt. Quand le pilote choisit le niveau de
+  bore : le temps avant que les barres arrivent en bout de course, et le meilleur niveau de bore.
 - « Prévision vérifiée » : la hausse prévue une heure de jeu plus tôt, comparée à la hausse mesurée.
 
 Si la filtration est prévue dans moins de 24 h de jeu, une alerte l'annonce : le temps d'ouvrir à la
 main les vannes de la colonne à ions (salle chimie), ou de remettre la carte Bore sur AUTO. La
-prévision informe seulement, elle ne commande rien : c'est toujours la position réelle des barres qui
-déclenche la dilution.
+position réelle des barres déclenche la dilution, pas la prévision ; seul le niveau de bore choisi par le pilote s'appuie
+sur elle.
 
-Les lois de l'iode et du xénon viennent des journaux de vraies parties (du 17 au 22/12). Sur celui du 22/12, à bore
+Les lois de l'iode et du xénon viennent du code du jeu et des journaux de vraies parties (du 17 au 28/12). Sur celui du 22/12, à bore
 constant, le calcul retrouve le xénon à 0,4 point près et les barres à 1 % près, jusqu'à 7 h de jeu
 plus tard. À CORE_FACTOR ≈ 3,7 (réseau à 20 MW) et 2 447 ppm, il donne environ 57 % de xénon, presque
 atteints après une trentaine d'heures de jeu, avec des barres vers 29 % d'insertion. Au-delà des
-puissances vues dans ces journaux (CORE_FACTOR ≈ 5), la carte dit qu'elle ne sait pas prévoir. À savoir : dans le jeu,
+puissances vues dans ces journaux (CORE_FACTOR ≈ 5), la carte dit qu'elle ne sait pas prévoir, et le bore garde les barres dans leur plage idéale. À savoir : dans le jeu,
 moins de bore donne plus de xénon ensuite, donc filtrer trop finit par faire ressortir les barres ; la
 quantité proposée en tient compte (le bore ne descend jamais plus que nécessaire).
+
+### Tenir le plus longtemps au xénon
+
+Avec le temps, le xénon prend de la chaleur au cœur, le combustible s'use et les barres sortent pour compenser. Quand elles
+arrivent en bout de course, le cœur refroidit. Deux réglages, cochés d'origine, retardent ce moment (difficulté Normale ou
+plus facile ; en Avancée, le bore n'agit pas sur le xénon et rien ne change).
+
+**Niveau de bore choisi par le pilote** (page du bore, « Réglages »). Le bore prend un peu de chaleur, mais il freine aussi la
+production d'iode et de xénon, qui en prennent bien plus. Le pilote calcule, à partir de l'iode, du xénon, du combustible et
+de la chaleur du moment, le niveau avec lequel les barres mettent le plus de temps à arriver en bout de course : souvent entre
+1 500 et 1 900 ppm.
+
+- **À l'arrêt**, il prépare cette dose avant l'allumage. Avec un cœur propre, elle est plus forte ; s'il reste du xénon, elle
+  est limitée à ce que les barres peuvent compenser tout de suite.
+- **En puissance**, il refait le calcul chaque minute et corrige par petites doses suivies d'une attente, seulement si le gain
+  en vaut la peine (au moins 3 % et 2 h de jeu, 10 % pour revenir en arrière). Il attend si le cœur est trop froid ou pas stable.
+- Les barres n'ont alors plus de plage idéale : elles vont où il faut, jusqu'au bout.
+
+**Chaleur au plus juste** (page du cœur, « Réglages »). Le jeu garde la température du cœur immobile sur toute une plage de
+chaleur : à 350 °C, `CORE_FACTOR` peut aller d'environ 3,4 à 3,9 sans qu'elle bouge. Or l'iode et le xénon ne dépendent que de
+cette chaleur. Le pilote la baisse donc doucement jusqu'à ce que la température commence à céder (quelques dixièmes de degré),
+remonte juste au-dessus et s'y tient ; il vérifie de temps en temps. La température reste entre la consigne et 1,5 °C en
+dessous ; au-delà, le régulateur habituel reprend.
+
+Sur le faux jeu réglé comme la partie de l'auteur (cœur propre, 732 ppm, réseau faible), l'ancienne conduite perd la température
+au bout de 3 jours et demi de jeu ; avec ces deux réglages, il reste 29 % d'insertion après 7 jours. C'est un calcul : la durée
+réelle dépend de ta demande, de ta température et de ton combustible.
+
+Quand même le meilleur niveau de bore ne suffit plus, une alerte le dit un jour de jeu à l'avance : il faut prévoir un arrêt. Une
+cellule neuve rend de la marge, et dans le code du jeu réparer le cœur (maintenance) remet l'iode et le xénon à zéro.
 
 ### Plusieurs cellules de combustible
 
@@ -968,7 +1001,7 @@ cargo run --release
 cargo test --release
 ```
 
-292 tests (290 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
+307 tests (305 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
 pendant une heure de jeu, bore par phases avec un démarrage complet depuis l'arrêt à froid,
 démarrage et mise à l'arrêt du cœur sur ordre, arrêt complet jusqu'au cœur froid (découplage, barres, pompes à
 fond), avec un ou trois circuits, avec ou sans alimentation externe, annulé, accéléré ou repris après une mise à jour, pas de redémarrage après un SCRAM, préborication
@@ -1037,7 +1070,8 @@ src/
     reactor.rs         cœur (démarrage, production, mise à l'arrêt) et bore (par phases)
     core_model.rs      modèle du cœur appris (allumage, pente, chimie), data/modele_coeur.json
     cells.rs           cellules de combustible et leurs bancs de barres : chaleur de l'ensemble, bancs qui suivent
-    xenon.rs           prévision du xénon (équilibre, délai, barres suffisantes ou bore à filtrer)
+    xenon.rs           prévision du xénon (équilibre, délai, barres suffisantes ou bore à filtrer), meilleur niveau de bore
+    lowest_heat.rs     chaleur la plus basse qui tient la température du cœur
     primary.rs         pompes primaires et pressuriseur
     secondary.rs       générateurs de vapeur (par phase, trois éléments, évents)
     turbine.rs         turbines et production (lancement, synchro, charge, baisse, survitesse)

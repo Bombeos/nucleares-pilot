@@ -35,6 +35,7 @@ pub mod gauges;
 pub mod grid;
 pub mod handover;
 pub mod inventory;
+pub mod lowest_heat;
 pub mod savegame;
 pub mod maintenance;
 pub mod outbox;
@@ -166,6 +167,8 @@ pub struct KeyValues {
     pub xenon: Option<f64>,
     /// Où va le xénon, à la chaleur et au bore du moment (%).
     pub xenon_forecast: Option<f64>,
+    /// Le pilote choisit le niveau de bore ([`xenon::Forecast::boron`]) : pas de plage idéale des barres.
+    pub boron_chosen: bool,
     pub temp_rate: Option<f64>,
     /// Secondes (à vitesse ×1) pour une minute de jeu, mesurées sur TIME_STAMP.
     pub secs_per_game_minute: Option<f64>,
@@ -223,6 +226,8 @@ pub struct Ctx<'a> {
     /// Cœur à refroidir au plus vite après un arrêt ([`reactor::RodsLoop::cooling`]) : pompes,
     /// circulation du condenseur et contournement à fond.
     pub cooling: bool,
+    /// Dose de bore à préparer à l'arrêt (ppm) : celle du réglage, ou celle que le pilote a choisie.
+    pub boron_dose: f64,
     pub out: &'a mut Outbox,
     pub alerts: &'a mut Vec<Alert>,
 }
@@ -583,6 +588,8 @@ impl Pilot {
         // Prévision du xénon : refaite même bore sur OFF, elle informe sans rien commander.
         let forecast = self.xenon.update(&plant, &core, settings, &phase, dt, self.clock, secs_per_game_minute).clone();
 
+        let boron_dose = reactor::shutdown_dose(settings, &forecast);
+
         // Changements de mode. En quittant AUTO, on arrête pour de vrai ce qui ne doit pas continuer
         // seul (injection de bore, vannes ouvertes). En entrant en ESSAI ou en AUTO, l'automatisme
         // repart des valeurs actuelles du jeu (sans à-coup, même après un essai).
@@ -603,6 +610,7 @@ impl Pilot {
                         core: &core,
                         capacity: &capacity,
                         cooling: false,
+                        boron_dose,
                         out: &mut self.outbox,
                         alerts: &mut alerts,
                     };
@@ -631,6 +639,7 @@ impl Pilot {
                 core: &core,
                 capacity: &capacity,
                 cooling: false,
+                boron_dose,
                 out: &mut self.outbox,
                 alerts: &mut alerts,
             };
@@ -721,6 +730,7 @@ impl Pilot {
             cells: plant.cell_gauges(),
             xenon: plant.xenon,
             xenon_forecast: self.xenon.forecast().outlook.map(|o| o.level()),
+            boron_chosen: self.xenon.forecast().boron.is_some(),
             temp_rate,
             secs_per_game_minute,
             sim_speed: plant.sim_speed,
@@ -802,6 +812,7 @@ impl Pilot {
                     core: &core,
                     capacity: &capacity,
                     cooling: false,
+                    boron_dose: settings.boron.shutdown_ppm,
                     out: &mut self.outbox,
                     alerts: &mut alerts,
                 };

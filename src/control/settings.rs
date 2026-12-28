@@ -93,8 +93,9 @@ impl Subsystem {
             }
             Subsystem::Boron => {
                 text!("Suit la phase, comme dans une vraie centrale : à l'arrêt, prépare la dose de bore ; au démarrage, \
-                 dilue peu à peu si les barres sont hautes et que le cœur ne chauffe pas ; en puissance, garde les \
-                 barres dans la plage idéale (ce qui compense le xénon) ; à l'arrêt suivant, remet la dose.")
+                 dilue peu à peu si les barres sont hautes et que le cœur ne chauffe pas ; en puissance, amène le \
+                 bore au niveau qui fait tenir le cœur le plus longtemps malgré le xénon, ou garde les barres dans la plage \
+                 idéale, selon le réglage ; à l'arrêt suivant, remet la dose.")
             }
             Subsystem::Primary => text!("Amène les 3 pompes primaires à la vitesse voulue, en rampe douce."),
             Subsystem::Pressurizer => {
@@ -435,6 +436,8 @@ pub struct RodsSettings {
     pub withdraw_rate: f64,
     /// Alerte si l'écart dépasse cette valeur pendant 30 s (°C).
     pub drift_alert: f64,
+    /// En puissance : chercher la chaleur la plus basse qui tient la température ([`super::lowest_heat`]).
+    pub lowest_heat: bool,
 }
 
 impl Default for RodsSettings {
@@ -468,6 +471,7 @@ impl Default for RodsSettings {
             max_extraction: 95.0,
             withdraw_rate: 0.5,
             drift_alert: 15.0,
+            lowest_heat: true,
         }
     }
 }
@@ -488,6 +492,10 @@ impl RodsSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoronSettings {
+    /// Le pilote choisit le niveau de bore qui fait tenir le cœur le plus longtemps ([`super::xenon`]), à
+    /// l'arrêt comme en puissance : la dose et la plage ci-dessous ne servent alors pas. Sans effet en
+    /// difficulté Avancée, où le bore n'agit pas sur le xénon.
+    pub auto_level: bool,
     /// En dessous : barres trop enfoncées → injection de bore.
     pub too_inserted: f64,
     /// Au-dessus : barres trop sorties → dilution.
@@ -532,6 +540,7 @@ pub struct BoronSettings {
 impl Default for BoronSettings {
     fn default() -> Self {
         Self {
+            auto_level: true,
             too_inserted: 40.0,
             too_withdrawn: 80.0,
             band_low: 60.0,

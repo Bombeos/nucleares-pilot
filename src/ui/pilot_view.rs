@@ -127,6 +127,13 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
         Subsystem::Rods => {
             core_program(ui, s, report);
             row(ui, tr!("Température cœur visée"), &mut s.rods.target_temp, 50.0..=700.0, 1.0, " °C", tr!("Zone verte du cadran du jeu : 300-400 °C"));
+            ui.label(tr!("Chaleur au plus juste"));
+            ui.checkbox(&mut s.rods.lowest_heat, tr!("chercher la chaleur la plus basse qui tient la température"))
+                .on_hover_text(tr!(
+                    "Le jeu garde la température immobile sur toute une plage de chaleur : le pilote se tient en bas de cette plage, à moins \
+                     de 1,5 °C sous la température visée. Moins de chaleur, c'est moins d'iode et de xénon. Sans effet en difficulté Avancée"
+                ));
+            ui.end_row();
             startup_profile(ui, s);
             row(
                 ui,
@@ -168,6 +175,14 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
             );
         }
         Subsystem::Boron => {
+            ui.label(tr!("Niveau de bore"));
+            ui.checkbox(&mut s.boron.auto_level, tr!("choisi par le pilote, pour que le cœur tienne le plus longtemps"))
+                .on_hover_text(tr!(
+                    "Le bore freine aussi la production de xénon. Le pilote calcule le niveau avec lequel les barres mettent le plus de temps \
+                     à arriver en bout de course : il prépare la dose à l'arrêt, puis ajuste par petites doses en puissance. Décoché, ou en \
+                     difficulté Avancée : dose fixe à l'arrêt, puis barres gardées dans leur plage idéale"
+                ));
+            ui.end_row();
             let inv = s.commands.rods_100_is_inserted;
             // Une phrase entière par sens : elle se traduit mieux que des morceaux.
             let (inject, from, to, dilute) = if inv {
@@ -175,10 +190,14 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
             } else {
                 (tr!("Bore si extraction sous"), tr!("Extraction idéale : de"), tr!("Extraction idéale : à"), tr!("Dilution si extraction au-dessus de"))
             };
-            rods_row(ui, inject, &mut s.boron.too_inserted, inv, tr!("Barres trop enfoncées : petites injections de bore"));
-            let (low, high) = if inv { (&mut s.boron.band_high, &mut s.boron.band_low) } else { (&mut s.boron.band_low, &mut s.boron.band_high) };
-            rods_row(ui, from, low, inv, tr!("On arrête les corrections dans cette plage"));
-            rods_row(ui, to, high, inv, "");
+            // Ces réglages ne servent pas quand le pilote choisit le niveau de bore.
+            let chosen = s.boron.auto_level && report.is_some_and(|r| r.key.boron_chosen);
+            if !chosen {
+                rods_row(ui, inject, &mut s.boron.too_inserted, inv, tr!("Barres trop enfoncées : petites injections de bore"));
+                let (low, high) = if inv { (&mut s.boron.band_high, &mut s.boron.band_low) } else { (&mut s.boron.band_low, &mut s.boron.band_high) };
+                rods_row(ui, from, low, inv, tr!("On arrête les corrections dans cette plage"));
+                rods_row(ui, to, high, inv, "");
+            }
             rods_row(
                 ui,
                 dilute,
@@ -190,7 +209,7 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
             ui.checkbox(&mut s.boron.shutdown_boration, tr!("préparer la dose de bore (barres enfoncées à fond)"))
                 .on_hover_text(tr!("Préborication avant un démarrage, reborication après un arrêt : injection continue jusqu'à la dose, jamais de dilution"));
             ui.end_row();
-            if s.boron.shutdown_boration {
+            if s.boron.shutdown_boration && !chosen {
                 let max = s.boron.max_ppm.max(0.0);
                 row(ui, tr!("Dose à l'arrêt"), &mut s.boron.shutdown_ppm, 0.0..=max, 5.0, " ppm", tr!("Concentration visée avant le démarrage (700 ppm par défaut)"));
             }

@@ -332,11 +332,15 @@ fn instruments(ui: &mut egui::Ui, rect: Rect, settings: &Settings, report: Optio
     let as_game = |extraction: f64| if inserted { 100.0 - extraction } else { extraction };
     let b = &settings.boron;
     let mut zones: Vec<(f64, f64, Color32)> = Vec::new();
-    for (from, to) in [(0.0, b.too_inserted), (b.too_withdrawn, 100.0)] {
+    // Le pilote choisit le niveau de bore : les barres vont où il faut, seule la fin de leur course compte.
+    let ends = if k.boron_chosen { vec![(b.too_withdrawn, 100.0)] } else { vec![(0.0, b.too_inserted), (b.too_withdrawn, 100.0)] };
+    for (from, to) in ends {
         let (x, y) = (as_game(from), as_game(to));
         zones.push((x.min(y), x.max(y), theme::tint(theme::AMBER, 0.6)));
     }
-    zones.push((as_game(b.band_low).min(as_game(b.band_high)), as_game(b.band_low).max(as_game(b.band_high)), theme::GOLD));
+    if !k.boron_chosen {
+        zones.push((as_game(b.band_low).min(as_game(b.band_high)), as_game(b.band_low).max(as_game(b.band_high)), theme::GOLD));
+    }
     // Centrale à l'arrêt : barres enfoncées et condenseur à l'air sont normaux, rien à signaler.
     let stopped = k.phase.phase == Phase::Shutdown;
     let rods = Dial {
@@ -350,7 +354,11 @@ fn instruments(ui: &mut egui::Ui, rect: Rect, settings: &Settings, report: Optio
         target: None,
         zones,
         color: rods_color(k, settings),
-        hint: tr!("Graduations champagne : plage idéale en puissance ; orange : le bore corrige (réglages sur la page du bore)."),
+        hint: if k.boron_chosen {
+            tr!("Graduations orange : fin de course des barres, il ne reste presque plus de marge. Le pilote choisit le niveau de bore (réglage sur la page du bore).")
+        } else {
+            tr!("Graduations champagne : plage idéale en puissance ; orange : le bore corrige (réglages sur la page du bore).")
+        },
     };
     let service = k.pressurizer_operative.unwrap_or(settings.pressurizer.default_operative);
     let pressure_alert = settings.pressurizer.low_alert.max(settings.pressurizer.high_alert);

@@ -22,7 +22,8 @@
 //!     choisi sur la carte règle ces vitesses (chauffe à 0,25 °C/s en Lent, 0,5 en Moyen, 0,75 en
 //!     Rapide), sans toucher à la limite anti-pic de puissance.
 //!   - **Puissance** : PID sur la température du cœur. Comme les turbines prennent la vapeur demandée
-//!     par le réseau, tenir la température revient à suivre la demande.
+//!     par le réseau, tenir la température revient à suivre la demande. Dès que la température est
+//!     tenue, la chaleur est ramenée au plus juste ([`super::lowest_heat`]) : moins d'iode et de xénon.
 //!   - **Mise à l'arrêt** : comme l'arrêt automatique du jeu (CAutocontrolApagado, lu le 27/12/2026).
 //!     1. Les barres tiennent la température pendant que les turbines descendent à leur charge
 //!        minimale et que le joueur les découple (le disjoncteur est en lecture seule dans l'API). Il
@@ -43,11 +44,13 @@
 //!   cycle à l'autre), un nouvel ordre ne part que si la position voulue a bougé de plus de 0,1 %
 //!   (0,2 % pour changer de sens), et pas plus d'une fois toutes les 3 s, sauf pour enfoncer franchement.
 //! - Boucle lente ([`BoronLoop`]) : le bore suit la phase de conduite ([`super::phase`]), comme
-//!   dans un REP. À l'arrêt, préborication jusqu'à une dose réglable (700 ppm par défaut). Au
-//!   démarrage, dilution par à-coups tant que les barres sont hautes et que le cœur ne chauffe pas.
-//!   En puissance stable, à-coups d'injection si les barres sont trop enfoncées (< 40 % d'extraction),
-//!   de dilution si elles sont trop sorties (> 80 %), jusqu'au retour dans la plage idéale (60-70 %
-//!   d'extraction, soit 30-40 % d'insertion) : c'est ce qui compense le xénon au fil des heures.
+//!   dans un REP. À l'arrêt, préborication jusqu'à la dose du démarrage. Au démarrage, dilution par
+//!   à-coups tant que les barres sont hautes et que le cœur ne chauffe pas. En puissance stable, le bore
+//!   va par petites doses au niveau qui fait tenir le cœur le plus longtemps ([`super::xenon`]).
+//!   Réglage décoché, ou difficulté Avancée : dose fixe à l'arrêt (700 ppm par défaut), puis à-coups
+//!   d'injection si les barres sont trop enfoncées (< 40 % d'extraction), de dilution si elles sont trop
+//!   sorties (> 80 %), jusqu'au retour dans la plage idéale (60-70 % d'extraction, soit 30-40 %
+//!   d'insertion) : c'est ce qui compense le xénon au fil des heures.
 //!   Chaque à-coup est suivi d'une attente, pour laisser les barres compenser sans déstabiliser le
 //!   cœur. En baisse de puissance, rien ; une fois les barres enfoncées à fond, reborication.
 //!   **Borication d'urgence**, quelle que soit la phase (sauf à l'arrêt) : injection continue si le
@@ -61,6 +64,7 @@
 use crate::lang::{Joined, Text, text};
 use super::cells;
 use super::core_model::{Chemistry, CoreView};
+use super::lowest_heat::{self, LowestHeat};
 use super::phase::{Phase, PhaseInfo, SHUTDOWN_EXTRACTION};
 use super::plant::{FUEL_BAYS, Plant, pump_running};
 use super::safety::Overrides;
@@ -260,6 +264,8 @@ pub struct RodsLoop {
     /// Maintien : le cœur est gardé allumé (chaleur au moins [`MIN_LIT`]) ; levé si le cœur dépasse
     /// sa consigne de [`HOLD_LIT_MARGIN`], réarmé quand le régulateur redemande de la chaleur.
     hold_lit: bool,
+    /// Maintien : la chaleur la plus basse qui tient la température.
+    lowest: LowestHeat,
     /// Numéro du dernier ordre du joueur déjà traité.
     last_request: u64,
     /// Phase vue au cycle précédent (pour repérer un arrêt imprévu).
@@ -295,6 +301,7 @@ impl Default for RodsLoop {
             layout_seen: None,
             realign: false,
             hold_lit: true,
+            lowest: LowestHeat::default(),
             last_request: 0,
             last_phase: Phase::Unknown,
             drift: DriftWatch::default(),
@@ -755,7 +762,7 @@ impl RodsLoop {
         }
         let b = &settings.boron;
         if before_start && settings.modes.is_auto(Subsystem::Boron) && b.shutdown_boration {
-            let target = b.shutdown_ppm.min(b.max_ppm);
+            let target = ctx.boron_dose;
             match p.boron_ppm {
                 Some(ppm) if ppm >= target - b.shutdown_band.max(1.0) && p.boron_dosage_ordered.is_none_or(|d| d <= 0.0) => {}
                 Some(ppm) => out.push(text!("dose de bore en préparation ({ppm:.0} → {target:.0} ppm)")),
@@ -1042,7 +1049,31 @@ impl RodsLoop {
                 short(core.slope)
             ),
         );
-        let demand = if heating {
+        // La température tient sur toute une plage de chaleur : la plus basse fait le moins de xénon.
+        let frugal = match core.factor {
+            Some(factor) if self.step == Step::Regulate && !self.realign && (sp - s.target_temp).abs() < 0.05 && lowest_heat_helps(ctx) => {
+                let reading = lowest_heat::Reading {
+                    temp,
+                    setpoint: sp,
+                    above: s.temp_deadband,
+                    factor,
+                    asked: equivalent,
+                    extraction: ext,
+                    ppm: core.chemistry.ppm,
+                };
+                self.lowest.step(reading, |x| core.signed_factor_at(x), ctx.dt, clock)
+            }
+            _ => {
+                self.lowest.pause();
+                None
+            }
+        };
+        let demand = if let Some(lowest) = frugal {
+            let lowest = lowest.clamp_safe(cf_min, cf_max);
+            // Le PID repartira de là, sans à-coup, si la température sort de sa plage.
+            self.pid.reset(lowest);
+            lowest
+        } else if heating {
             // Montée en température : comme un opérateur, on tient la vitesse de chauffe (donc la
             // puissance) plutôt que la température, qui ne réagit qu'en retard à basse puissance.
             let rate = ctx.temp_rate.unwrap_or(0.0);
@@ -1087,7 +1118,11 @@ impl RodsLoop {
         // toute la chaleur demandée (0,07 de CORE_FACTOR à 700 ppm pour 0,05 tenus à chaud).
         // Resserrée aussi avec plusieurs cellules : un mouvement ne doit pas faire un pic de puissance.
         let max_up = max_withdrawal(ctx);
-        let deadband = (REL_DEADBAND * demand.max(MIN_LIT) / core.slope.max(0.05)).min(s.rod_deadband).min(max_up);
+        let mut deadband = (REL_DEADBAND * demand.max(MIN_LIT) / core.slope.max(0.05)).min(s.rod_deadband).min(max_up);
+        if frugal.is_some() {
+            // Au plus juste, la marge est de quelques centièmes : les barres la suivent de plus près.
+            deadband = deadband.min(LOWEST_HEAT_STEP / core.slope.max(0.05));
+        }
         rep.line(text!("Zone morte"), text!("{deadband:.2} % de barres, {:.1} °C de température", s.temp_deadband));
         let mut out = self.rod_order(want, s, deadband, clock, max_up, core.steepness());
         if let Some(cap) = ov.rods_max_extraction
@@ -1111,6 +1146,16 @@ impl RodsLoop {
             text!("Chaleur demandée"),
             text!("{} (le jeu donne {})", short3(demand.max(0.0)), show(core.factor, 3, "")),
         );
+        if frugal.is_some() {
+            rep.line(
+                text!("Chaleur au plus juste"),
+                match self.lowest.edge() {
+                    _ if self.lowest.seeking() => text!("baisse doucement, tant que la température tient : moins de chaleur, moins de xénon"),
+                    Some(edge) => text!("la température tient à partir de {} : moins de chaleur, moins de xénon", short3(edge)),
+                    None => text!("cherchée dès que le bore ne bouge plus"),
+                },
+            );
+        }
         rep.line(
             text!("Ordre envoyé"),
             if inserted_100 {
@@ -1180,6 +1225,18 @@ impl RodsLoop {
             rep.state = LoopState::Forced(text!("sécurité : extraction limitée à {cap:.0} %"));
         }
     }
+}
+
+/// Chercher la chaleur la plus basse sert : le jeu stabilise la température (difficulté Normale ou plus
+/// facile) et compte le xénon.
+fn lowest_heat_helps(ctx: &Ctx) -> bool {
+    ctx.settings.rods.lowest_heat && !ctx.core.chemistry.advanced && ctx.plant.iodine_generation.is_some()
+}
+
+/// Dose de bore à préparer à l'arrêt (ppm).
+pub fn shutdown_dose(settings: &Settings, forecast: &Forecast) -> f64 {
+    let b = &settings.boron;
+    forecast.boron.and_then(|b| b.dose).unwrap_or(b.shutdown_ppm).min(b.max_ppm)
 }
 
 /// Mise à l'arrêt, avant d'enfoncer les barres : ce que seul le joueur peut faire. Les pompes gardent
@@ -1276,7 +1333,8 @@ struct XenonTrend {
 }
 
 impl XenonTrend {
-    fn update(&mut self, xenon: Option<f64>, clock: f64) -> Text {
+    /// `chosen` : le pilote choisit le niveau de bore, sans suivre les barres.
+    fn update(&mut self, xenon: Option<f64>, clock: f64, chosen: bool) -> Text {
         if let Some(x) = xenon {
             match self.reference {
                 Some((t0, x0)) if clock - t0 >= 60.0 => {
@@ -1288,6 +1346,8 @@ impl XenonTrend {
             }
         }
         match self.per_minute {
+            Some(r) if chosen && r > XENON_STEADY => text!("en hausse : les barres sortent peu à peu pour compenser"),
+            Some(r) if chosen && r < -XENON_STEADY => text!("en baisse : les barres rentrent peu à peu"),
             Some(r) if r > XENON_STEADY => text!("en hausse : les barres vont sortir, pas d'injection, le bore dilue au besoin"),
             Some(r) if r < -XENON_STEADY => text!("en baisse : les barres vont rentrer, le bore injecte au besoin"),
             Some(_) => text!("stable"),
@@ -1393,14 +1453,16 @@ impl BoronLoop {
         rep.line(
             text!("Concentration"),
             if s.shutdown_boration {
-                text!("{} (dose à l'arrêt : {:.0} ppm)", show(p.boron_ppm, 0, "ppm"), s.shutdown_ppm)
+                text!("{} (dose à l'arrêt : {:.0} ppm)", show(p.boron_ppm, 0, "ppm"), ctx.boron_dose)
             } else {
                 show(p.boron_ppm, 0, "ppm")
             },
         );
         rep.line(text!("Barres"), rods_text(p, settings.commands.rods_100_is_inserted));
-        rep.line(text!("Plage en puissance"), band_text(settings));
-        rep.line(text!("Xénon"), text!("{} ({})", show(p.xenon, 3, ""), self.xenon.update(p.xenon, ctx.clock)));
+        if forecast.boron.is_none() {
+            rep.line(text!("Plage en puissance"), band_text(settings));
+        }
+        rep.line(text!("Xénon"), text!("{} ({})", show(p.xenon, 3, ""), self.xenon.update(p.xenon, ctx.clock, forecast.boron.is_some())));
         for (label, value) in &forecast.lines {
             rep.line(label.clone(), value.clone());
         }
@@ -1410,7 +1472,8 @@ impl BoronLoop {
         if p.criticality.is_some() || p.core_factor.is_some() {
             rep.line(text!("Criticité (jeu)"), text!("{} · facteur cœur {}", show(p.criticality, 2, ""), show(p.core_factor, 3, "")));
         }
-        if matches!(phase.phase, Phase::Power | Phase::Startup)
+        if forecast.boron.is_none()
+            && matches!(phase.phase, Phase::Power | Phase::Startup)
             && let Some(ext) = p.rods_extraction
         {
             // Coordination avec les barres : le bore qu'il faudrait pour les ramener au milieu de la plage.
@@ -1447,7 +1510,7 @@ impl BoronLoop {
             }
             Phase::Shutdown => self.shutdown(ctx, phase),
             Phase::Startup => self.startup(ctx, phase, ov),
-            Phase::Power => self.at_power(ctx, phase, core_stable, ov),
+            Phase::Power => self.at_power(ctx, phase, core_stable, ov, forecast),
             Phase::Lowering => {
                 self.advance_pulse(ctx.clock, None, None, 0.0, s.wait_s);
                 Plan::idle(
@@ -1617,7 +1680,7 @@ impl BoronLoop {
         let Some(ppm) = ctx.plant.boron_ppm else {
             return Plan::idle(s.filter_idle, text!("aucune"), Some(text!("concentration de bore illisible")));
         };
-        let target = s.shutdown_ppm.min(s.max_ppm);
+        let target = ctx.boron_dose;
         if ppm < target - s.shutdown_band {
             self.dosing_to_target = true;
         }
@@ -1633,7 +1696,7 @@ impl BoronLoop {
             };
         }
         let action = if ppm > target + 50.0 {
-            text!("dose atteinte : {ppm:.0} ppm pour {target:.0} visés, l'excédent sera dilué au démarrage")
+            text!("dose atteinte : {ppm:.0} ppm pour {target:.0} visés, l'excédent sera dilué ensuite s'il gêne")
         } else {
             text!("dose atteinte : {ppm:.0} ppm pour {target:.0} visés")
         };
@@ -1701,8 +1764,9 @@ impl BoronLoop {
         Plan::idle(s.filter_idle, action, Some(waiting.unwrap_or(reason)))
     }
 
-    /// Puissance : barres gardées dans la plage idéale (compense le xénon), une fois le réacteur stable.
-    fn at_power(&mut self, ctx: &mut Ctx, phase: &PhaseInfo, core_stable: bool, ov: &Overrides) -> Plan {
+    /// Puissance, une fois le réacteur stable : bore amené au niveau qui fait tenir le cœur le plus
+    /// longtemps, ou barres gardées dans la plage idéale (compense le xénon).
+    fn at_power(&mut self, ctx: &mut Ctx, phase: &PhaseInfo, core_stable: bool, ov: &Overrides, forecast: &Forecast) -> Plan {
         let settings = ctx.settings;
         let s = &settings.boron;
         let p = ctx.plant;
@@ -1717,6 +1781,9 @@ impl BoronLoop {
                     phase.elapsed_s, settings.phase.stable_delay_s
                 )),
             );
+        }
+        if let Some(boron) = forecast.boron {
+            return self.toward_goal(ctx, boron.goal, core_stable, ov);
         }
         let ext = p.rods_extraction.unwrap_or(50.0);
         // Hystérésis : on démarre hors des seuils, on s'arrête dans la plage idéale.
@@ -1764,7 +1831,7 @@ impl BoronLoop {
                 ctx.alert(
                     Level::Warning,
                     Subsystem::Boron,
-                    text!("Barres trop sorties mais plus de bore à retirer (xénon ?) : baisse la puissance ou attends"),
+                    text!("Barres trop sorties mais plus de bore à retirer (xénon ?) : baisse la température visée du cœur, ou prévois un arrêt"),
                 );
                 Some(text!("plus de bore à retirer"))
             }
@@ -1792,6 +1859,50 @@ impl BoronLoop {
         };
         Plan { dosage, filter, action, waiting }
     }
+
+    /// Puissance, niveau de bore choisi par le pilote : petites doses suivies d'une attente, le temps que
+    /// les barres compensent. Les barres vont où il faut, sans plage idéale.
+    fn toward_goal(&mut self, ctx: &mut Ctx, goal: Option<f64>, core_stable: bool, ov: &Overrides) -> Plan {
+        let s = &ctx.settings.boron;
+        let p = ctx.plant;
+        let ppm = p.boron_ppm.unwrap_or(0.0);
+        let goal = goal.map(|goal| goal.min(s.max_ppm));
+        self.latch = goal.filter(|_| p.boron_ppm.is_some()).map(|goal| if goal > ppm { Need::Add } else { Need::Dilute });
+        let cold = p.core_temp.is_some_and(|t| t < ctx.settings.rods.target_temp - DOSE_MAX_COLD);
+        let blocked = match self.latch {
+            _ if ov.rods_max_extraction.is_some() => Some(text!("sécurité active : le bore attend")),
+            _ if !core_stable => Some(text!("attend que la température du cœur se stabilise")),
+            Some(Need::Add) if cold => Some(text!("attend que le cœur revienne près de sa température")),
+            _ => None,
+        };
+        // Le jeu verse une dose par minute de jeu, d'un coup : un à-coup en donne une ou deux, quelle que
+        // soit la distance. Une filtration est continue : plus longue quand le but est loin.
+        let duration = match self.latch {
+            Some(Need::Dilute) => {
+                let far = goal.map_or(0.0, |goal| (ppm - goal) / DILUTE_SCALE_PPM);
+                s.dilute_pulse_s / ctx.factors.filter * far.clamp(1.0, MAX_PULSE_SCALE)
+            }
+            _ => s.inject_pulse_s / ctx.factors.dosing,
+        };
+        let (active, waiting) = self.advance_pulse(ctx.clock, self.latch, blocked, duration, s.wait_s);
+        let (dosage, filter) = match active {
+            Some(Need::Add) => (s.inject_rate, s.filter_idle),
+            Some(Need::Dilute) => (0.0, s.dilute_speed),
+            None => (0.0, s.filter_idle),
+        };
+        let left = self.pulse_left(ctx.clock);
+        let action = match (goal, active) {
+            (Some(goal), Some(Need::Add)) => {
+                text!("bore {ppm:.0} → {goal:.0} ppm : injection (à-coup n° {}, encore {left:.0} s)", self.pulses)
+            }
+            (Some(goal), Some(Need::Dilute)) => {
+                text!("bore {ppm:.0} → {goal:.0} ppm : dilution (à-coup n° {}, encore {left:.0} s)", self.pulses)
+            }
+            (Some(goal), None) => text!("bore {ppm:.0} → {goal:.0} ppm, par petites doses : le cœur tiendra plus longtemps"),
+            (None, _) => text!("aucune : le niveau de bore convient"),
+        };
+        Plan { dosage, filter, action, waiting }
+    }
 }
 
 /// En puissance, un à-coup de bore dure sa durée réglée pour [`PULSE_SCALE_EXT`] % d'écart entre les
@@ -1800,6 +1911,10 @@ impl BoronLoop {
 /// d'extraction demande de diviser par deux (3500 − ppm), soit des centaines de ppm ; des à-coups
 /// fixes de quelques secondes y mettraient des heures.
 const PULSE_SCALE_EXT: f64 = 5.0;
+/// Niveau de bore choisi par le pilote : un à-coup de dilution s'allonge au-delà de cet écart (ppm), et
+/// une dose attend si le cœur est plus froid que sa consigne de plus que cela (°C).
+const DILUTE_SCALE_PPM: f64 = 100.0;
+const DOSE_MAX_COLD: f64 = 3.0;
 /// En puissance, pas d'injection tant que les barres sont à moins de cet écart (% d'extraction) de
 /// la position d'allumage : faible puissance, le bore ne les ferait pas sortir.
 const LOW_POWER_EXT: f64 = 2.0;
@@ -1857,6 +1972,8 @@ const LANDING_S: f64 = 40.0;
 const REVERSE_BAND: f64 = 2.0;
 /// À faible puissance, la zone morte des barres ne dépasse pas cette part de la chaleur demandée.
 const REL_DEADBAND: f64 = 0.3;
+/// Chaleur au plus juste : les barres suivent la chaleur demandée à cela près (CORE_FACTOR).
+const LOWEST_HEAT_STEP: f64 = 0.015;
 const MAX_PULSE_SCALE: f64 = 6.0;
 
 /// Bore qui mettrait les barres à `target` % d'extraction à chaleur égale, d'après le modèle du cœur
@@ -1985,15 +2102,15 @@ mod tests {
     fn le_xenon_en_hausse_retient_l_injection() {
         let mut trend = XenonTrend::default();
         assert_eq!(trend.injection_hold(None), None, "sans xénon lu, rien n'est retenu");
-        trend.update(Some(30.344), 0.0);
+        trend.update(Some(30.344), 0.0, false);
         assert!(trend.injection_hold(Some(30.344)).unwrap().contains("en cours de mesure"));
         // Journal du 2026-12-22 : +0,15 % de xénon par minute à 30 %, affiché « stable » jusque-là.
-        assert!(trend.update(Some(30.49), 60.0).contains("en hausse"));
+        assert!(trend.update(Some(30.49), 60.0, false).contains("en hausse"));
         assert!(trend.injection_hold(Some(30.49)).unwrap().contains("monte encore"));
         // À l'équilibre, ou en baisse, le bore peut de nouveau agir.
-        assert_eq!(trend.update(Some(30.495), 120.0), "stable");
+        assert_eq!(trend.update(Some(30.495), 120.0, false), "stable");
         assert_eq!(trend.injection_hold(Some(30.495)), None);
-        assert!(trend.update(Some(30.2), 180.0).contains("en baisse"));
+        assert!(trend.update(Some(30.2), 180.0, false).contains("en baisse"));
         assert_eq!(trend.injection_hold(Some(30.2)), None);
     }
 }

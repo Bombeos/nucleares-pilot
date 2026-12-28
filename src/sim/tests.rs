@@ -703,10 +703,13 @@ fn le_xenon_qui_s_accumule_fait_diluer_sans_eteindre_le_coeur() {
 fn la_filtration_est_annoncee_des_heures_a_l_avance() {
     // Trop de bore (2 900 ppm), iode déjà haut, carte du bore sur OFF : le pilote annonce quand les barres passeront
     // sous 20 % d'insertion, et jusqu'où monte le xénon. On laisse faire pour comparer.
+    // (Barres gardées dans leur plage idéale : sinon, le pilote annonce le meilleur niveau de bore.)
     let (sim, mut settings, mut pilot) = partie_22_12();
+    settings.boron.auto_level = false;
     settings.modes.set(Subsystem::Boron, Mode::Manual);
     let mut sim = sim.with_game_poison(60.0, 28.0);
     sim.boron_ppm = 2900.0;
+    sim.gc.mw_per_factor = 660.0;
     run(&mut sim, &mut pilot, &settings, 900.0, 1.0, |_, _| {});
     let card = |pilot: &Pilot| {
         let report = pilot.report();
@@ -716,7 +719,7 @@ fn la_filtration_est_annoncee_des_heures_a_l_avance() {
     eprintln!("{outlook:?}\n{:#?}", card(&pilot));
     let Some(crate::control::xenon::Verdict::Filter { in_min, ppm }) = outlook.verdict else { panic!("{:?}", outlook.verdict) };
     assert!(in_min > 180.0, "annoncé {in_min:.0} min avant");
-    assert!((2100.0..2850.0).contains(&ppm), "jusqu'à {ppm:.0} ppm");
+    assert!((1700.0..2650.0).contains(&ppm), "jusqu'à {ppm:.0} ppm");
     assert!(card(&pilot).iter().any(|(l, v)| l == "Barres prévues" && v.contains("filtrer")));
     let warned = |pilot: &Pilot| pilot.report().alerts.iter().any(|a| a.message.contains("remets la carte Bore sur AUTO"));
     assert!(warned(&pilot), "{:?}", pilot.report().alerts);

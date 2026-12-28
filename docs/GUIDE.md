@@ -18,6 +18,7 @@ A dashboard and autopilot for the game **Nucleares** (chemistry mode: boron + xe
 | + | Loops in service (only one early in a game); SGs and condenser started in the order of the game's procedure (SG at 60%, retention tank at 45%, then vacuum pump) | **done, tested on the mock game, to be confirmed in the real game** |
 | + | Plant capacity worked out from the game (generators, loops, banks, tank volumes): settings in % of that capacity, from the start to the end of a game | **done, tested on the mock game, to be confirmed in the real game** |
 | + | Xenon forecast: how high it climbs, how soon, and whether the rods will be enough or boron will have to be filtered out | **done, checked against a log from December 22, to be tried in the real game** |
+| + | Lasting as long as possible against xenon: boron level chosen by the pilot (before ignition, then at power) and lowest core heat | **done, tested on the mock game, to be tried in the real game** |
 | + | One-click update: the pilot sees that its code has changed, recompiles itself and restarts in the same modes | **done, tested on the mock game, to be tried for real** |
 | + | Update from GitHub: the installed pilot sees that a new version has been published, downloads it and restarts in the same modes | **done, tried for real with the mock game** |
 | + | Maintenance mode: the whole plant, or a single loop while the others produce, brought to and held in the state the game requires for repairs | **done, tested on the mock game, to be tried in the real game** |
@@ -186,7 +187,7 @@ from different players can be compared.
 | System | In AUTO |
 |---|---|
 | Core (rods) | Moves the rods (`RODS_ALL_POS_ORDERED`) like in a real plant: **start-up** and **shutdown** on your orders (buttons on the card, see below), and **in production** a PID holds the target temperature (350 °C by default) while the turbines draw the steam. The controllers ask for an amount of **heat** (`CORE_FACTOR`), which the **core model** translates into a rod position (see "Core model" below): boron, xenon and iodine are taken into account automatically. Against rod chatter and hunting: a dead band (0.1% of rod travel, tighter at low power; 0.3 °C when holding temperature), at least 3 s between two moves (except for a firm insertion), and twice the dead band to change direction. Against power spikes (which produce xenon): the requested heat never rises by more than 0.25 per second, nor by more than 60% of the game's threshold in one move (threshold +0.5 per cycle on Normal difficulty, +0.2 above). The rods never go lower than just before the ignition position (any lower and they have no effect). |
-| Boron | Follows the plant phase (see below), like in a real plant: **in shutdown**, it prepares the boron dose (700 ppm by default, adjustable on the card) by continuous injection; **during start-up**, it dilutes in small pulses as long as the rods are high (insertion < 20%) and the core is not heating, and stops as soon as it heats; **at power**, it keeps the rods in the ideal range (30-40% insertion): small injections if they are too far in (> 60%), without waiting for the core to be stable (unless it is already cooling fast), small dilutions if they are too far out (< 20%), but only when the core has been stable for 1 min, which makes up for the xenon over the hours; **emergency boration**, in every phase except shutdown: continuous injection as soon as the core goes above the alarm (390 °C) without coming back down, or the rods are at their lowest and the core is still heating (more than 5 °C above the setpoint, or heating twice too fast), until things are back to normal; **during power reduction**, it does nothing, then restores the dose (reboration) once the rods are fully in. |
+| Boron | Follows the plant phase (see below), like in a real plant: **in shutdown**, it prepares, by continuous injection, the boron dose with which the core will last the longest; **during start-up**, it dilutes in small pulses as long as the rods are high (insertion < 20%) and the core is not heating, and stops as soon as it heats; **at power**, it brings the boron to the best level in small doses (see "Lasting as long as possible against xenon" below); if you untick that setting, or on Advanced difficulty, the shutdown dose is fixed (700 ppm by default) and the boron keeps the rods in the ideal range (30-40% insertion): small injections if they are too far in (> 60%), without waiting for the core to be stable (unless it is already cooling fast), small dilutions if they are too far out (< 20%), but only when the core has been stable for 1 min, which makes up for the xenon over the hours; **emergency boration**, in every phase except shutdown: continuous injection as soon as the core goes above the alarm (390 °C) without coming back down, or the rods are at their lowest and the core is still heating (more than 5 °C above the setpoint, or heating twice too fast), until things are back to normal; **during power reduction**, it does nothing, then restores the dose (reboration) once the rods are fully in. |
 | SGs | Feeds each steam generator through its secondary pump (`COOLANT_SEC_CIRCULATION_PUMP_x_ORDERED_SPEED`), like in a real PWR (see "Steam generators" below): target level depending on the phase, three-element control (steam out, water in, level), low and high level backups, vents and drain. |
 | Production | Runs the turbines like in a real plant (see "Turbines and production" below): steam is admitted only if the condenser has its vacuum, **run-up** to 3,060 rpm, then **you synchronize** the generator (synchroscope + breaker); after that the MSCV valves follow the grid demand (+2% margin) in a ramp, at the tightest 1% notch **above demand**, the bypass holds the SG pressure while giving up its share to the MSCV in advance, and on shutdown the load comes down before you open the breaker. Overspeed is monitored. |
 | Condenser | Follows the phase, like in a real plant (see "Condenser" below): water make-up that keeps up with the filling of the SGs, circulation pump before the vacuum pump, vacuum made **before** the steam arrives and then held economically, steam ejectors, draining of the retention tank. |
@@ -333,7 +334,8 @@ The core card shows "The core ignites at", the sensitivity of the rods and the l
 learned model" (advanced settings) goes back to the game's values. These figures are those of a core with a single
 new cell; with other cells, see below.
 
-Boron and rods work together: the boron card shows how much boron it would take to bring the rods back to the
+**Rods in their ideal range** (boron level chosen by the pilot unticked, or Advanced difficulty; this paragraph and the next
+one). Boron and rods work together: the boron card shows how much boron it would take to bring the rods back to the
 middle of the ideal range (calculated by the model). At power, the boron pulses are longer when the rods are
 far from the range (up to 6 times), because in the game, moving rods from 35 to 65% withdrawal takes hundreds
 of ppm. No injection at low power: the pilot calculates (core model, without xenon or iodine) the boron it
@@ -356,20 +358,50 @@ change, and recalculates every 10 s.
   speed. After a shutdown: the peak, then the decline.
 - "Rod forecast": the furthest-out position to come. Either the rods will be enough, or they will go below 20%
   insertion (the dilution threshold), with the delay and the boron to aim for, or filtering would not be
-  enough and power will have to be reduced.
+  enough and the core target temperature will have to be lowered, or a shutdown planned. When the pilot chooses the boron
+  level: the time before the rods reach the end of their travel, and the best boron level.
 - "Forecast check": the rise predicted one game hour earlier, compared with the measured rise.
 
 If filtering is expected within 24 h of game time, an alert says so: time enough to open the ion column valves
-by hand (chemistry room), or to put the Boron card back to AUTO. The forecast is for information only and
-commands nothing: it is always the real position of the rods that triggers dilution.
+by hand (chemistry room), or to put the Boron card back to AUTO. The real position of the
+rods triggers dilution, not the forecast; only the boron level chosen by the pilot relies on it.
 
-The iodine and xenon laws come from logs of real games (December 17 to 22). On the one from December 22, at
+The iodine and xenon laws come from the game's code and from logs of real games (December 17 to 28). On the one from December 22, at
 constant boron, the calculation matches the xenon to within 0.4 points and the rods to within 1%, up to 7 h of
 game time later. At CORE_FACTOR ≈ 3.7 (20 MW grid) and 2,447 ppm, it gives about 57% xenon, nearly reached
 after some thirty game hours, with the rods around 29% insertion. Beyond the power levels seen in those logs
-(CORE_FACTOR ≈ 5), the card says that it cannot forecast. Worth knowing: in the game, less boron means more
+(CORE_FACTOR ≈ 5), the card says that it cannot forecast, and the boron keeps the rods in their ideal range. Worth knowing: in the game, less boron means more
 xenon later, so filtering too much ends up pushing the rods out again; the suggested amount takes this into
 account (boron never goes down more than necessary).
+
+### Lasting as long as possible against xenon
+
+Over time, xenon takes heat away from the core, the fuel wears out, and the rods come out to make up for it. When they reach
+the end of their travel, the core cools down. Two settings, ticked by default, put that moment off (Normal difficulty or
+easier; on Advanced, boron has no effect on xenon and nothing changes).
+
+**Boron level chosen by the pilot** (boron page, "Settings"). Boron takes a little heat away, but it also slows the production
+of iodine and xenon, which take away far more. From the current iodine, xenon, fuel and heat, the pilot works out the level at
+which the rods take the longest to reach the end of their travel: often between 1,500 and 1,900 ppm.
+
+- **In shutdown**, it prepares this dose before ignition. With a clean core, the dose is larger; if xenon is left, it is
+  limited to what the rods can make up for right away.
+- **At power**, it recalculates every minute and corrects in small doses followed by a wait, only if the gain is worth it (at
+  least 3% and 2 game hours, 10% to go back the other way). It waits if the core is too cold or not stable.
+- The rods then no longer have an ideal range: they go where they need to, all the way out.
+
+**Lowest heat** (core page, "Settings"). The game keeps the core temperature still over a whole range of heat: at 350 °C,
+`CORE_FACTOR` can go from about 3.4 to 3.9 without the temperature moving. Yet iodine and xenon depend only on this heat. So the
+pilot lowers it gently until the temperature starts to give way (a few tenths of a degree), goes back up just above that point
+and stays there; it checks again from time to time. The temperature stays between the setpoint and 1.5 °C below it; beyond that,
+the usual controller takes over.
+
+On the mock game set up like the author's game (clean core, 732 ppm, low demand), the previous way of running loses the
+temperature after 3 and a half game days; with these two settings, 29% insertion is left after 7 days. This is a calculation:
+the real time depends on your demand, your temperature and your fuel.
+
+When even the best boron level is no longer enough, an alert says so one game day ahead: plan a shutdown. A new cell gives some
+margin back, and in the game's code, repairing the core (maintenance) resets iodine and xenon to zero.
 
 ### Several fuel cells
 
@@ -884,7 +916,7 @@ cargo run --release
 cargo test --release
 ```
 
-292 tests (290 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
+307 tests (305 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
 
 - **Core and boron**: complete start-up from cold shutdown and shutdown on order, full shutdown down to a cold core (off
   the grid, rods, pumps at full speed), with one or three loops, with or without the external supply, cancelled, sped up or resumed after an
@@ -951,7 +983,8 @@ src/
     reactor.rs         core (start-up, production, shutdown) and boron (by phase)
     core_model.rs      learned core model (ignition, slope, chemistry), data/modele_coeur.json
     cells.rs           fuel cells and their rod banks: heat of the whole core, banks that follow
-    xenon.rs           xenon forecast (equilibrium, delay, enough rods or boron to filter)
+    xenon.rs           xenon forecast (equilibrium, delay, enough rods or boron to filter), best boron level
+    lowest_heat.rs     lowest heat that holds the core temperature
     primary.rs         primary pumps and pressurizer
     secondary.rs       steam generators (by phase, three-element control, vents)
     turbine.rs         turbines and production (start, synchronization, load, reduction, overspeed)
