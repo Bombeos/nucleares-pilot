@@ -530,6 +530,14 @@ pub struct Sim {
     pub boron_ppm: f64,
     pub dosage_rate: f64,
     pub filter_speed: f64,
+    /// Interrupteur de la pompe du filtre au bore et vannes d'entrée et de sortie de la colonne à ions,
+    /// manœuvrés par le joueur seulement. Comme le jeu : la pompe tourne même vannes fermées.
+    pub filter_switch: bool,
+    pub column_valves: [SimValve; 2],
+    /// Temps réel (s) que le jeu met à montrer une pompe de bore en marche, et temps de marche demandé
+    /// (s de jeu) au dosage et au filtre.
+    pub boron_pump_lag_s: f64,
+    pub boron_pumps_on_s: [f64; 2],
     pub xenon: f64,
     /// Iode et xénon qui évoluent comme dans le vrai jeu (voir [`IODINE_GAIN`]) au lieu du xénon
     /// simplifié du faux jeu. Se règle avec [`Sim::with_game_poison`].
@@ -745,6 +753,10 @@ impl Sim {
             boron_ppm: 500.0,
             dosage_rate: 0.0,
             filter_speed: 0.0,
+            filter_switch: true,
+            column_valves: [SimValve::opened(), SimValve::opened()],
+            boron_pump_lag_s: 0.0,
+            boron_pumps_on_s: [0.0; 2],
             xenon: 0.805,
             game_poison: false,
             prim_ordered: [50.0; LOOPS],
@@ -1309,7 +1321,13 @@ impl Sim {
         // Chimie et xénon.
         let up = self.upgrades;
         let dosed = if self.steady.is_some() { self.game_dose() } else { self.dosage_rate / 100.0 * 4.0 * up.dosing_pump * dt };
-        self.boron_ppm += dosed - self.filter_speed / 100.0 * 0.01 * up.filter_pump * self.boron_ppm * dt;
+        let [dosing, filtering] = [self.dosage_rate > 0.0, self.filter_on()];
+        for (on_s, on) in self.boron_pumps_on_s.iter_mut().zip([dosing, filtering]) {
+            *on_s = if on { *on_s + dt } else { 0.0 };
+        }
+        let through = self.column_valves.iter().map(|v| v.position / 100.0).fold(1.0, f64::min);
+        let filter = if filtering { self.filter_speed / 100.0 * through } else { 0.0 };
+        self.boron_ppm += dosed - filter * 0.01 * up.filter_pump * self.boron_ppm * dt;
         self.boron_ppm = self.boron_ppm.max(0.0);
         if self.game_poison {
             let minutes = dt / GAME_MINUTE_S;
@@ -1602,8 +1620,10 @@ impl Sim {
         n("CHEM_BORON_DOSAGE_ORDERED", self.dosage_rate);
         n("CHEM_BORON_FILTER_ORDERED", self.filter_speed);
         n("CHEMICAL_DOSING_PUMP_DRY_STATUS", 4.0);
-        n("CHEMICAL_FILTER_PUMP_STATUS", if self.filter_speed > 0.0 { 2.0 } else { 0.0 });
-        n("CHEMICAL_DOSING_PUMP_STATUS", if self.dosage_rate > 0.0 { 2.0 } else { 0.0 });
+        let lag = self.boron_pump_lag_s * self.speed;
+        let status = |on: bool, on_s: f64| if on && on_s >= lag { 2.0 } else { 0.0 };
+        n("CHEMICAL_FILTER_PUMP_STATUS", status(self.filter_on(), self.boron_pumps_on_s[1]));
+        n("CHEMICAL_DOSING_PUMP_STATUS", status(self.dosage_rate > 0.0, self.boron_pumps_on_s[0]));
         n("CORE_FACTOR", self.core_factor());
         n("CORE_XENON_CUMULATIVE", self.xenon_pct());
         n("CORE_IODINE_CUMULATIVE", self.gc.iodine_pct);
@@ -1759,7 +1779,12 @@ impl Sim {
         json!({ "values": values, "errors": {} }).to_string()
     }
 
-    fn valves(&self) -> [(&'static str, SimValve); 19] {
+    /// La pompe du filtre au bore tourne : interrupteur sur marche et au moins 1 % demandé.
+    fn filter_on(&self) -> bool {
+        self.filter_switch && self.filter_speed >= 1.0
+    }
+
+    fn valves(&self) -> [(&'static str, SimValve); 21] {
         // Vannes d'entrée des éjecteurs et de retour : le faux jeu suppose que ce sont les mêmes que
         // les vannes STEAM_EJECTOR_* (le tableau montre leur position).
         let shown = |position: f64| SimValve { position, actuator: "OFF" };
@@ -1783,6 +1808,8 @@ impl Sim {
             ("VALVULA_ENTRADA_EJECTOR_EVA", shown(self.ejector_startup)),
             ("VALVULA_ENTRADA_EJECTOR_TUR", shown(self.ejector_operational)),
             ("VALVULA_RETORNO_CONDENSADOR", shown(self.return_valve)),
+            ("Core_Valve_01", self.column_valves[0]),
+            ("Core_Valve_02", self.column_valves[1]),
         ]
     }
 
@@ -1794,18 +1821,20 @@ impl Sim {
             valves.insert(name.to_string(), json!({ "Actuator": valve.actuator, "Value": valve.position, "State": state }));
         }
         // Pompes de circulation, comme le jeu : clé = nom interne, « ID » = nom du tableau.
-        let mut pumps = Map::new();
-        for i in 0..LOOPS {
-            // Comme le jeu : « EnergySufficent » est faux dès que la pompe ne tourne pas.
-            for (key, id, on) in [
+        let loops = (0..LOOPS).flat_map(|i| {
+            [
                 (format!("BC_{i}_REFRIGERANTE_CIRCULACION"), format!("PumpNuc_{}", i + 1), self.prim_switch[i]),
                 (format!("BC_{i}_GENERADOR_CIRCULACION"), format!("PumpCon_{}", i + 1), self.sec_pump_on(i)),
-            ] {
-                let state = json!({ "Active": on, "Dry": false, "Overload": false, "SetSpeedReached": true,
-                    "EnergySufficent": on, "MaintenanceRequired": false, "UnderConstruction": false,
-                    "Destroyed": false, "Flooded": false });
-                pumps.insert(key, json!({ "Type": "Bomba", "ID": id, "Sector": "", "Flow": [0.0, 0.0], "State": state }));
-            }
+            ]
+        });
+        let filter = ("BC_0_QUIMICA_CIRCULACION_QUIMICA".to_string(), "BOMBA_Q2_FILTRADO".to_string(), self.filter_on());
+        let mut pumps = Map::new();
+        for (key, id, on) in loops.chain([filter]) {
+            // Comme le jeu : « EnergySufficent » est faux dès que la pompe ne tourne pas.
+            let state = json!({ "Active": on, "Dry": false, "Overload": false, "SetSpeedReached": true,
+                "EnergySufficent": on, "MaintenanceRequired": false, "UnderConstruction": false,
+                "Destroyed": false, "Flooded": false });
+            pumps.insert(key, json!({ "Type": "Bomba", "ID": id, "Sector": "", "Flow": [0.0, 0.0], "State": state }));
         }
         // Cuves, avec les noms du jeu en français : le pilote y lit leur volume maximal.
         let mut vessels = Map::new();

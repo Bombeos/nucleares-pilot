@@ -215,3 +215,118 @@ fn barres_calmes_quand_le_bore_et_la_demande_changent() {
         });
     });
 }
+
+/// Pilote face à la partie du 28/12, avec trop de bore (barres trop sorties : il faut filtrer), à la
+/// vitesse `speed` du jeu. Les pompes de bore y mettent `lag` s réelles à se montrer en marche.
+struct Filtering {
+    sim: Sim,
+    settings: Settings,
+    pilot: Pilot,
+}
+
+impl Filtering {
+    fn new(speed: f64, lag: f64) -> Self {
+        let (mut sim, mut settings, pilot) = partie_28_12(2600.0, 66.0, 64.0);
+        settings.boron.auto_level = false;
+        sim.speed = speed;
+        sim.boron_pump_lag_s = lag;
+        Self { sim, settings, pilot }
+    }
+
+    /// `seconds` s de jeu, lues toutes les 0,16 s réelles comme dans son journal ; renvoie les alertes de
+    /// filtration vues (une fois chacune).
+    fn run(&mut self, seconds: f64) -> Vec<(crate::control::Level, String)> {
+        const READ_S: f64 = 0.16;
+        let mut seen = Vec::new();
+        let end = self.sim.time + seconds;
+        while self.sim.time < end {
+            self.pilot.set_valves(self.sim.panel());
+            for command in self.pilot.step(&self.sim.values(), &self.settings, READ_S) {
+                self.sim.post(&command.variable, &command.value.format(&self.settings.commands)).expect("commande acceptée");
+            }
+            self.sim.step(READ_S * self.sim.speed);
+            for alert in self.alerts() {
+                if !seen.contains(&alert) {
+                    seen.push(alert);
+                }
+            }
+        }
+        seen
+    }
+
+    fn alerts(&self) -> Vec<(crate::control::Level, String)> {
+        let alerts = &self.pilot.report().alerts;
+        alerts.iter().filter(|a| a.message.contains("La filtration n")).map(|a| (a.level, a.message.to_string())).collect()
+    }
+}
+
+#[test]
+fn filtration_sans_alerte_quand_tout_est_pret() {
+    // La pompe met jusqu'à 2 s réelles à se montrer en marche : 8 s de jeu en ×4, plus que les 6 s de jeu
+    // qu'attendait l'ancienne alerte.
+    for (speed, lag) in [(1.0, 2.0), (4.0, 0.9), (4.0, 2.0)] {
+        let mut game = Filtering::new(speed, lag);
+        let ppm = game.sim.boron_ppm;
+        let alerts = game.run(900.0);
+        assert!(game.sim.boron_ppm < ppm - 20.0, "×{speed} : bore {ppm:.0} → {:.0} ppm", game.sim.boron_ppm);
+        assert!(alerts.is_empty(), "×{speed}, {lag} s : {alerts:?}");
+    }
+}
+
+#[test]
+fn filtration_pompe_eteinte_vannes_ouvertes() {
+    // La partie de l'auteur, le 28/12 au soir : vannes ouvertes, interrupteur de la pompe coupé. L'alerte
+    // accusait les vannes, et restait affichée après la mise en marche.
+    use crate::control::Level;
+    for speed in [1.0, 4.0] {
+        let mut game = Filtering::new(speed, 0.5);
+        game.sim.filter_switch = false;
+        let ppm = game.sim.boron_ppm;
+        let alerts = game.run(900.0);
+        assert!(!alerts.is_empty(), "×{speed} : aucune alerte");
+        for (level, message) in &alerts {
+            assert_eq!(*level, Level::Warning, "{message}");
+            assert!(message.contains("interrupteur de la pompe du filtre au bore") && !message.contains("vanne"), "{message}");
+        }
+        assert!((game.sim.boron_ppm - ppm).abs() < 1.0);
+
+        // Le joueur l'allume : l'alerte disparaît en quelques secondes réelles, sans attendre l'à-coup suivant.
+        game.sim.filter_switch = true;
+        game.run(3.0 * speed);
+        assert!(game.alerts().is_empty(), "×{speed} : {:?}", game.alerts());
+        let alerts = game.run(900.0);
+        assert!(alerts.is_empty(), "×{speed} : {alerts:?}");
+        assert!(game.sim.boron_ppm < ppm - 20.0, "×{speed} : bore à {:.0} ppm", game.sim.boron_ppm);
+    }
+}
+
+#[test]
+fn filtration_pompe_eteinte_carte_sur_off() {
+    // Le pilote demandait 1 % pour voir l'interrupteur : sur OFF, il ne laisse pas cet ordre derrière lui.
+    let mut game = Filtering::new(4.0, 0.5);
+    game.sim.filter_switch = false;
+    game.run(900.0);
+    assert!(game.sim.filter_speed >= 1.0);
+    game.settings.modes.set(crate::control::Subsystem::Boron, crate::control::Mode::Manual);
+    game.run(20.0);
+    assert_eq!(game.sim.filter_speed, 0.0);
+    assert!(game.alerts().is_empty());
+}
+
+#[test]
+fn filtration_vannes_fermees() {
+    // Vannes fermées, le jeu montre quand même la pompe en marche : le pilote ne le voyait pas.
+    for closed in [[true, false], [false, true], [true, true]] {
+        let mut game = Filtering::new(4.0, 0.5);
+        let ppm = game.sim.boron_ppm;
+        for (valve, closed) in game.sim.column_valves.iter_mut().zip(closed) {
+            valve.position = if closed { 0.0 } else { 100.0 };
+        }
+        let alerts = game.run(900.0);
+        assert!(alerts.len() == 1 && alerts[0].1.contains("une vanne de la colonne à ions est fermée"), "{alerts:?}");
+        assert!((game.sim.boron_ppm - ppm).abs() < 1.0);
+        game.sim.column_valves.iter_mut().for_each(|v| v.position = 100.0);
+        game.run(5.0);
+        assert!(game.alerts().is_empty(), "{:?}", game.alerts());
+    }
+}

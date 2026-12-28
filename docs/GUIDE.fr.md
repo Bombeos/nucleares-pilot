@@ -390,8 +390,8 @@ et refait le calcul toutes les 10 s.
   bore : le temps avant que les barres arrivent en bout de course, et le meilleur niveau de bore.
 - « Prévision vérifiée » : la hausse prévue une heure de jeu plus tôt, comparée à la hausse mesurée.
 
-Si la filtration est prévue dans moins de 24 h de jeu, une alerte l'annonce : le temps d'ouvrir à la
-main les vannes de la colonne à ions (salle chimie), ou de remettre la carte Bore sur AUTO. La
+Si la filtration est prévue dans moins de 24 h de jeu, une alerte l'annonce : le temps d'allumer
+la pompe du filtre au bore et d'ouvrir à la main les vannes de la colonne à ions (salle chimie), ou de remettre la carte Bore sur AUTO. La
 position réelle des barres déclenche la dilution, pas la prévision ; seul le niveau de bore choisi par le pilote s'appuie
 sur elle.
 
@@ -884,9 +884,11 @@ les 5 précédents sont gardés en `coeur-1.csv`…).
   commandes et sens des barres », dans la page Réglages.
 - Les booléens sont envoyés en `True` / `False` et les décimales avec un point : si le jeu refuse
   une commande, le journal l'indique et le format se change au même endroit.
-- La filtration du bore ne marche que si les vannes d'entrée et de sortie de la colonne à ions ont
-  été ouvertes **à la main** en salle chimie : le pilote prévient s'il voit la pompe de filtration
-  rester arrêtée.
+- La filtration du bore demande deux choses **à la main** : l'interrupteur de la pompe du filtre au bore sur marche
+  (en salle de contrôle ou en salle chimie) et les vannes d'entrée et de sortie de la colonne à ions ouvertes (salle
+  chimie). Le pilote ne règle que la vitesse de la pompe, et la laisse à 0 % quand il n'a rien à filtrer : tu peux
+  laisser l'interrupteur sur marche. Il dit ce qui manque : pompe qui ne démarre pas, ou vanne fermée. Tant que la
+  pompe ne démarre pas, il lui demande 1 % pour la voir repartir dès que tu l'allumes.
 - Les gains des PID n'ont été réglés que sur le faux jeu : commence un élément à la fois, en
   regardant la courbe dans le jeu.
 - Cœur : fais d'abord un démarrage avec le cœur en ESSAI (le journal montre les positions que le

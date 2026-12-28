@@ -68,7 +68,7 @@ use super::cells;
 use super::core_model::{Chemistry, CoreView, READING_LAG_S};
 use super::lowest_heat::{self, LowestHeat};
 use super::phase::{Phase, PhaseInfo, SHUTDOWN_EXTRACTION};
-use super::plant::{FUEL_BAYS, Plant, pump_running};
+use super::plant::{FUEL_BAYS, PUMP_MIN_ORDER, Plant, pump_off_short, pump_running};
 use super::safety::Overrides;
 use super::settings::{CoreOrder, CoreRequest, RodsSettings, Settings};
 use super::xenon::Forecast;
@@ -1454,16 +1454,67 @@ pub struct BoronLoop {
     next_allowed: f64,
     pulses: u32,
     latched_since: Option<f64>,
-    /// Filtration demandée mais pompe de filtration arrêtée.
-    filter_stalled: DriftWatch,
-    /// Problème de filtration constaté, gardé jusqu'à ce que la pompe tourne.
-    filter_problem: bool,
-    /// Même chose pour la pompe de dosage (injection).
-    dosing_stalled: DriftWatch,
-    dosing_problem: bool,
+    /// Une dilution est voulue, à-coup en cours ou à venir.
+    wants_dilution: bool,
+    /// Pompe du filtre au bore, puis pompe de dosage (injection), commandées mais qui ne démarrent pas.
+    filter_start: PumpStart,
+    dosing_start: PumpStart,
     xenon: XenonTrend,
     /// Borication d'urgence en cours (cœur trop chaud, ou barres au plancher et cœur qui chauffe).
     emergency: bool,
+}
+
+/// Une pompe de bore ne démarre pas si elle reste arrêtée après tout ce temps d'ordre de marche. Le jeu met
+/// 0,2 à 2 s réelles à la montrer en marche, à toute vitesse (journaux de l'auteur du 28/12) : il faut donc
+/// aussi un minimum en temps réel, car à ×4, 6 s de jeu ne durent que 1,5 s.
+const PUMP_START_S: f64 = 6.0;
+const PUMP_START_REAL_S: f64 = 3.0;
+
+/// Surveille qu'une pompe commandée démarre.
+#[derive(Debug, Default)]
+struct PumpStart {
+    /// Temps de marche demandé sans la voir tourner, à-coups additionnés (s de jeu).
+    waited: f64,
+    /// Elle ne démarre pas : gardé jusqu'à ce qu'elle tourne.
+    failed: bool,
+}
+
+impl PumpStart {
+    /// `ordered` : le jeu a reçu un ordre de marche.
+    fn update(&mut self, ordered: bool, status: Option<i64>, ctx: &Ctx) {
+        let Some(status) = status else { return };
+        if pump_running(status) {
+            *self = Self::default();
+        } else if ordered {
+            self.waited += ctx.dt;
+            let speed = ctx.plant.sim_speed.unwrap_or(1.0);
+            self.failed |= self.waited >= PUMP_START_S.max(PUMP_START_REAL_S * speed);
+        }
+    }
+}
+
+/// Pompe du filtre au bore et vannes d'entrée et de sortie de la colonne à ions dans VALVE_PANEL_JSON.
+const FILTER_PUMP_ID: &str = "BOMBA_Q2_FILTRADO";
+const COLUMN_INLET: &str = "Core_Valve_01";
+const COLUMN_OUTLET: &str = "Core_Valve_02";
+
+/// Une vanne manuelle de la colonne à ions est fermée. La pompe du filtre tourne quand même (code du jeu),
+/// mais ne retire rien.
+fn column_closed(plant: &Plant) -> bool {
+    [COLUMN_INLET, COLUMN_OUTLET].into_iter().any(|name| plant.valves.get(name).is_some_and(|v| v.closed.unwrap_or(v.position <= 0.5)))
+}
+
+/// Pourquoi la pompe du filtre ne démarre pas. Son statut ne dépend pas des vannes (code du jeu) : elle
+/// reste arrêtée si son interrupteur est coupé, et l'API ne règle que sa vitesse.
+fn filter_pump_off(plant: &Plant) -> Text {
+    match plant.valves.pumps.get(FILTER_PUMP_ID) {
+        Some(p) if !p.built() || p.flooded == Some(true) || p.maintenance == Some(true) => {
+            text!("La filtration ne démarre pas : la pompe du filtre au bore est {}", pump_off_short(Some(p), None))
+        }
+        _ => text!(
+            "La filtration ne démarre pas : allume l'interrupteur de la pompe du filtre au bore, en salle de contrôle ou en salle chimie (le pilote ne règle que sa vitesse)"
+        ),
+    }
 }
 
 impl BoronLoop {
@@ -1478,7 +1529,7 @@ impl BoronLoop {
 
     /// Passage en MANUEL : on ne laisse jamais une injection ou une dilution en cours.
     pub fn disengage(&mut self, ctx: &mut Ctx) {
-        if self.pulse.is_some() || self.dosing_to_target || self.emergency {
+        if self.pulse.is_some() || self.dosing_to_target || self.emergency || self.filter_start.failed {
             ctx.out.number(Subsystem::Boron, DOSAGE_VAR, 0.0, 0.01, ctx.clock);
             ctx.out.number(Subsystem::Boron, FILTER_VAR, ctx.settings.boron.filter_idle, 0.01, ctx.clock);
         }
@@ -1546,11 +1597,12 @@ impl BoronLoop {
             self.dosing_to_target = false;
             self.pulse = None;
             self.pulses = 0;
-            self.dosing_stalled.reset();
-            self.dosing_problem = false;
+            self.filter_start = PumpStart::default();
+            self.dosing_start = PumpStart::default();
         }
 
-        let plan = if let Some(plan) = self.emergency(ctx, phase) {
+        self.wants_dilution = false;
+        let mut plan = if let Some(plan) = self.emergency(ctx, phase) {
             plan
         } else {
             match phase.phase {
@@ -1570,6 +1622,12 @@ impl BoronLoop {
             }
             }
         };
+
+        // Pompe du filtre qui ne démarre pas : à 0 % le jeu ne montre pas son interrupteur. Un ordre à 1 %
+        // la montre en marche dès que le joueur l'allume, et le pilote revient alors à son réglage.
+        if self.filter_start.failed && plan.dosage <= 0.0 && matches!(phase.phase, Phase::Startup | Phase::Power) {
+            plan.filter = plan.filter.max(PUMP_MIN_ORDER);
+        }
 
         ctx.out.number(Subsystem::Boron, DOSAGE_VAR, plan.dosage, 0.01, ctx.clock);
         ctx.out.number(Subsystem::Boron, FILTER_VAR, plan.filter, 0.01, ctx.clock);
@@ -1591,28 +1649,22 @@ impl BoronLoop {
             );
         }
 
-        let stalled = plan.filter > 0.5 && p.filter_pump_status.is_some_and(|st| !pump_running(st));
-        if self.filter_stalled.check(stalled, ctx.clock, 6.0) {
-            self.filter_problem = true;
+        let ordered = |plan: f64, game: Option<f64>, least: f64| plan >= least && game.is_none_or(|game| game >= least);
+        self.filter_start.update(ordered(plan.filter, p.boron_filter_ordered, PUMP_MIN_ORDER), p.filter_pump_status, ctx);
+        if self.filter_start.failed {
+            // Rien à filtrer pour l'instant : simple rappel.
+            let level = if self.wants_dilution { Level::Warning } else { Level::Info };
+            ctx.alert(level, Subsystem::Boron, filter_pump_off(p));
         }
-        if p.filter_pump_status.is_some_and(pump_running) {
-            self.filter_problem = false;
-        }
-        if self.filter_problem {
+        if self.wants_dilution && column_closed(p) {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Boron,
-                text!("La filtration ne démarre pas : ouvre à la main les vannes d'entrée et de sortie de la colonne à ions (salle chimie)"),
+                text!("La filtration n'agit pas : une vanne de la colonne à ions est fermée. Ouvre à la main celles d'entrée et de sortie (salle chimie)"),
             );
         }
-        let stalled = plan.dosage > 0.0 && p.dosing_pump_status.is_some_and(|st| !pump_running(st));
-        if self.dosing_stalled.check(stalled, ctx.clock, 6.0) {
-            self.dosing_problem = true;
-        }
-        if p.dosing_pump_status.is_some_and(pump_running) {
-            self.dosing_problem = false;
-        }
-        if self.dosing_problem {
+        self.dosing_start.update(ordered(plan.dosage, p.boron_dosage_ordered, 0.01), p.dosing_pump_status, ctx);
+        if self.dosing_start.failed {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Boron,
@@ -1645,6 +1697,7 @@ impl BoronLoop {
         duration: f64,
         wait: f64,
     ) -> (Option<Need>, Option<Text>) {
+        self.wants_dilution = want == Some(Need::Dilute);
         if let Some((need, until)) = self.pulse
             && (clock >= until || want != Some(need))
         {

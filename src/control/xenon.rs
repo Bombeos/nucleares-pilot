@@ -391,7 +391,7 @@ impl Forecast {
                         Level::Info,
                         text!(
                             "Xénon : les barres passeront le seuil de dilution ({limit}) {when}. Le pilote filtrera alors le bore{from} \
-                             à ≈ {target:.0} ppm : ouvre d'avance les vannes de la colonne à ions (salle chimie)"
+                             à ≈ {target:.0} ppm : allume d'avance la pompe du filtre au bore et ouvre les vannes de la colonne à ions (salle chimie)"
                         ),
                     )
                 } else {

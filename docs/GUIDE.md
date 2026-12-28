@@ -364,8 +364,8 @@ change, and recalculates every 10 s.
   level: the time before the rods reach the end of their travel, and the best boron level.
 - "Forecast check": the rise predicted one game hour earlier, compared with the measured rise.
 
-If filtering is expected within 24 h of game time, an alert says so: time enough to open the ion column valves
-by hand (chemistry room), or to put the Boron card back to AUTO. The real position of the
+If filtering is expected within 24 h of game time, an alert says so: time enough to switch on the boron
+filter pump and open the ion column valves by hand (chemistry room), or to put the Boron card back to AUTO. The real position of the
 rods triggers dilution, not the forecast; only the boron level chosen by the pilot relies on it.
 
 The iodine and xenon laws come from the game's code and from logs of real games (December 17 to 28). On the one from December 22, at
@@ -816,8 +816,11 @@ After an incident on the core, `coeur.csv` is useful too (it is replaced at the 
   direction", on the Settings page.
 - Booleans are sent as `True` / `False` and decimals with a point: if the game refuses a command, the log says so and
   the format can be changed in the same place.
-- Boron filtration only works if the inlet and outlet valves of the ion column have been opened **by hand** in the
-  chemistry room: the pilot warns you if it sees the filtration pump staying off.
+- Boron filtration needs two things done **by hand**: the boron filter pump switched on (in the control room or in the
+  chemistry room), and the inlet and outlet valves of the ion column open (chemistry room). The pilot only sets the
+  speed of the pump, and leaves it at 0% when there is nothing to filter: you can leave the switch on. It tells you what
+  is missing: a pump that does not start, or a closed valve. While the pump does not start, it asks for 1% so as to see
+  it run as soon as you switch it on.
 - The PID gains were only tuned on the mock game: start with one system at a time, watching the curve in the game.
 - Core: first do a start-up with the core in TEST (the log shows the positions the pilot would send), then in AUTO,
   with boron and safety in AUTO as well (boron is what slows things down if the rods reach their lowest). Watch the

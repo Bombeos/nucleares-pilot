@@ -32,7 +32,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::lang::{Joined, Text, text, tr};
-use super::plant::{LOOPS, Plant, pump_running};
+use super::plant::{LOOPS, PUMP_MIN_ORDER, Plant, pump_running};
 use super::settings::{Adapt, Adaptation, Settings};
 use super::{Alert, Level, Subsystem};
 
@@ -436,7 +436,8 @@ impl ComponentTracker {
             let filter_cmd = plant.boron_filter_ordered.unwrap_or(0.0);
             let filter_runs = plant.filter_pump_status.is_none_or(pump_running);
             let dosing = (dosage > BORON_ON).then_some(dosage);
-            let filtering = (filter_cmd > BORON_ON && filter_runs).then_some(filter_cmd);
+            // À 1 %, le pilote cherche seulement si la pompe du filtre est allumée : rien à mesurer.
+            let filtering = (filter_cmd > PUMP_MIN_ORDER && filter_runs).then_some(filter_cmd);
             // Injection : mesurée seulement sans filtration en même temps (sinon l'effet est mêlé).
             if filtering.is_some() {
                 self.dosing_window = None;
