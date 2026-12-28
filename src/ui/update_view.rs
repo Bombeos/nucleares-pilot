@@ -1,12 +1,13 @@
-//! Bandeau de mise à jour, en haut de la fenêtre : visible seulement quand il y a quelque chose à dire.
+//! Bandeau de mise à jour, en haut de la fenêtre : visible seulement quand il y a quelque chose à dire. Et
+//! la carte « Mises à jour » des réglages, pour vérifier à la main.
 
 use std::time::SystemTime;
 
 use eframe::egui::{self, Color32, RichText};
 
 use crate::lang::tr;
-use super::theme;
-use crate::update::{RELEASE, UpdateState, release};
+use super::{element_view, theme, widgets};
+use crate::update::{RELEASE, Search, UpdateState, release};
 
 /// Hauteur maximale du texte de l'erreur, au-delà il défile (px).
 const ERROR_HEIGHT: f32 = 260.0;
@@ -104,6 +105,52 @@ pub fn banner(ui: &mut egui::Ui, state: &UpdateState, blocker: Option<&str>, not
         }),
     }
     action
+}
+
+/// Carte des réglages : version en marche, résultat de la dernière vérification, et de quoi la refaire.
+/// Vrai si le joueur demande une vérification.
+pub fn card(ui: &mut egui::Ui, state: &UpdateState, search: &Search) -> bool {
+    let mut check = false;
+    widgets::card(ui, |ui| {
+        element_view::section(ui, tr!("Mises à jour"));
+        let small = |text: String| RichText::new(text).small().color(theme::MUTED);
+        let Some(version) = RELEASE else {
+            ui.label(small(tr!("Programme compilé sur ce PC : il suit le code de son dossier, pas GitHub.").into()));
+            return;
+        };
+        ui.label(strong(tr!("Version {version}")));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            // Pendant un téléchargement ou un redémarrage, le bandeau dit où ça en est.
+            let busy = search.running || matches!(state, UpdateState::Downloading { .. } | UpdateState::Ready { .. });
+            check = ui.add_enabled(!busy, egui::Button::new(tr!("Vérifier maintenant"))).clicked();
+            if search.running {
+                ui.spinner();
+                ui.label(tr!("Vérification en cours…"));
+            } else if let Some(error) = &search.error {
+                ui.label(RichText::new(tr!("Vérification impossible : {error}.")).color(theme::RED));
+            } else if let UpdateState::Published { version } = state {
+                ui.label(RichText::new(tr!("La version {version} est sortie.")).color(theme::AMBER));
+            } else if *state == UpdateState::UpToDate {
+                ui.label(RichText::new(tr!("Tu as la dernière version.")).color(theme::GREEN));
+            }
+        });
+        ui.add_space(4.0);
+        if let Some(last) = search.last {
+            ui.label(small(checked(last)));
+        }
+        ui.label(small(tr!("Le pilote vérifie toutes les heures si une nouvelle version est publiée sur GitHub.").into()));
+    });
+    check
+}
+
+/// « Dernière vérification il y a 3 min. »
+fn checked(time: SystemTime) -> String {
+    match time.elapsed().map_or(0, |age| age.as_secs()) / 60 {
+        0 => tr!("Dernière vérification à l'instant.").into(),
+        minutes @ 1..60 => tr!("Dernière vérification il y a {} min.", minutes),
+        minutes => tr!("Dernière vérification il y a {} h.", minutes / 60),
+    }
 }
 
 fn frame(ui: &mut egui::Ui, color: Color32, add: impl FnOnce(&mut egui::Ui)) {

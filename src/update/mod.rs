@@ -1,11 +1,13 @@
 //! Mise à jour du pilote en un clic. Selon d'où vient le programme :
 //!
 //! - version publiée sur GitHub (`nucleares-pilot.exe` téléchargé) : il regarde toutes les
-//!   [`RELEASE_CHECK_INTERVAL`] si une version plus récente est publiée, la télécharge et redémarre ;
+//!   [`RELEASE_CHECK_INTERVAL`], ou quand le joueur le demande, si une version plus récente est publiée,
+//!   la télécharge et redémarre ;
 //! - compilé depuis le dossier du projet (`lancer.bat`) : il voit que le code du dossier a changé, se
 //!   recompile et redémarre.
 //!
 //! - [`release`]     : versions publiées sur GitHub ;
+//! - [`last_check`]  : heure de la dernière question à GitHub, gardée d'un lancement à l'autre ;
 //! - [`fingerprint`] : empreinte des sources, gravée dans le programme à la compilation (`build.rs`) ;
 //! - [`compile`]     : compilation par `cargo`, à côté du programme en marche ;
 //! - [`relaunch`]    : relais entre l'ancien programme et le nouveau ;
@@ -18,6 +20,7 @@
 
 pub mod compile;
 pub mod fingerprint;
+pub mod last_check;
 pub mod relaunch;
 pub mod release;
 pub mod rescue;
@@ -31,6 +34,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use compile::Project;
 use fingerprint::Source;
+use last_check::LastCheck;
 pub use relaunch::{Relaunch, Resume, WindowPlace};
 use release::{Channel, Release, Version};
 pub use rescue::Rescue;
@@ -43,8 +47,9 @@ pub const RELEASE: Option<&str> = option_env!("NUCLEARES_RELEASE");
 /// Réponse à `--version` d'un programme qui n'a pas été publié.
 pub const LOCAL_BUILD: &str = "local build";
 
-/// Intervalle entre deux questions à GitHub (qui en accepte 60 par heure et par connexion Internet).
-const RELEASE_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// Intervalle entre deux questions à GitHub, relances du pilote comprises (voir [`last_check`]). Le bouton
+/// « Vérifier maintenant » n'attend pas.
+pub const RELEASE_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Intervalle entre deux vérifications des sources (dates et tailles ; le contenu n'est relu que si
 /// elles ont bougé).
 const CHECK_INTERVAL: Duration = Duration::from_secs(3);
@@ -70,6 +75,23 @@ pub enum UpdateState {
     Ready { exe: PathBuf, previous: PathBuf },
     /// La compilation ou le téléchargement a échoué, le programme en marche continue.
     Failed { message: String, detail: String },
+}
+
+/// Recherche d'une nouvelle version sur GitHub, pour la page des réglages.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Search {
+    pub running: bool,
+    /// Dernière fois que GitHub a répondu.
+    pub last: Option<SystemTime>,
+    /// Pourquoi la dernière question est restée sans réponse.
+    pub error: Option<String>,
+}
+
+/// Ce que le joueur demande au thread « mise_a_jour ».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    Update,
+    Check,
 }
 
 /// Suit les sources du dossier et dit si elles diffèrent de celles du programme.
@@ -107,41 +129,59 @@ impl Watch {
 /// Côté interface : l'état de la mise à jour, et le bouton.
 pub struct Updater {
     state: Arc<Mutex<UpdateState>>,
-    orders: Sender<()>,
+    search: Arc<Mutex<Search>>,
+    orders: Sender<Order>,
 }
 
 impl Updater {
     /// Démarre la surveillance de GitHub ou des sources. `notify` est appelé à chaque changement d'état.
     pub fn spawn(data_dir: PathBuf, notify: impl Fn() + Send + 'static) -> Self {
         let state = Arc::new(Mutex::new(UpdateState::Unknown));
+        let search = Arc::new(Mutex::new(Search::default()));
         let (orders, inbox) = mpsc::channel();
-        let board = Board { state: Arc::clone(&state), log: data_dir.join(LOG_FILE), notify };
+        let board = Board { state: Arc::clone(&state), search: Arc::clone(&search), log: data_dir.join(LOG_FILE), notify };
         // Sans ce thread, il n'y a pas de bouton « Mettre à jour » : le reste du pilote marche.
         let _ = thread::Builder::new().name("mise_a_jour".into()).spawn(move || {
             if RELEASE.is_some() {
                 if let Some(channel) = Channel::of_this_program() {
-                    Follower { channel, latest: None, board }.run(&inbox);
+                    let last_check = LastCheck { file: data_dir.join(last_check::FILE), version: channel.current() };
+                    Follower { channel, latest: None, last_check, board }.run(&inbox);
                 }
             } else if let Some(project) = Project::of_this_program() {
                 Worker { project, watch: Watch::new(BUILT_FROM), board }.run(&inbox);
             }
         });
-        Self { state, orders }
+        Self { state, search, orders }
     }
 
     pub fn state(&self) -> UpdateState {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    pub fn search(&self) -> Search {
+        self.search.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// Lance la mise à jour (sans effet si elle est déjà en cours).
     pub fn start(&self) {
-        let _ = self.orders.send(());
+        let _ = self.orders.send(Order::Update);
+    }
+
+    /// Demande tout de suite à GitHub s'il y a une nouvelle version.
+    pub fn check(&self) {
+        // Affichée en cours dès le clic, pour qu'un double clic ne demande pas deux fois.
+        let running = |on| self.search.lock().unwrap_or_else(|e| e.into_inner()).running = on;
+        running(true);
+        if self.orders.send(Order::Check).is_err() {
+            running(false);
+        }
     }
 }
 
 /// Ce que le thread montre à l'interface, et son compte rendu.
 struct Board<N> {
     state: Arc<Mutex<UpdateState>>,
+    search: Arc<Mutex<Search>>,
     log: PathBuf,
     notify: N,
 }
@@ -160,6 +200,11 @@ impl<N: Fn()> Board<N> {
         }
     }
 
+    fn edit_search(&self, edit: impl FnOnce(&mut Search)) {
+        edit(&mut self.search.lock().unwrap_or_else(|e| e.into_inner()));
+        (self.notify)();
+    }
+
     fn write_log(&self, text: &str) {
         let _ = self.log.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&self.log, text));
     }
@@ -170,44 +215,78 @@ struct Follower<N> {
     channel: Channel,
     /// Version plus récente que ce programme, une fois trouvée.
     latest: Option<Release>,
+    last_check: LastCheck,
     board: Board<N>,
 }
 
 impl<N: Fn()> Follower<N> {
-    fn run(mut self, orders: &Receiver<()>) {
+    fn run(mut self, orders: &Receiver<Order>) {
         self.channel.clean();
-        self.check();
+        let mut next = Instant::now() + self.first_wait();
         loop {
-            match orders.recv_timeout(RELEASE_CHECK_INTERVAL) {
-                Ok(()) => {
+            match orders.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(Order::Update) => {
                     self.update();
                     // Clics arrivés pendant le téléchargement.
                     while orders.try_recv().is_ok() {}
+                    self.board.edit_search(|search| search.running = false);
                 }
-                Err(RecvTimeoutError::Timeout) => self.check(),
+                Ok(Order::Check) | Err(RecvTimeoutError::Timeout) => {
+                    self.check();
+                    next = Instant::now() + RELEASE_CHECK_INTERVAL;
+                }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     }
 
-    /// GitHub injoignable : rien ne change à l'écran, on redemandera.
+    /// Attente avant la première question : aucune, sauf si ce programme vient de la poser lors d'un
+    /// lancement précédent et n'avait rien de plus récent à proposer.
+    fn first_wait(&self) -> Duration {
+        let Some((at, age)) = self.last_check.recent(RELEASE_CHECK_INTERVAL) else { return Duration::ZERO };
+        self.board.edit_search(|search| search.last = Some(at));
+        self.board.set(UpdateState::UpToDate);
+        RELEASE_CHECK_INTERVAL - age
+    }
+
     fn check(&mut self) {
-        if matches!(self.board.get(), UpdateState::Ready { .. }) {
-            return;
-        }
-        match self.channel.newer() {
-            Ok(None) => {
+        let error = if matches!(self.board.get(), UpdateState::Ready { .. }) {
+            None
+        } else {
+            self.board.edit_search(|search| search.running = true);
+            self.ask().err()
+        };
+        self.board.edit_search(|search| {
+            search.running = false;
+            search.error = error;
+        });
+    }
+
+    /// GitHub injoignable : le bandeau ne change pas, on redemandera.
+    fn ask(&mut self) -> Result<(), String> {
+        let found = self.channel.newer().inspect_err(|error| {
+            self.board.write_log(&tr!("Recherche d'une nouvelle version sur GitHub : {error}.\n"));
+        })?;
+        let now = SystemTime::now();
+        self.board.edit_search(|search| search.last = Some(now));
+        match found {
+            None => {
+                self.last_check.save(now);
                 self.latest = None;
                 self.board.set(UpdateState::UpToDate);
             }
-            // L'erreur reste affichée tant qu'une autre version n'est pas publiée.
-            Ok(found) if found == self.latest && matches!(self.board.get(), UpdateState::Failed { .. }) => {}
-            Ok(Some(release)) => {
-                self.board.set(UpdateState::Published { version: release.version });
-                self.latest = Some(release);
+            Some(release) => {
+                // Pas encore installée : elle sera reproposée dès le prochain lancement.
+                self.last_check.forget();
+                // L'erreur reste affichée tant qu'une autre version n'est pas publiée.
+                let known = self.latest.as_ref() == Some(&release);
+                if !(known && matches!(self.board.get(), UpdateState::Failed { .. })) {
+                    self.board.set(UpdateState::Published { version: release.version });
+                    self.latest = Some(release);
+                }
             }
-            Err(error) => self.board.write_log(&tr!("Recherche d'une nouvelle version sur GitHub : {error}.\n")),
         }
+        Ok(())
     }
 
     fn update(&mut self) {
@@ -240,17 +319,17 @@ struct Worker<N> {
 }
 
 impl<N: Fn()> Worker<N> {
-    fn run(mut self, orders: &Receiver<()>) {
+    fn run(mut self, orders: &Receiver<Order>) {
         self.project.clean();
         self.check();
         loop {
             match orders.recv_timeout(CHECK_INTERVAL) {
-                Ok(()) => {
+                Ok(Order::Update) => {
                     self.update();
                     // Clics arrivés pendant la compilation.
                     while orders.try_recv().is_ok() {}
                 }
-                Err(RecvTimeoutError::Timeout) => self.check(),
+                Ok(Order::Check) | Err(RecvTimeoutError::Timeout) => self.check(),
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
@@ -336,5 +415,97 @@ mod tests {
     fn ce_programme_connait_ses_sources() {
         let project = Project::of_this_program().expect("les tests tournent dans le dossier du projet");
         assert_eq!(fingerprint::hash(&fingerprint::list(&project.root).unwrap()).unwrap(), BUILT_FROM);
+    }
+
+    /// Un pilote en 0.1.1 qui suit un petit GitHub, et le nombre de questions reçues par celui-ci.
+    fn follower(root: &Path, tag: &'static str, status: Arc<Mutex<u16>>) -> (Follower<fn()>, Arc<Mutex<u32>>) {
+        let asked = Arc::new(Mutex::new(0));
+        let count = Arc::clone(&asked);
+        let api = release::tests::serve(move |_, _| {
+            *count.lock().unwrap() += 1;
+            (*status.lock().unwrap(), release::tests::answer(tag, "x", 1, "00").to_string().into_bytes())
+        });
+        let channel = Channel::new(&api, Version::parse("0.1.1").unwrap(), root.join("pilote")).unwrap();
+        let last_check = LastCheck { file: root.join("data").join(last_check::FILE), version: channel.current() };
+        let board = Board { state: Arc::new(Mutex::new(UpdateState::Unknown)), search: Arc::default(), log: root.join("journal.txt"), notify: (|| ()) as fn() };
+        (Follower { channel, latest: None, last_check, board }, asked)
+    }
+
+    #[test]
+    fn un_pilote_relance_attend_la_fin_de_l_heure_pour_redemander() {
+        let root = project_dir("heure");
+        let status = Arc::new(Mutex::new(200));
+        let search = |f: &Follower<fn()>| f.board.search.lock().unwrap().clone();
+
+        // Premier lancement : question tout de suite, rien de plus récent.
+        let (mut first, _) = follower(&root, "v0.1.1", Arc::clone(&status));
+        assert_eq!(first.first_wait(), Duration::ZERO);
+        first.check();
+        assert_eq!(first.board.get(), UpdateState::UpToDate);
+        assert!(search(&first).last.is_some() && !search(&first).running);
+
+        // Relancé juste après : il attend le reste de l'heure et dit quand il a vérifié.
+        let (second, asked) = follower(&root, "v0.1.1", Arc::clone(&status));
+        let wait = second.first_wait();
+        assert!(wait > RELEASE_CHECK_INTERVAL - Duration::from_secs(60) && wait <= RELEASE_CHECK_INTERVAL, "{wait:?}");
+        assert_eq!(second.board.get(), UpdateState::UpToDate);
+        assert!(search(&second).last.is_some());
+        assert_eq!(*asked.lock().unwrap(), 0);
+
+        // Plus d'une heure, horloge reculée, autre version ou fichier abîmé : question tout de suite.
+        let seconds = |ago: i64| SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as i64 - ago;
+        for text in [format!("0.1.1 {}", seconds(3601)), format!("0.1.1 {}", seconds(-600)), format!("0.1.2 {}", seconds(60)), "0.1.1".into(), String::new()] {
+            fs::write(&second.last_check.file, &text).unwrap();
+            assert_eq!(second.first_wait(), Duration::ZERO, "{text}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn une_version_trouvee_est_reproposee_au_lancement_suivant() {
+        let root = project_dir("reproposee");
+        let status = Arc::new(Mutex::new(200));
+        let (mut pilot, _) = follower(&root, "v0.1.2", Arc::clone(&status));
+        pilot.last_check.save(SystemTime::now());
+        let published = UpdateState::Published { version: Version::parse("0.1.2").unwrap() };
+        pilot.check();
+        assert_eq!(pilot.board.get(), published);
+        assert_eq!(pilot.first_wait(), Duration::ZERO, "pas installée : à reproposer");
+
+        // GitHub ne répond plus : le bandeau reste, la page des réglages dit pourquoi.
+        *status.lock().unwrap() = 403;
+        let before = pilot.board.search.lock().unwrap().last;
+        pilot.check();
+        assert_eq!(pilot.board.get(), published);
+        let search = pilot.board.search.lock().unwrap().clone();
+        assert!(!search.running && search.error.unwrap().contains("403"));
+        assert_eq!(search.last, before);
+
+        *status.lock().unwrap() = 200;
+        pilot.check();
+        assert_eq!(pilot.board.search.lock().unwrap().error, None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn le_bouton_verifie_sans_attendre_l_heure() {
+        let root = project_dir("bouton");
+        let (pilot, asked) = follower(&root, "v0.1.1", Arc::new(Mutex::new(200)));
+        // Vérifié il y a peu : rien ne part avant l'heure, sauf par le bouton.
+        pilot.last_check.save(SystemTime::now());
+        let (orders, inbox) = mpsc::channel();
+        let updater = Updater { state: Arc::clone(&pilot.board.state), search: Arc::clone(&pilot.board.search), orders };
+        let thread = thread::spawn(move || pilot.run(&inbox));
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(*asked.lock().unwrap(), 0);
+        updater.check();
+        let start = Instant::now();
+        while updater.search().running && start.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!((*asked.lock().unwrap(), updater.search().error, updater.state()), (1, None, UpdateState::UpToDate));
+        drop(updater);
+        thread.join().unwrap();
+        let _ = fs::remove_dir_all(&root);
     }
 }

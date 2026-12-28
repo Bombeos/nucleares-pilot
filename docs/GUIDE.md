@@ -49,7 +49,9 @@ close it first: it never closes it for you, as it may be running the plant. Unin
 
 The running pilot shows a banner with an **"Update"** button:
 
-- **installed pilot**: when a newer version is published on GitHub. It checks when it starts, then every 10 minutes;
+- **installed pilot**: when a newer version is published on GitHub. It checks every hour. To check right away:
+  **Settings**, "Updates" card, **"Check now"**. The time of the last check is kept from one start to the next: when
+  opened again within the hour, the pilot waits for the rest of it, unless a newer version is waiting to be installed;
 - **pilot compiled with `lancer.bat`**: when the code in the folder changes (it waits for 10 s without changes, so
   that all the files have time to arrive). It does not look at GitHub: get the new code first (`git pull`).
 
@@ -140,7 +142,7 @@ do by hand in the real game.
 ## The screen
 
 - **Menu on the left**: the overview, one page per plant system, then Maintenance (see "Maintenance mode"
-  below), Commands (the latest commands worked out), Variables (everything the game provides) and Settings (language, game address, upgraded components, full
+  below), Commands (the latest commands worked out), Variables (everything the game provides) and Settings (language, updates, game address, upgraded components, full
   log, command format). The green or orange dot to the right of a name means the system is in AUTO or in TEST; a
   triangle means it has an alert. In a narrow window (under 1,120 px), the menu only keeps its icons and the
   name appears on hover.
@@ -916,7 +918,7 @@ cargo run --release
 cargo test --release
 ```
 
-307 tests (305 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
+310 tests (308 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
 
 - **Core and boron**: complete start-up from cold shutdown and shutdown on order, full shutdown down to a cold core (off
   the grid, rods, pumps at full speed), with one or three loops, with or without the external supply, cancelled, sped up or resumed after an
@@ -948,8 +950,8 @@ cargo test --release
   and ×3, everything frozen while paused, full reading loop, log read back identically, limited disk space and slow disk,
   screen areas without overlap from 520 to 2,600 px wide, missing or absurd values shown without crashing, readable text on
   every background, every text of the code translated into English, settings that fit in their card in every language,
-  update offered only when the content of the code has changed or a newer version is published, damaged
-  download refused.
+  update offered only when the content of the code has changed or a newer version is published, hourly
+  check that survives a restart, damaged download refused.
 
 The size of the log over one hour of the mock game is measured separately:
 
@@ -1007,7 +1009,7 @@ src/
     widgets.rs         building blocks: card, dial, gauge, OFF / TEST / AUTO switch
     theme.rs, icons.rs, fonts/   colors, icons, embedded fonts and their licenses
     steady.rs          heights kept for 10 s: the screen does not jump
-    update_view.rs     "Update" banner
+    update_view.rs     "Update" banner, "Updates" card of the settings
     close_view.rs      question before closing a pilot that is running the plant
 ```
 

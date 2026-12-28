@@ -612,7 +612,7 @@ impl PilotApp {
         });
     }
 
-    /// Page « Réglages » : liaison avec le jeu, journal complet, composants, format des commandes.
+    /// Page « Réglages » : langue, mises à jour, liaison avec le jeu, journal complet, composants, format des commandes.
     fn tools(&mut self, ui: &mut egui::Ui) {
         let journal = self.poller.journal_status();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -620,6 +620,10 @@ impl PilotApp {
             let zones = widgets::two_columns(ui);
             let left = widgets::column(ui, "reglages_gauche", zones.left(), |ui| {
                 self.language_card(ui);
+                ui.add_space(widgets::GAP);
+                if update_view::card(ui, &self.updater.state(), &self.updater.search()) {
+                    self.updater.check();
+                }
                 ui.add_space(widgets::GAP);
                 self.link_card(ui);
                 ui.add_space(widgets::GAP);

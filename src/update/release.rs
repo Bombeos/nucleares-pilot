@@ -105,7 +105,7 @@ impl Channel {
         Self::new(LATEST_API, current, std::env::current_exe().ok()?)
     }
 
-    fn new(api: &str, current: Version, running: PathBuf) -> Option<Self> {
+    pub(super) fn new(api: &str, current: Version, running: PathBuf) -> Option<Self> {
         let http = Client::builder()
             .timeout(TIMEOUT)
             .user_agent(format!("nucleares-pilot/{current}"))
@@ -114,6 +114,11 @@ impl Channel {
             .build()
             .ok()?;
         Some(Self { http, api: api.into(), current, running })
+    }
+
+    /// Version de ce programme.
+    pub fn current(&self) -> Version {
+        self.current
     }
 
     /// La dernière version publiée, si elle est plus récente que ce programme.
@@ -294,7 +299,7 @@ fn network(error: &reqwest::Error) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
@@ -313,7 +318,7 @@ mod tests {
         Sha256::digest(content).iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
-    fn answer(tag: &str, url: &str, size: usize, sha256: &str) -> Json {
+    pub fn answer(tag: &str, url: &str, size: usize, sha256: &str) -> Json {
         serde_json::json!({
             "tag_name": tag,
             "assets": [
@@ -324,7 +329,7 @@ mod tests {
     }
 
     /// Petit GitHub : répond à chaque requête par `reply(chemin)`, sur un port libre. Rend son adresse.
-    fn serve(reply: impl Fn(&str, &str) -> (u16, Vec<u8>) + Send + 'static) -> String {
+    pub fn serve(reply: impl Fn(&str, &str) -> (u16, Vec<u8>) + Send + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let address = base.clone();

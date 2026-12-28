@@ -52,8 +52,10 @@ désinstallation (Paramètres de Windows, **Applications installées**) demande 
 
 Le pilote ouvert affiche un bandeau avec un bouton **« Mettre à jour »** :
 
-- **pilote installé** : quand une version plus récente est publiée sur GitHub. Il regarde au lancement,
-  puis toutes les 10 minutes ;
+- **pilote installé** : quand une version plus récente est publiée sur GitHub. Il vérifie toutes les heures.
+  Pour vérifier tout de suite : **Réglages**, carte « Mises à jour », **« Vérifier maintenant »**. L'heure de la
+  dernière vérification est gardée d'un lancement à l'autre : rouvert dans l'heure, le pilote attend la fin de
+  celle-ci, sauf si une version plus récente attend d'être installée ;
 - **pilote compilé avec `lancer.bat`** : quand le code du dossier change (il attend 10 s sans
   changement, pour laisser arriver tous les fichiers). Il ne regarde pas GitHub : récupère d'abord le
   nouveau code (`git pull`).
@@ -151,7 +153,7 @@ main dans le vrai jeu.
 ## L'écran
 
 - **Menu à gauche** : la vue d'ensemble, une page par élément de la centrale, puis Maintenance (voir
-  « Mode maintenance » plus bas), Commandes (les dernières commandes calculées), Variables (tout ce que le jeu donne) et Réglages (langue, adresse du jeu,
+  « Mode maintenance » plus bas), Commandes (les dernières commandes calculées), Variables (tout ce que le jeu donne) et Réglages (langue, mises à jour, adresse du jeu,
   composants améliorés, journal complet, format des commandes). Le point vert ou orange à droite
   d'un nom : l'élément est en AUTO ou en ESSAI ; un triangle : il a une alerte. Fenêtre étroite
   (moins de 1 120 px) : le menu ne garde que ses pictogrammes, le nom s'affiche au survol.
@@ -1001,7 +1003,7 @@ cargo run --release
 cargo test --release
 ```
 
-307 tests (305 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
+310 tests (308 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
 pendant une heure de jeu, bore par phases avec un démarrage complet depuis l'arrêt à froid,
 démarrage et mise à l'arrêt du cœur sur ordre, arrêt complet jusqu'au cœur froid (découplage, barres, pompes à
 fond), avec un ou trois circuits, avec ou sans alimentation externe, annulé, accéléré ou repris après une mise à jour, pas de redémarrage après un SCRAM, préborication
@@ -1033,8 +1035,8 @@ des transformateurs, vue d'ensemble : zones sans recouvrement ni
 débordement, de 520 à 2 600 px de large, valeurs absentes ou folles affichées sans planter, textes
 lisibles sur tous les fonds, consignes et réglages qui tiennent dans la colonne la plus
 étroite dans chaque langue, tous les textes du code traduits en anglais, production et mise à l'arrêt qui continuent après une mise à jour, mise à jour proposée
-seulement quand le contenu du code a changé ou qu'une version plus récente est publiée, téléchargement
-abîmé refusé, mode maintenance : centrale entière depuis la pleine puissance jusqu'à l'état exigé pour réparer puis
+seulement quand le contenu du code a changé ou qu'une version plus récente est publiée, vérification
+chaque heure même si le pilote est relancé, téléchargement abîmé refusé, mode maintenance : centrale entière depuis la pleine puissance jusqu'à l'état exigé pour réparer puis
 remise en service, rien d'arrêté avant que le cœur soit froid, ce qui est arrêté gardé à l'arrêt, un circuit retiré
 pendant que les autres produisent, dernière turbine jamais retirée, trois options, élément sur OFF laissé au joueur,
 reprise après une mise à jour ou une fermeture du programme…). La taille du journal sur une heure de faux jeu se mesure à part :
@@ -1094,7 +1096,7 @@ src/
     widgets.rs         briques : carte, cadran, jauge, interrupteur OFF / ESSAI / AUTO
     theme.rs, icons.rs, fonts/   couleurs, pictogrammes, polices embarquées et leurs licences
     steady.rs          hauteurs gardées 10 s : l'écran ne saute pas
-    update_view.rs     bandeau « Mettre à jour »
+    update_view.rs     bandeau « Mettre à jour », carte « Mises à jour » des réglages
     close_view.rs      question avant de fermer un pilote qui conduit
 ```
 
