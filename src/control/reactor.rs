@@ -59,9 +59,10 @@
 //! jeu, 100 % = barres enfoncées : 40 % d'extraction = 60 % d'insertion affichée par le jeu.
 
 use crate::lang::{Joined, Text, text};
+use super::cells;
 use super::core_model::{Chemistry, CoreView};
 use super::phase::{Phase, PhaseInfo, SHUTDOWN_EXTRACTION};
-use super::plant::{Plant, pump_running};
+use super::plant::{FUEL_BAYS, Plant, pump_running};
 use super::safety::Overrides;
 use super::settings::{CoreOrder, CoreRequest, RodsSettings, Settings};
 use super::xenon::Forecast;
@@ -78,6 +79,11 @@ const NOTE_S: f64 = 120.0;
 const CATCH_UP_S: f64 = 60.0;
 /// Fin de la montée en température : le maintien prend le relais à moins de cet écart de la cible (°C).
 const HEATUP_DONE: f64 = 1.0;
+/// Les barres d'une cellule doivent rester à l'écart des autres ce temps (s de jeu) avant d'être signalées
+/// (un ordre met une lecture à arriver).
+const APART_S: f64 = 8.0;
+/// Écart de position (%) au-delà duquel les barres d'une cellule sont dites plus sorties que les autres.
+const APART: f64 = 1.0;
 /// Barres au plancher du régulateur : le cœur est « hors de portée des barres » s'il dépasse sa
 /// cible de plus de cet écart (°C), ou s'il chauffe plus vite que la limite de chauffe.
 const FLOOR_HOT_MARGIN: f64 = 5.0;
@@ -91,6 +97,9 @@ const HOLD_LIT_MARGIN: f64 = 4.0;
 /// Approche fine : au-delà de la position d'allumage prévue plus cette marge (%), le modèle se
 /// trompait ; l'approche continue 5 fois plus vite (le jeu annonce la chaleur sans retard).
 const FINE_WINDOW: f64 = 1.0;
+/// Marge minimale sous la position d'allumage pour le plancher du régulateur (%), quand elle est
+/// resserrée parce que le cœur a plusieurs cellules : la position d'allumage n'est pas connue plus finement.
+const MIN_ONSET_MARGIN: f64 = 0.4;
 
 /// Vitesse de chauffe au-delà de laquelle le cœur « chauffe trop vite » (°C/s), pour une vitesse
 /// de chauffe visée `heatup_rate`.
@@ -110,7 +119,9 @@ fn fast_heating(settings: &Settings) -> f64 {
 pub fn regulation_floor(settings: &Settings, core: &CoreView) -> f64 {
     let r = &settings.rods;
     let absolute = r.regulation_floor.max(SHUTDOWN_EXTRACTION + 0.5);
-    (core.onset - r.onset_margin).max(absolute).min(r.max_extraction.max(absolute))
+    // Plusieurs cellules : la même chaleur tient dans moins de % de barres.
+    let margin = (r.onset_margin / core.onset_steepness()).max(MIN_ONSET_MARGIN.min(r.onset_margin));
+    (core.onset - margin).max(absolute).min(r.max_extraction.max(absolute))
 }
 
 /// Barres au plancher du régulateur (ou plus bas), sans être enfoncées à fond, et cœur allumé qui
@@ -122,7 +133,7 @@ pub fn rods_out_of_reach(settings: &Settings, plant: &Plant, temp_rate: Option<f
         return false;
     }
     let r = &settings.rods;
-    let at_floor = ext > SHUTDOWN_EXTRACTION && ext <= regulation_floor(settings, core) + 0.5;
+    let at_floor = ext > SHUTDOWN_EXTRACTION && ext <= regulation_floor(settings, core) + 0.5 / core.onset_steepness();
     at_floor && (temp > r.target_temp + FLOOR_HOT_MARGIN || temp_rate.is_some_and(|rate| rate > fast_heating(settings)))
 }
 
@@ -242,6 +253,10 @@ pub struct RodsLoop {
     /// Dernier mouvement demandé : heure (horloge du pilote) et sens (+1 sortie, −1 insertion).
     moved_at: Option<f64>,
     moved_dir: f64,
+    /// Cellules et bancs vus au cycle précédent ([`CoreView::layout_seq`]), et réglage en cours après un
+    /// changement : les barres rejoignent d'un trait la position qui garde la même chaleur.
+    layout_seen: Option<u64>,
+    realign: bool,
     /// Maintien : le cœur est gardé allumé (chaleur au moins [`MIN_LIT`]) ; levé si le cœur dépasse
     /// sa consigne de [`HOLD_LIT_MARGIN`], réarmé quand le régulateur redemande de la chaleur.
     hold_lit: bool,
@@ -251,6 +266,8 @@ pub struct RodsLoop {
     last_phase: Phase,
     drift: DriftWatch,
     fast_heat: DriftWatch,
+    /// Bancs de barres qui ne suivent pas les autres.
+    apart: [DriftWatch; FUEL_BAYS],
     /// Mise à l'arrêt : température tenue en attendant le découplage des turbines (°C).
     hold_temp: f64,
     /// Température du cœur au début du refroidissement (°C), pour l'avancement affiché.
@@ -275,11 +292,14 @@ impl Default for RodsLoop {
             last_cmd: None,
             moved_at: None,
             moved_dir: 0.0,
+            layout_seen: None,
+            realign: false,
             hold_lit: true,
             last_request: 0,
             last_phase: Phase::Unknown,
             drift: DriftWatch::default(),
             fast_heat: DriftWatch::default(),
+            apart: Default::default(),
             hold_temp: 0.0,
             cool_from: 0.0,
             cool_down: false,
@@ -383,6 +403,7 @@ impl RodsLoop {
             self.program = None;
             rep.line(text!("Température cœur"), text!("{} (cible {:.0} °C)", show(p.core_temp, 1, "°C"), s.target_temp));
             rep.line(text!("Barres"), rods_text(p, inserted_100));
+            self.check_cells(ctx, &mut rep);
             model_lines(ctx, &mut rep);
             self.apply_safety_only(ctx, ov, &mut rep, LoopState::Manual);
             return rep;
@@ -554,6 +575,7 @@ impl RodsLoop {
                 self.apply_safety_only(ctx, ov, &mut rep, LoopState::Active);
             }
         }
+        self.check_cells(ctx, &mut rep);
         model_lines(ctx, &mut rep);
 
         if let Some((level, message, until)) = self.note.clone() {
@@ -565,6 +587,82 @@ impl RodsLoop {
             }
         }
         rep
+    }
+
+    /// Cellules du cœur : leur état sur la carte, et ce qui ne va pas. Signalé même sur OFF : une cellule
+    /// sans barres, ou dont les barres ne suivent pas, chauffe sans que le pilote y puisse rien.
+    fn check_cells(&mut self, ctx: &mut Ctx, rep: &mut SubsystemReport) {
+        let p = ctx.plant;
+        let inserted_100 = ctx.settings.commands.rods_100_is_inserted;
+        if p.cells_known() {
+            let cells: Vec<usize> = p.active_cells().collect();
+            let fuel: Vec<String> = cells.iter().filter_map(|&i| p.service.bays[i].fuel).map(|f| format!("{f:.0} %")).collect();
+            rep.line(
+                text!("Cellules de combustible"),
+                if cells.is_empty() {
+                    text!("aucune dans le cœur")
+                } else {
+                    text!("{} sur {FUEL_BAYS} (n° {}), il leur reste {}", cells.len(), cells::numbers(cells.iter().copied()), fuel.join(", "))
+                },
+            );
+        }
+        let ext = p.rods_extraction.unwrap_or(0.0);
+        for i in 0..FUEL_BAYS {
+            let n = i + 1;
+            let bank = &p.rod_banks[i];
+            if p.cell_without_rods(i) {
+                ctx.alert(
+                    Level::Critical,
+                    Subsystem::Rods,
+                    text!(
+                        "Cellule {n} dans le cœur sans barres de contrôle : elle chauffe à fond, même après un SCRAM, et seul le bore la \
+                         freine. Installe ses barres"
+                    ),
+                );
+            } else if bank.missing() && p.service.bays[i].raised() {
+                ctx.alert(
+                    Level::Warning,
+                    Subsystem::Rods,
+                    text!("Cellule {n} sans barres de contrôle : installe-les avant de la descendre dans le cœur"),
+                );
+            }
+            let apart = p.cell_active(i) && bank.position.is_some() && !bank.follows;
+            if !self.apart[i].check(apart, ctx.clock, APART_S) {
+                continue;
+            }
+            let Some(position) = bank.position else { continue };
+            let (theirs, others) = (pos_text(position, inserted_100), pos_text(ext, inserted_100));
+            if position > ext + APART {
+                ctx.alert(
+                    Level::Critical,
+                    Subsystem::Rods,
+                    text!(
+                        "Barres de la cellule {n} plus sorties que les autres ({theirs}, les autres à {others}) et elles ne suivent \
+                         pas : active leur banc sur le panneau des barres (l'API du jeu ne le permet pas au pilote), ou change ces \
+                         barres si elles sont bloquées"
+                    ),
+                );
+            } else {
+                ctx.alert(
+                    Level::Warning,
+                    Subsystem::Rods,
+                    text!(
+                        "Les barres de la cellule {n} ne suivent pas ({theirs}, les autres à {others}) : active leur banc sur le \
+                         panneau des barres (l'API du jeu ne le permet pas au pilote), ou change ces barres si elles sont bloquées"
+                    ),
+                );
+            }
+        }
+        // Barres enfoncées dans un emplacement vide : elles absorbent la chaleur des cellules.
+        let spare: Vec<usize> = (0..FUEL_BAYS)
+            .filter(|&i| !p.cell_active(i) && p.rod_banks[i].position.is_some_and(|x| x < 100.0 - APART))
+            .collect();
+        if p.active_cells().next().is_some() && !spare.is_empty() {
+            rep.line(
+                text!("Barres sans cellule"),
+                text!("n° {} : enfoncées, elles absorbent la chaleur des autres cellules (le pilote en tient compte)", cells::numbers(spare)),
+            );
+        }
     }
 
     /// Refroidissement : où il en est, et ce que le joueur doit faire lui-même.
@@ -604,6 +702,19 @@ impl RodsLoop {
         let mut out = Vec::new();
         if ov.rods_max_extraction.is_some() {
             out.push(text!("sécurité active (cœur trop chaud ou qui chauffe trop vite)"));
+        }
+        // Une cellule que les barres ne tiennent pas : le cœur partirait sans que rien ne l'arrête.
+        if p.cells_known() && p.active_cells().next().is_none() {
+            out.push(text!("aucune cellule de combustible dans le cœur : descends-en une d'abord"));
+        }
+        let ext = p.rods_extraction.unwrap_or(0.0);
+        for i in 0..FUEL_BAYS {
+            let n = i + 1;
+            if p.cell_without_rods(i) {
+                out.push(text!("cellule {n} sans barres de contrôle : installe-les d'abord"));
+            } else if p.cell_active(i) && !p.rod_banks[i].follows && p.rod_banks[i].position.is_some_and(|x| x > ext + APART) {
+                out.push(text!("barres de la cellule {n} pas enfoncées : active leur banc sur le panneau des barres"));
+            }
         }
         if settings.rods.require_primary_pumps {
             let installed: Vec<_> = p.primary.iter().filter(|pump| pump.installed).collect();
@@ -671,6 +782,12 @@ impl RodsLoop {
         let has_factor = core.factor.is_some();
         // Modèle pas encore vérifié sur ce cœur : marge doublée.
         let margin = if core.learned { s.approach_margin } else { 2.0 * s.approach_margin };
+        // Plusieurs cellules : une même vitesse des barres chauffe plusieurs fois plus. L'approche reste
+        // sous le seuil de pic de puissance du jeu.
+        let max_up = max_withdrawal(ctx);
+        let fastest = max_up / FISSION_CYCLE_S;
+        let fine_rate = tuning.approach_rate.min(fastest);
+        let late_rate = (5.0 * tuning.approach_rate).min(fastest);
         let mut a = self.approach.unwrap_or_else(|| {
             let fast_target = (core.onset - margin).min(top).max(ext);
             Approach { stage: Stage::Fast, fast_target, cmd: ext, target: fast_target, settle_until: None, count: 0 }
@@ -698,7 +815,7 @@ impl RodsLoop {
                 }
                 Stage::Fine => {
                     // Lentement près de l'allumage prévu ; au-delà, le modèle se trompait : plus vite.
-                    let rate = if a.cmd < core.onset + FINE_WINDOW { tuning.approach_rate } else { 5.0 * tuning.approach_rate };
+                    let rate = if a.cmd < core.onset + FINE_WINDOW { fine_rate } else { late_rate };
                     a.cmd = (a.cmd + rate * dt).min(top).min(ext + s.max_lead);
                 }
                 Stage::Steps => {
@@ -730,10 +847,10 @@ impl RodsLoop {
                 self.last_cmd = Some(a.cmd);
                 a.cmd
             }
-            _ => self.rod_order(a.cmd, s, s.rod_deadband, clock, max_withdrawal(ctx)),
+            _ => self.rod_order(a.cmd, s, s.rod_deadband.min(max_up), clock, max_up, core.steepness()),
         };
         let game = Plant::extraction_to_game(cmd, inserted_100);
-        ctx.out.number(Subsystem::Rods, RODS_VAR, game, 0.01, clock);
+        ctx.out.number(Subsystem::Rods, RODS_VAR, game, rod_step(core), clock);
 
         let at_top = a.cmd >= top - 0.01
             && match a.stage {
@@ -750,11 +867,11 @@ impl RodsLoop {
             Stage::Fine if a.cmd >= core.onset + FINE_WINDOW => text!(
                 "le cœur ne s'est pas allumé à la position prévue ({}) : approche plus rapide ({:.2} %/s), le modèle se corrige",
                 pos_text(core.onset, inserted_100),
-                5.0 * tuning.approach_rate
+                late_rate
             ),
             Stage::Fine => text!(
                 "approche fine à {:.2} %/s jusqu'à ce que le jeu annonce de la chaleur (allumage prévu à {})",
-                tuning.approach_rate,
+                fine_rate,
                 pos_text(core.onset, inserted_100)
             ),
             Stage::Steps => match a.settle_until {
@@ -800,7 +917,8 @@ impl RodsLoop {
     /// pas plus d'une fois toutes les `rod_min_interval_s`, sauf pour enfoncer franchement.
     ///
     /// Une sortie est de plus plafonnée à `max_up` (%) par mouvement : pas de pic de puissance.
-    fn rod_order(&mut self, want: f64, s: &RodsSettings, deadband: f64, clock: f64, max_up: f64) -> f64 {
+    /// `steepness` : sensibilité des barres, en nombre de fois celle d'un cœur à une cellule.
+    fn rod_order(&mut self, want: f64, s: &RodsSettings, deadband: f64, clock: f64, max_up: f64, steepness: f64) -> f64 {
         let Some(last) = self.last_cmd else {
             self.last_cmd = Some(want);
             self.moved_at = Some(clock);
@@ -814,7 +932,7 @@ impl RodsLoop {
         if delta.abs() < band.max(1e-6) {
             return last;
         }
-        let firm_insertion = delta <= -(5.0 * deadband).max(0.5);
+        let firm_insertion = delta <= -(5.0 * deadband).max(0.5 / steepness);
         // (Marge d'un millième de seconde : à ×3, l'horloge cumule des pas de 3 × 0,05 s qui ne
         // tombent pas pile sur ceux de ×1 ; les mêmes décisions doivent tomber au même cycle.)
         let max_up = max_up.max(deadband);
@@ -882,6 +1000,28 @@ impl RodsLoop {
         // La hausse de la chaleur demandée est limitée (pas de pic de puissance) ; la baisse, non.
         let ramp_cap = PEAK_SAFE_FRACTION * peak_threshold(p) / FISSION_CYCLE_S;
         self.pid.configure(gains, cf_min, cf_max, Some(s.power_ramp.min(ramp_cap)), None);
+        // Cellule ajoutée ou retirée, banc de barres qui rejoint les autres : à la même position, le cœur
+        // ne donne plus la même chaleur. Si elle va monter, les barres s'enfoncent tout de suite jusqu'à
+        // la position qui garde celle du moment (une cellule ajoutée ne chauffe qu'au bout d'une minute de
+        // jeu). Si elle baisse, le régulateur la rattrape à son rythme.
+        if self.layout_seen.replace(core.layout_seq).is_some_and(|seen| seen != core.layout_seq)
+            && let (Some(want), Some(out)) = (self.want, self.pid.output())
+        {
+            let kept = core.extraction_for(out).clamp_safe(floor, max);
+            if kept < want {
+                self.want = Some(kept);
+                self.realign = true;
+                self.notify(
+                    Level::Info,
+                    text!(
+                        "Les cellules du cœur ou leurs barres ont changé : barres enfoncées jusqu'à {} pour garder la même chaleur. La \
+                         température peut baisser un moment",
+                        pos_text(kept, inserted_100)
+                    ),
+                    clock,
+                );
+            }
+        }
         // Le modèle a pu changer (apprentissage, bore, xénon) : le PID repart de la position voulue
         // jusqu'ici, traduite avec le modèle du moment. Les barres ne bougent pas pour autant.
         let start = self.want.unwrap_or(ext);
@@ -917,10 +1057,20 @@ impl RodsLoop {
             let e = e.signum() * (e.abs() - s.temp_deadband).max(0.0);
             self.pid.update(temp + e, temp, ctx.dt)
         };
+        // Barres en route après un changement de cellules : la chaleur du moment n'est pas encore celle
+        // qui est demandée, le régulateur attend qu'elles arrivent pour la juger.
+        let demand = if self.realign {
+            self.pid.track(equivalent);
+            equivalent
+        } else {
+            demand
+        };
         rep.state = LoopState::Active;
         let mut want = core.extraction_for(demand).clamp_safe(floor, max);
         // Jamais plus de `max_lead` d'écart avec la position réelle.
-        let led = want.clamp_safe(ext - s.max_lead, ext + s.max_lead);
+        self.realign &= want < ext - s.max_lead;
+        let lowest = if self.realign { want } else { ext - s.max_lead };
+        let led = want.clamp_safe(lowest, ext + s.max_lead);
         if (led - want).abs() > 1e-9 {
             want = led;
             self.pid.track(core.signed_factor_at(want));
@@ -935,9 +1085,11 @@ impl RodsLoop {
         self.want = Some(want);
         // Zone morte des barres, resserrée à faible puissance : 0,1 % de barres y pèse autant que
         // toute la chaleur demandée (0,07 de CORE_FACTOR à 700 ppm pour 0,05 tenus à chaud).
-        let deadband = (REL_DEADBAND * demand.max(MIN_LIT) / core.slope.max(0.05)).min(s.rod_deadband);
+        // Resserrée aussi avec plusieurs cellules : un mouvement ne doit pas faire un pic de puissance.
+        let max_up = max_withdrawal(ctx);
+        let deadband = (REL_DEADBAND * demand.max(MIN_LIT) / core.slope.max(0.05)).min(s.rod_deadband).min(max_up);
         rep.line(text!("Zone morte"), text!("{deadband:.2} % de barres, {:.1} °C de température", s.temp_deadband));
-        let mut out = self.rod_order(want, s, deadband, clock, max_withdrawal(ctx));
+        let mut out = self.rod_order(want, s, deadband, clock, max_up, core.steepness());
         if let Some(cap) = ov.rods_max_extraction
             && out > cap
         {
@@ -945,7 +1097,7 @@ impl RodsLoop {
             self.last_cmd = Some(cap);
         }
         let game = Plant::extraction_to_game(out, inserted_100);
-        ctx.out.number(Subsystem::Rods, RODS_VAR, game, 0.01, clock);
+        ctx.out.number(Subsystem::Rods, RODS_VAR, game, rod_step(core), clock);
 
         let course = if (sp - target).abs() < 0.05 {
             text!("{sp:.1} °C")
@@ -1718,7 +1870,7 @@ fn boron_needed(core: &CoreView, extraction: f64, target: f64, chemistry: Chemis
     if core.lit() != Some(true) || extraction < core.onset + 2.0 || target <= core.onset + 1.0 {
         return None;
     }
-    let chem = core.chem * (extraction - core.onset) / (target - core.onset);
+    let chem = core.curve.chemistry_for(core.signed_factor_at(extraction), target)?;
     Some(chemistry.ppm_for(chem))
 }
 
@@ -1732,6 +1884,12 @@ pub fn peak_threshold(plant: &Plant) -> f64 {
 /// [`PEAK_SAFE_FRACTION`] du seuil de pic de puissance, avec la sensibilité actuelle des barres.
 fn max_withdrawal(ctx: &Ctx) -> f64 {
     PEAK_SAFE_FRACTION * peak_threshold(ctx.plant) / ctx.core.slope.max(0.05)
+}
+
+/// Plus petit pas envoyé aux barres (%) : le centième dans un cœur à une cellule, plus fin quand un
+/// centième y change plusieurs fois plus la chaleur (le jeu place les barres où on lui dit, sans arrondi).
+fn rod_step(core: &CoreView) -> f64 {
+    (0.01 / core.steepness()).max(0.001)
 }
 
 /// Seuils du bore en puissance, dans le sens d'affichage du jeu.
@@ -1775,18 +1933,7 @@ mod tests {
     /// Le cœur de la partie de l'auteur, d'après la carte du bore et du cœur le 2026-12-18.
     fn core(ppm: f64, xenon: f64, iodine: f64, ext: f64, onset: f64) -> CoreView {
         let chemistry = Chemistry { ppm, xenon, iodine, advanced: false };
-        let chem = chemistry.factor();
-        let slope = 0.97 * chem;
-        CoreView {
-            onset,
-            slope,
-            chem,
-            chemistry,
-            learned: true,
-            factor: Some(slope * (ext - onset)),
-            last_start: None,
-            slope_unit: 0.97,
-        }
+        CoreView::single(onset, 0.97, chemistry, Some(0.97 * chemistry.factor() * (ext - onset)))
     }
 
     #[test]

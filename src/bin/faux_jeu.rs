@@ -1,6 +1,6 @@
 //! Faux jeu Nucleares, pour essayer le pilote sans risque.
 //!
-//! Utilisation : `cargo run --release --bin faux_jeu -- [--port 8786] [--vitesse 1] [--arret | --arret-complet] [--ameliore 2] [--silence]`
+//! Utilisation : `cargo run --release --bin faux_jeu -- [--port 8786] [--vitesse 1] [--arret | --arret-complet] [--ameliore 2] [--cellules 95,88] [--silence]`
 //! puis lancer le pilote avec `--url http://127.0.0.1:8786` (voir `essai_faux_jeu.bat`).
 
 use std::process::ExitCode;
@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nucleares_pilot::control::plant::FUEL_BAYS;
 use nucleares_pilot::sim::{Sim, Upgrades, server};
 
 /// Moment (s de jeu) où `--ameliore` améliore les composants : le pilote a eu le temps de les mesurer.
@@ -28,6 +29,8 @@ Options :
   --ameliore <X>     Au bout de 5 minutes de jeu, améliore tous les composants (pompes, turbines,
                      condenseur, bore) : X = 2 donne deux fois plus d'effet. Pour voir le pilote
                      s'adapter (carte « Composants améliorés »)
+  --cellules <LISTE> Combustible restant (%) de chaque cellule du cœur, de 1 à 9 cellules :
+                     --cellules 95,88,80 (défaut : une seule, neuve)
   --silence          N'affiche pas chaque commande reçue
   -h, --help         Affiche cette aide
 
@@ -41,6 +44,7 @@ fn main() -> ExitCode {
     let mut cold = false;
     let mut unprepared = false;
     let mut upgrade: Option<f64> = None;
+    let mut cells: Option<Vec<f64>> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -56,6 +60,13 @@ fn main() -> ExitCode {
                 Some(x) if (0.2..=5.0).contains(&x) => upgrade = Some(x),
                 _ => return fail("--ameliore attend un facteur entre 0.2 et 5"),
             },
+            "--cellules" => {
+                let list: Option<Vec<f64>> = args.next().and_then(|l| l.split(',').map(|f| f.trim().parse().ok()).collect());
+                match list {
+                    Some(l) if (1..=FUEL_BAYS).contains(&l.len()) && l.iter().all(|f| (1.0..=100.0).contains(f)) => cells = Some(l),
+                    _ => return fail("--cellules attend 1 à 9 nombres entre 1 et 100, séparés par des virgules"),
+                }
+            }
             "--silence" => log = false,
             "--arret" => cold = true,
             "--arret-complet" => unprepared = true,
@@ -74,6 +85,9 @@ fn main() -> ExitCode {
     } else {
         Sim::new()
     };
+    if let Some(cells) = cells {
+        sim = sim.with_cells(&cells);
+    }
     sim.speed = speed;
     // Le « joueur » simulé s'occupe des disjoncteurs (en lecture seule dans l'API du jeu).
     sim.auto_couple = true;

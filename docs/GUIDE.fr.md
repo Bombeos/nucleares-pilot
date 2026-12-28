@@ -22,6 +22,7 @@ Tableau de bord et pilote automatique pour le jeu **Nucleares** (mode chimique :
 | + | Mise à jour en un clic : le pilote voit que son code a changé, se recompile et redémarre avec les mêmes modes | **fait, testé sur le faux jeu, à essayer en vrai** |
 | + | Mise à jour depuis GitHub : le pilote installé voit qu'une nouvelle version est publiée, la télécharge et redémarre avec les mêmes modes | **fait, essayé en vrai avec le faux jeu** |
 | + | Mode maintenance : la centrale entière, ou un seul circuit pendant que les autres produisent, mis et tenus dans l'état que le jeu exige pour réparer | **fait, testé sur le faux jeu, à essayer dans le vrai jeu** |
+| + | Plusieurs cellules de combustible : de 1 à 9 cellules dans le cœur, neuves ou usées, chacune avec ses barres | **fait, testé sur le faux jeu, à essayer dans le vrai jeu** |
 
 ## Lancer le programme
 
@@ -120,6 +121,9 @@ Pour voir le pilote s'adapter à des **composants améliorés**, ajoute `--ameli
 condenseur, bore), et la capacité annoncée des pompes double. La carte « Composants améliorés » de
 la page Réglages montre alors les facteurs mesurés passer à ×2 (la circulation du condenseur, réglée
 à la main, reste à ×1).
+
+Pour voir un cœur à **plusieurs cellules**, ajoute `--cellules 95,88,80` : le combustible restant (%) de chaque
+cellule, de 1 à 9 cellules.
 
 Dans le faux jeu, un **joueur simulé** couple tout seul un alternateur resté 5 s à 3 060 tr/min, et
 le découple quand sa turbine est déchargée (sous 8 MW pendant 20 s) : c'est ce que tu feras à la
@@ -334,6 +338,7 @@ barres sont immobiles), note chaque allumage (date, bore, xénon, iode, position
 dans `data/modele_coeur.json`. Au démarrage suivant, la sortie rapide va directement près de la
 bonne position. La carte du cœur affiche « Le cœur s'allume à », la sensibilité des barres et le
 dernier allumage ; « Oublier le modèle appris » (réglages avancés) repart des valeurs du jeu.
+Ces nombres sont ceux d'un cœur à une cellule neuve ; avec d'autres cellules, voir ci-dessous.
 
 Bore et barres travaillent ensemble : la carte du bore affiche le bore qu'il faudrait pour
 ramener les barres au milieu de la plage idéale (calculé par le modèle). En puissance, les
@@ -374,6 +379,35 @@ atteints après une trentaine d'heures de jeu, avec des barres vers 29 % d'inser
 puissances vues dans ces journaux (CORE_FACTOR ≈ 5), la carte dit qu'elle ne sait pas prévoir. À savoir : dans le jeu,
 moins de bore donne plus de xénon ensuite, donc filtrer trop finit par faire ressortir les barres ; la
 quantité proposée en tient compte (le bore ne descend jamais plus que nécessaire).
+
+### Plusieurs cellules de combustible
+
+Le cœur a 9 emplacements. Chacun reçoit une cellule de combustible et son propre banc de 8 barres. Le pilote lit
+chaque cellule (combustible restant, température, position de ses barres) et calcule la chaleur de l'ensemble,
+d'après le code du jeu :
+
+- **plus il y a de cellules, plus les barres sont sensibles** : avec N cellules pareilles, le cœur s'allume à la même
+  position, mais chaque % de barres change la chaleur N fois plus. Le pilote fait donc des pas N fois plus petits et
+  s'approche plus doucement de l'allumage ;
+- **une cellule usée s'allume plus tard**, barres plus sorties ;
+- ce que le pilote a appris (l'effet d'une barre, la chaleur d'une cellule) vaut pour n'importe quel nombre de cellules :
+  il n'a rien à réapprendre quand tu en ajoutes une ;
+- **quand une cellule arrive ou s'en va en marche**, il recalcule la position des barres. S'il y a trop de chaleur, il
+  les enfonce tout de suite pour garder la même ; la température peut baisser un moment. S'il en manque, il les sort
+  doucement, comme d'habitude.
+
+La page du cœur montre les 9 emplacements, rangés comme sur la carte de puissance du jeu (9 2 3, 8 1 4, 7 6 5).
+
+Deux choses restent à ta charge, car l'API du jeu ne les permet pas :
+
+- **installer les barres** d'une cellule avant de la descendre. Sans barres, elle chauffe à fond, même après un SCRAM,
+  et seul le bore la freine : le pilote donne une alerte critique et refuse de démarrer le cœur. Une cellule encore
+  remontée sans barres est signalée aussi ;
+- **activer le banc de barres** de chaque cellule sur le panneau des barres. Un banc pas activé n'obéit pas au pilote : si
+  ses barres ne suivent pas les autres, il le dit, et refuse de démarrer si elles sont plus sorties qu'elles.
+
+À savoir : plus de cellules donnent plus de chaleur, mais la production reste limitée par les circuits, les turbines
+et les alternateurs. Le pilote suit la demande de la même façon.
 
 ### Capacité de la centrale (tout s'adapte)
 
@@ -892,14 +926,14 @@ cargo run --release
 cargo test --release
 ```
 
-250 tests (248 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
+270 tests (268 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
 pendant une heure de jeu, bore par phases avec un démarrage complet depuis l'arrêt à froid,
 démarrage et mise à l'arrêt du cœur sur ordre, arrêt complet jusqu'au cœur froid (découplage, barres, pompes à
 fond), avec un ou trois circuits, avec ou sans alimentation externe, annulé, accéléré ou repris après une mise à jour, pas de redémarrage après un SCRAM, préborication
 et reborication, dilution, emballement du cœur, cœur qui réagit comme dans le vrai jeu (allumage à 96,46 %
 d'insertion, d'après le code du jeu) démarré sans yo-yo ni pic de puissance à 700 et 2000 ppm et
 tenu à 350 °C, modèle du cœur appris puis réutilisé au démarrage suivant, démarrage sans
-`CORE_FACTOR`, barres calmes sans bore, borication d'urgence au-dessus de l'alarme, SCRAM automatique à 420 °C, pressuriseur, GV sur une procédure complète démarrage → puissance → arrêt,
+`CORE_FACTOR`, démarrage avec 2, 3, 7 et 9 cellules et une heure de production avec 3 et 9, cellule ajoutée en pleine puissance, cellule sans barres, banc de barres pas activé, barres calmes sans bore, borication d'urgence au-dessus de l'alarme, SCRAM automatique à 420 °C, pressuriseur, GV sur une procédure complète démarrage → puissance → arrêt,
 régulation à trois éléments, surpression avec évent, trop-plein avec purge, démarrage complet
 depuis l'arrêt à froid avec un seul circuit en service (GV à 60 % et circulation avant la criticité,
 rétention à 45 % avant la pompe à vide, vide puis turbine 1, circuits 2 et 3 jamais commandés),
@@ -958,6 +992,7 @@ src/
     safety.rs          sécurités anti-SCRAM
     reactor.rs         cœur (démarrage, production, mise à l'arrêt) et bore (par phases)
     core_model.rs      modèle du cœur appris (allumage, pente, chimie), data/modele_coeur.json
+    cells.rs           cellules de combustible et leurs bancs de barres : chaleur de l'ensemble, bancs qui suivent
     xenon.rs           prévision du xénon (équilibre, délai, barres suffisantes ou bore à filtrer)
     primary.rs         pompes primaires et pressuriseur
     secondary.rs       générateurs de vapeur (par phase, trois éléments, évents)
@@ -974,6 +1009,7 @@ src/
     app.rs             menu, bandeau du haut, page Réglages, page Variables
     overview.rs        vue d'ensemble : production, cadrans, alertes, cartes des éléments
     element_view.rs    page d'un élément : alertes, mesures, réglages
+    cells_view.rs      carte des 9 cellules de combustible, sur la page du cœur
     maintenance_view.rs  page Maintenance : boutons, étapes, options, usure des composants
     pilot_view.rs      consignes, réglages avancés, outils, page Commandes
     trend.rs           courbe de production des 10 dernières minutes

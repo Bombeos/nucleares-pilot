@@ -209,6 +209,19 @@ pub enum CoreKind {
     Kinetic,
 }
 
+/// Part des particules que le modérateur laisse passer avant le second passage dans les barres.
+const MODERATION: f64 = 0.971;
+
+/// Barres d'un emplacement du faux jeu (les emplacements 2 à 9 ; celles du premier sont `rods_pos`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SimRods {
+    /// Insertion (%), et insertion demandée.
+    pub pos: f64,
+    pub ordered: f64,
+    /// Barres bloquées : elles reçoivent les ordres mais ne bougent plus.
+    pub blocked: bool,
+}
+
 /// Xénon du faux jeu à l'équilibre à la puissance nominale, en % comme CORE_XENON_CUMULATIVE.
 const XENON_PCT_NOMINAL: f64 = 20.0;
 
@@ -288,9 +301,24 @@ impl GameCore {
         self.iodine_pct * (0.2522 - 0.02617 * ppm / 1000.0) + 0.0954 * self.factor
     }
 
-    /// CORE_FACTOR pour une insertion, un bore et un xénon donnés.
+    /// CORE_FACTOR d'un cœur à une cellule pleine, pour une insertion, un bore et un xénon donnés.
     pub fn factor_at(&self, insertion: f64, ppm: f64, xenon_pct: f64) -> f64 {
         self.slope_unit * self.chemistry(ppm, xenon_pct) * (self.onset - insertion).max(0.0)
+    }
+
+    /// CORE_FACTOR de plusieurs cellules, comme dans le code du jeu : combustible (%, 0 : rien qui
+    /// réagisse) et insertion des barres (`None` : pas de barres) de chaque emplacement. Une cellule
+    /// pleine s'éteint à `onset` d'insertion, une cellule à moitié usée à la moitié. Ce que les barres
+    /// n'ont pas absorbé de leur cellule, elles l'absorbent ensuite des autres.
+    pub fn factor_of(&self, cells: &[(f64, Option<f64>); FUEL_BAYS], ppm: f64, xenon_pct: f64) -> f64 {
+        let chem = self.chemistry(ppm, xenon_pct);
+        // En % d'insertion équivalents : une cellule pleine demande `onset` % de barres.
+        let mut left = 0.0;
+        for &(fuel, insertion) in cells {
+            let balance = self.onset * fuel / 100.0 - insertion.unwrap_or(0.0);
+            left += if balance > 0.0 { chem * balance } else { balance / MODERATION };
+        }
+        self.slope_unit * left.max(0.0)
     }
 
     /// Bore qui donne `factor` à cette insertion (calage d'un état d'équilibre).
@@ -602,6 +630,14 @@ pub struct Sim {
     /// Combustible de chaque emplacement (CORE_BAY_x_STATE : 1 descendu, 2 remonté), et déplacement en
     /// cours (état visé, secondes restantes).
     pub bays: [i64; FUEL_BAYS],
+    /// Combustible restant de chaque cellule (%), et temps avant qu'elle réagisse (s) : une cellule
+    /// descendue dans un cœur qui en a déjà une attend une minute de jeu.
+    pub fuel: [f64; FUEL_BAYS],
+    fuel_wait: [f64; FUEL_BAYS],
+    /// Barres des emplacements 2 à 9 (`None` : pas de barres ; le premier n'est jamais lu ici).
+    pub more_rods: [Option<SimRods>; FUEL_BAYS],
+    /// Bancs activés par le joueur sur le panneau des barres : les autres ignorent les ordres.
+    pub bank_active: [bool; FUEL_BAYS],
     bay_moves: [Option<(i64, f64)>; FUEL_BAYS],
     /// Vannes d'isolement des GV : eau du condenseur, et eau chaude du cœur.
     pub sg_feed: [SimValve; LOOPS],
@@ -723,7 +759,11 @@ impl Sim {
             blackout_lit_s: 0.0,
             pumps_recovering: false,
             mode_shutdown: false,
-            bays: [1; FUEL_BAYS],
+            bays: std::array::from_fn(|i| i64::from(i == 0)),
+            fuel: std::array::from_fn(|i| if i == 0 { 100.0 } else { 0.0 }),
+            fuel_wait: [0.0; FUEL_BAYS],
+            more_rods: [None; FUEL_BAYS],
+            bank_active: [true; FUEL_BAYS],
             bay_moves: [None; FUEL_BAYS],
             sg_feed: [SimValve::opened(); LOOPS],
             core_outlet: [SimValve::opened(); LOOPS],
@@ -745,6 +785,52 @@ impl Sim {
             self.boron_ppm = 500.0;
         }
         self
+    }
+
+    /// Le même cœur avec ces cellules (combustible restant, en %), chacune avec ses barres à la position de
+    /// celles de la première. En puissance, les barres sont replacées pour garder la même chaleur.
+    pub fn with_cells(mut self, fuel: &[f64]) -> Self {
+        for i in 0..FUEL_BAYS {
+            let fuel = fuel.get(i).copied().unwrap_or(0.0);
+            self.fuel[i] = fuel;
+            self.bays[i] = i64::from(fuel > 0.0);
+            self.more_rods[i] = (i > 0 && fuel > 0.0).then_some(SimRods { pos: 0.0, ordered: 0.0, blocked: false });
+        }
+        let factor = self.gc.factor;
+        if factor > 0.0 {
+            // Recherche par moitiés : moins les barres sont enfoncées, plus il y a de chaleur.
+            let (mut low, mut high) = (0.0, 100.0);
+            for _ in 0..50 {
+                self.set_all_rods((low + high) / 2.0);
+                if self.game_factor() > factor { low = self.rods_pos } else { high = self.rods_pos }
+            }
+        } else {
+            self.set_all_rods(self.rods_pos);
+        }
+        self
+    }
+
+    /// Place tout de suite toutes les barres à cette insertion (%).
+    pub fn set_all_rods(&mut self, insertion: f64) {
+        (self.rods_pos, self.rods_ordered) = (insertion, insertion);
+        for rods in self.more_rods.iter_mut().flatten() {
+            (rods.pos, rods.ordered) = (insertion, insertion);
+        }
+    }
+
+    /// Position de chaque banc (insertion, %) ; `None` sans barres.
+    pub fn banks_pos(&self) -> [Option<f64>; FUEL_BAYS] {
+        std::array::from_fn(|i| if i == 0 { Some(self.rods_pos) } else { self.more_rods[i].map(|r| r.pos) })
+    }
+
+    /// CORE_FACTOR que donnent en ce moment les cellules et les barres.
+    pub fn game_factor(&self) -> f64 {
+        let banks = self.banks_pos();
+        let cells = std::array::from_fn(|i| {
+            let reacts = self.bays[i] == 1 && self.fuel_wait[i] <= 0.0;
+            (if reacts { self.fuel[i] } else { 0.0 }, banks[i])
+        });
+        self.gc.factor_of(&cells, self.boron_ppm, self.xenon_pct())
     }
 
     /// Iode et xénon comme dans le vrai jeu, à partir de ces valeurs (en %).
@@ -1006,9 +1092,14 @@ impl Sim {
         // Actionneurs.
         if self.scram || self.mode_shutdown {
             self.rods_ordered = 100.0;
+            self.more_rods.iter_mut().flatten().for_each(|rods| rods.ordered = 100.0);
         }
         let before = self.rods_pos;
-        approach(&mut self.rods_pos, self.rods_ordered, if self.scram { 10.0 } else { self.rods_speed });
+        let rods_rate = if self.scram { 10.0 } else { self.rods_speed };
+        approach(&mut self.rods_pos, self.rods_ordered, rods_rate);
+        for rods in self.more_rods.iter_mut().flatten().filter(|rods| !rods.blocked) {
+            approach(&mut rods.pos, rods.ordered, rods_rate);
+        }
         // Mouvements des barres : chaque départ, et chaque changement de sens, s'entend dans le jeu.
         let dir = if self.rods_pos > before + 1e-9 {
             1
@@ -1077,6 +1168,7 @@ impl Sim {
                 }
             }
         }
+        self.fuel_wait.iter_mut().for_each(|left| *left = (*left - dt).max(0.0));
 
         // Chimie et xénon.
         let up = self.upgrades;
@@ -1103,7 +1195,7 @@ impl Sim {
                 self.gc.cycle_left -= dt;
                 if self.gc.cycle_left <= 0.0 {
                     self.gc.cycle_left += self.gc.cycle_s;
-                    let new = self.gc.factor_at(self.rods_pos, self.boron_ppm, self.xenon_pct());
+                    let new = self.game_factor();
                     if new > self.gc.factor + self.gc.peak_threshold {
                         self.gc.peaks += 1;
                     }
@@ -1338,9 +1430,21 @@ impl Sim {
         n("CORE_PRESSURE", self.pz_pressure);
         n("CORE_PRESSURE_MAX", 320.0);
         n("COOLANT_CORE_VESSEL_TEMPERATURE", self.core_temp);
-        n("RODS_POS_ACTUAL", self.rods_pos);
-        n("ROD_BANK_POS_0_ACTUAL", self.rods_pos);
-        n("ROD_BANK_POS_0_ORDERED", self.rods_ordered);
+        // Comme le jeu : la moyenne de toutes les barres, puis chaque banc.
+        let banks = self.banks_pos();
+        let installed = banks.iter().flatten().count();
+        n("RODS_POS_ACTUAL", banks.iter().flatten().sum::<f64>() / installed as f64);
+        n("RODS_QUANTITY", 8.0 * installed as f64);
+        for (i, pos) in banks.iter().enumerate() {
+            if let Some(pos) = pos {
+                n(&format!("ROD_BANK_POS_{i}_ACTUAL"), *pos);
+            }
+            let ordered = if i == 0 { self.rods_ordered } else { self.more_rods[i].map_or(100.0, |rods| rods.ordered) };
+            n(&format!("ROD_BANK_POS_{i}_ORDERED"), ordered);
+            let reacts = self.bays[i] == 1;
+            n(&format!("CORE_FUEL_{}_FISSIONABLE", i + 1), if reacts { self.fuel[i] } else { 0.0 });
+            n(&format!("CORE_FUEL_{}_TEMPERATURE", i + 1), if reacts { self.core_temp } else { 0.0 });
+        }
         n("CHEM_BORON_PPM", self.boron_ppm);
         n("CHEM_BORON_DOSAGE_ORDERED", self.dosage_rate);
         n("CHEM_BORON_FILTER_ORDERED", self.filter_speed);
@@ -1442,6 +1546,12 @@ impl Sim {
         for i in 0..FUEL_BAYS {
             b(&format!("CORE_BAY_{}_HATCH_OPEN", i + 1), false);
         }
+        for i in (0..FUEL_BAYS).filter(|&i| banks[i].is_none()) {
+            v.insert(format!("ROD_BANK_POS_{i}_ACTUAL"), Value::Null);
+        }
+        let mut b = |name: &str, x: bool| {
+            v.insert(name.to_string(), Value::Bool(x));
+        };
         b("CORE_IMMINENT_FUSION", self.core_temp > 540.0);
         // Comme le jeu : vrai quand le combustible est froid (54,2 °C au dernier relevé du 27/12).
         b("CORE_TEMP_RESIDUAL", self.core_temp < 55.0);
@@ -1615,6 +1725,25 @@ impl Sim {
         format!("GET:WEBSERVER_BATCH_GET,{}\nPOST:{}", get.join(","), POSTABLE.join(","))
     }
 
+    /// Ordre à un banc de barres ; ignoré s'il n'est pas activé, comme dans le jeu.
+    fn order_rods(&mut self, i: usize, to: f64) {
+        if !self.bank_active[i] {
+        } else if i == 0 {
+            self.rods_ordered = to;
+        } else if let Some(rods) = &mut self.more_rods[i] {
+            rods.ordered = to;
+        }
+    }
+
+    /// Le joueur descend une cellule neuve dans un emplacement, avec ou sans barres (posées à cette
+    /// insertion) ; elle réagit au bout d'une minute de jeu.
+    pub fn player_adds_cell(&mut self, i: usize, fuel: f64, rods: Option<f64>) {
+        self.fuel[i] = fuel;
+        self.bays[i] = 1;
+        self.fuel_wait[i] = GAME_MINUTE_S;
+        self.more_rods[i] = rods.map(|pos| SimRods { pos, ordered: pos, blocked: false });
+    }
+
     /// Applique une commande POST, comme le jeu. Accepte le point ou la virgule décimale.
     pub fn post(&mut self, variable: &str, value: &str) -> Result<(), String> {
         let number = || -> Result<f64, String> {
@@ -1636,8 +1765,18 @@ impl Sim {
             return Err(format!("{variable} : commande gag refusée par le faux jeu"));
         }
         match variable {
-            "RODS_ALL_POS_ORDERED" => self.rods_ordered = pct()?,
-            v if v.starts_with("ROD_BANK_POS_") => self.rods_ordered = pct()?,
+            "RODS_ALL_POS_ORDERED" => {
+                let to = pct()?;
+                (0..FUEL_BAYS).for_each(|i| self.order_rods(i, to));
+            }
+            v if v.starts_with("ROD_BANK_POS_") && v.ends_with("_ORDERED") => {
+                let i = v["ROD_BANK_POS_".len()..v.len() - "_ORDERED".len()]
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|i| *i < FUEL_BAYS)
+                    .ok_or_else(|| format!("banc de barres inconnu : {v}"))?;
+                self.order_rods(i, pct()?);
+            }
             "CHEM_BORON_DOSAGE_ORDERED_RATE" => self.dosage_rate = pct()?,
             "CHEM_BORON_FILTER_ORDERED_SPEED" => self.filter_speed = pct()?,
             "CONDENSER_CIRCULATION_PUMP_ORDERED_SPEED" => self.circ_ordered = pct()?,
@@ -1833,3 +1972,5 @@ pub const POSTABLE: &[&str] = &[
 mod tests;
 #[cfg(test)]
 mod maintenance_tests;
+#[cfg(test)]
+mod cells_tests;

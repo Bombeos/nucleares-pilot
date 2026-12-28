@@ -18,7 +18,7 @@ fn wait(sim: &mut Sim, pilot: &mut Pilot, s: &Settings, seconds: f64, mut until:
 
 /// Centrale arrêtée et froide, pompes primaires en marche, comme à la fin de l'arrêt du cœur.
 fn stopped_plant() -> (Sim, Pilot, Settings) {
-    let (mut sim, mut pilot, settings) = (Sim::cold_shutdown(), Pilot::new(), all_auto());
+    let (mut sim, mut pilot, settings) = (Sim::cold_shutdown().with_cells(&[90.0, 85.0, 80.0]), Pilot::new(), all_auto());
     run(&mut sim, &mut pilot, &settings, 60.0, 0.5, |_, _| {});
     (sim, pilot, settings)
 }
@@ -48,7 +48,7 @@ fn centrale_en_maintenance_puis_remise_en_service() {
     assert_repairable(&sim);
     // Sans option : ni pression, ni eau des GV, ni combustible touchés.
     assert!(sim.pz_pressure > 100.0 && sim.sg_liquid.iter().all(|l| *l > 30_000.0));
-    assert_eq!(sim.bays, [1; FUEL_BAYS]);
+    assert_eq!(sim.bays, [1, 1, 1, 0, 0, 0, 0, 0, 0]);
     let report = pilot.report();
     for sub in Subsystem::ALL {
         let state = &report.subsystems.iter().find(|r| r.subsystem == sub).unwrap().state;
@@ -121,7 +121,7 @@ fn options_pression_eau_des_gv_et_combustible() {
     assert_repairable(&sim);
     assert!(sim.pz_pressure <= 10.0, "{} bar", sim.pz_pressure);
     assert!(sim.sg_liquid.iter().all(|l| *l < 700.0), "{:?}", sim.sg_liquid);
-    assert_eq!(sim.bays, [2; FUEL_BAYS]);
+    assert_eq!(sim.bays, [2, 2, 2, 0, 0, 0, 0, 0, 0]);
     // Rien ne reste ouvert une fois vidé.
     run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {});
     assert!([sim.spray, sim.vent].iter().chain(&sim.sg_drain).all(|v| v.position < 0.5));
@@ -130,8 +130,29 @@ fn options_pression_eau_des_gv_et_combustible() {
     sim.heaters_switch = true;
     s.maintenance.leave();
     assert!(wait(&mut sim, &mut pilot, &s, 600.0, |_, r| r.job.is_none()), "{:?}", pilot.report().maintenance.steps);
-    assert_eq!(sim.bays, [1; FUEL_BAYS]);
+    assert_eq!(sim.bays, [1, 1, 1, 0, 0, 0, 0, 0, 0]);
     assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |sim, _| sim.sg_liquid.iter().all(|l| *l > 0.5 * SG_CAPACITY)), "GV pas remplis");
+}
+
+/// Barres de la cellule 2 enlevées pendant la maintenance (à changer) : sans elles, la cellule ne redescend
+/// pas, et le pilote le dit. Elle redescend une fois ses barres posées.
+#[test]
+fn le_combustible_ne_redescend_pas_sans_ses_barres() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.maintenance.lift_fuel = true;
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |_, r| r.ready), "{:?}", pilot.report().maintenance.steps);
+    let rods = sim.more_rods[1].take();
+    s.maintenance.leave();
+    let asks_rods = |r: &MaintenanceReport| {
+        r.steps.iter().any(|step| matches!(&step.state, StepState::Player(g) if g.french().contains("barres") && g.french().ends_with("emplacement 2")))
+    };
+    assert!(wait(&mut sim, &mut pilot, &s, 300.0, |_, r| asks_rods(r)), "{:?}", pilot.report().maintenance.steps);
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {});
+    assert_eq!(sim.bays, [1, 2, 1, 0, 0, 0, 0, 0, 0]);
+    sim.more_rods[1] = rods;
+    assert!(wait(&mut sim, &mut pilot, &s, 600.0, |_, r| r.job.is_none()), "{:?}", pilot.report().maintenance.steps);
+    assert_eq!(sim.bays, [1, 1, 1, 0, 0, 0, 0, 0, 0]);
 }
 
 /// Un circuit retiré en pleine production : les deux autres turbines gardent la ville alimentée.

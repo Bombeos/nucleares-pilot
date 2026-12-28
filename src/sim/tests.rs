@@ -846,7 +846,7 @@ fn rods_report(pilot: &Pilot) -> crate::control::SubsystemReport {
     pilot.report().subsystems.iter().find(|r| r.subsystem == Subsystem::Rods).unwrap().clone()
 }
 
-fn rods_line(pilot: &Pilot, label: &str) -> String {
+pub(super) fn rods_line(pilot: &Pilot, label: &str) -> String {
     rods_report(pilot).lines.iter().find(|(l, _)| l == label).map(|(_, v)| v.to_string()).unwrap_or_default()
 }
 
@@ -1039,7 +1039,7 @@ fn touchy_startup(settings: &mut Settings, sim: &mut Sim, pilot: &mut Pilot, sec
     (max_temp, max_rate_30s, scram_seen, emergency_seen, min_ext_hot)
 }
 
-fn touchy_settings() -> Settings {
+pub(super) fn touchy_settings() -> Settings {
     // Réglages par défaut (cœur visé 350 °C, dose d'arrêt 700 ppm), cœur, bore et sécurités en AUTO.
     let mut settings = Settings::default();
     for sub in [Subsystem::Boron, Subsystem::Rods, Subsystem::Safety] {
@@ -2912,29 +2912,42 @@ fn plant_then_upgrade(upgrades: Upgrades, settings: &Settings) -> (Sim, Pilot) {
 
 #[test]
 fn composants_turbines_ameliorees_sans_battement() {
-    let turbines = Upgrades { turbines: [2.0; LOOPS], ..Upgrades::default() };
-    // Sans compensation : la même ouverture donne deux fois plus de MW, la régulation bat.
-    let mut off = all_auto();
-    off.components.turbines.mode = crate::control::settings::Adapt::Off;
-    let (mut sim, mut pilot) = plant_then_upgrade(turbines, &off);
-    let raw = run_upgraded(&mut sim, &mut pilot, &off, 2400.0);
-    // Avec : le pilote mesure les MW par % d'admission et adoucit ses gains d'autant. (Depuis le 18/12,
-    // près de la consigne, le pilote choisit lui-même le cran d'admission : ça bat moins sans
-    // compensation, mais la compensation reste utile pour les grands mouvements.)
-    let settings = all_auto();
-    let (mut sim, mut pilot) = plant_then_upgrade(turbines, &settings);
-    let adapted = run_upgraded(&mut sim, &mut pilot, &settings, 2400.0);
-    let f = pilot.component_factors().turbines;
-    eprintln!(
-        "turbines ×2 : facteurs {f:.2?}, admission bougée {:.0} % (sans compensation {:.0} %), écart {:.1} MW (sans {:.1} MW)",
-        adapted.mscv_moves, raw.mscv_moves, adapted.worst_mw, raw.worst_mw
-    );
-    for f in f {
-        assert!((1.7..2.3).contains(&f), "facteur turbine mesuré : {f:.2}");
+    // Le cumul des mouvements varie d'environ 10 % pour 0,05 °C de consigne en plus : comparaison sur la moyenne
+    // de six essais presque pareils, pas sur un seul.
+    let trials = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5];
+    let one = |shift: f64, compensated: bool| {
+        let mut settings = all_auto();
+        settings.rods.target_temp += shift;
+        if !compensated {
+            // Sans compensation : la même ouverture donne deux fois plus de MW, la régulation bat.
+            settings.components.turbines.mode = crate::control::settings::Adapt::Off;
+        }
+        // Avec : le pilote mesure les MW par % d'admission et adoucit ses gains d'autant. (Depuis le 18/12,
+        // près de la consigne, le pilote choisit lui-même le cran d'admission : ça bat moins sans
+        // compensation, mais la compensation reste utile pour les grands mouvements.)
+        let (mut sim, mut pilot) = plant_then_upgrade(Upgrades { turbines: [2.0; LOOPS], ..Upgrades::default() }, &settings);
+        let moves = run_upgraded(&mut sim, &mut pilot, &settings, 2400.0);
+        (moves, pilot.component_factors().turbines)
+    };
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let runs: Vec<_> = trials.iter().map(|&shift| scope.spawn(move || (one(shift, false).0, one(shift, true)))).collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let (mut raw_moves, mut adapted_moves) = (0.0, 0.0);
+    for (raw, (adapted, factors)) in &results {
+        eprintln!(
+            "turbines ×2 : facteurs {factors:.2?}, admission bougée {:.0} % (sans compensation {:.0} %), écart {:.1} MW (sans {:.1} MW)",
+            adapted.mscv_moves, raw.mscv_moves, adapted.worst_mw, raw.worst_mw
+        );
+        for f in factors {
+            assert!((1.7..2.3).contains(f), "facteur turbine mesuré : {f:.2}");
+        }
+        assert!(adapted.mscv_moves < 300.0, "admission bougée de {:.0} %", adapted.mscv_moves);
+        assert!(adapted.worst_mw < 30.0, "écart à la demande : {:.1} MW", adapted.worst_mw);
+        raw_moves += raw.mscv_moves / trials.len() as f64;
+        adapted_moves += adapted.mscv_moves / trials.len() as f64;
     }
-    assert!(raw.mscv_moves > adapted.mscv_moves, "sans compensation, l'admission devrait bouger davantage ({:.0} %)", raw.mscv_moves);
-    assert!(adapted.mscv_moves < 300.0, "admission bougée de {:.0} %", adapted.mscv_moves);
-    assert!(adapted.worst_mw < 30.0, "écart à la demande : {:.1} MW", adapted.worst_mw);
+    assert!(raw_moves > adapted_moves, "admission bougée de {adapted_moves:.0} % en moyenne, {raw_moves:.0} % sans compensation");
 }
 
 #[test]
@@ -3089,29 +3102,29 @@ fn diag_demarrage_coeur_jeu() {
 
 /// Mesures d'un démarrage sur le cœur comme le jeu.
 #[derive(Debug, Default)]
-struct StartupStats {
+pub(super) struct StartupStats {
     /// Cœur allumé (CORE_FACTOR > 0), en s après l'ordre de démarrage.
-    lit_at: Option<f64>,
+    pub(super) lit_at: Option<f64>,
     /// Vitesse de chauffe atteinte (80 % de la vitesse visée, sur 30 s).
-    rate_ok_at: Option<f64>,
+    pub(super) rate_ok_at: Option<f64>,
     /// Cible atteinte (à 2 °C près).
-    at_target: Option<f64>,
-    max_rate_30s: f64,
-    max_temp: f64,
+    pub(super) at_target: Option<f64>,
+    pub(super) max_rate_30s: f64,
+    pub(super) max_temp: f64,
     /// Allumages/extinctions, mouvements et changements de sens des barres jusqu'à la cible.
-    flips_heatup: u32,
-    starts_heatup: u32,
-    reversals_heatup: u32,
+    pub(super) flips_heatup: u32,
+    pub(super) starts_heatup: u32,
+    pub(super) reversals_heatup: u32,
     /// Mouvements des barres, changements de sens, allumages/extinctions, pics de puissance.
-    starts: u32,
-    reversals: u32,
-    flips: u32,
-    peaks: u32,
-    end_temp: f64,
+    pub(super) starts: u32,
+    pub(super) reversals: u32,
+    pub(super) flips: u32,
+    pub(super) peaks: u32,
+    pub(super) end_temp: f64,
 }
 
 /// Démarrage sur ordre, `seconds` après l'ordre. `pilot` : pilote à utiliser (modèle déjà appris…).
-fn startup_with(pilot: &mut Pilot, settings: &mut Settings, sim: &mut Sim, seconds: f64) -> StartupStats {
+pub(super) fn startup_with(pilot: &mut Pilot, settings: &mut Settings, sim: &mut Sim, seconds: f64) -> StartupStats {
     run(sim, pilot, settings, 60.0, 0.5, |_, _| {});
     let (s0, r0, f0, p0) = (sim.rod_starts, sim.rod_reversals, sim.gc.flips, sim.gc.peaks);
     settings.rods.order(CoreOrder::Start);

@@ -10,6 +10,7 @@
 //! - [`grid`]      : poste électrique (disjoncteurs, transformateurs, bancs de résistances) ;
 //! - [`capacity`]  : capacité de la centrale lue dans le jeu (puissance installée, alternateurs, circuits, bancs) ;
 //! - [`components`] : composants améliorés (effet mesuré de chaque actionneur, réglages adaptés) ;
+//! - [`cells`]     : cellules de combustible et leurs bancs de barres (ce que chacune apporte, ceux qui suivent) ;
 //! - [`core_model`] : modèle du cœur appris (position d'allumage des barres, effet du bore et du xénon) ;
 //! - [`gauges`]    : mesures chiffrées de chaque élément pour les jauges de l'écran ;
 //! - [`xenon`]     : prévision du xénon (jusqu'où il monte, si les barres suffiront ou s'il faudra filtrer) ;
@@ -24,6 +25,7 @@
 //! il calcule comme en AUTO mais ses commandes sont seulement notées dans le journal.
 
 pub mod capacity;
+pub mod cells;
 pub mod components;
 pub mod condenser;
 pub mod core_model;
@@ -48,6 +50,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub use capacity::PlantCapacity;
+pub use cells::CellGauge;
 pub use components::{ComponentBook, ComponentRow, ComponentsReport, Factors};
 pub use core_model::{CoreModel, CoreView};
 pub use gauges::{Gauges, LoopGauge, PumpGauge};
@@ -150,6 +153,8 @@ pub struct KeyValues {
     pub condenser_ready: Option<bool>,
     pub rods_extraction: Option<f64>,
     pub rods_game: Option<f64>,
+    /// Les 9 emplacements de combustible du cœur.
+    pub cells: [CellGauge; plant::FUEL_BAYS],
     pub xenon: Option<f64>,
     /// Où va le xénon, à la chaleur et au bore du moment (%).
     pub xenon_forecast: Option<f64>,
@@ -364,6 +369,7 @@ pub struct Pilot {
     pause: PauseDetector,
     game_clock: GameClock,
     loops: plant::LoopTracker,
+    rod_banks: cells::BankTracker,
     phase: phase::PhaseTracker,
     safety: safety::SafetyLoop,
     rods: reactor::RodsLoop,
@@ -408,6 +414,7 @@ impl Pilot {
             pause: PauseDetector::default(),
             game_clock: GameClock::default(),
             loops: plant::LoopTracker::default(),
+            rod_banks: cells::BankTracker::default(),
             phase: phase::PhaseTracker::default(),
             safety: safety::SafetyLoop::default(),
             rods: reactor::RodsLoop::default(),
@@ -545,6 +552,8 @@ impl Pilot {
         self.clock += dt;
         // Circuits en service (pompes allumées par le joueur, turbine, GV sous pression).
         self.loops.update(&mut plant, self.clock);
+        // Bancs de barres qui suivent les ordres, et position de ceux que le pilote conduit.
+        self.rod_banks.update(&mut plant, self.clock);
         // Un circuit en maintenance n'est plus conduit par les automatismes.
         self.maintenance.prepare(&mut plant, settings, self.clock);
         let plant = plant;
@@ -699,6 +708,7 @@ impl Pilot {
             condenser_ready: self.condenser.ready(),
             rods_extraction: plant.rods_extraction,
             rods_game: plant.rods_game,
+            cells: plant.cell_gauges(),
             xenon: plant.xenon,
             xenon_forecast: self.xenon.forecast().outlook.map(|o| o.level()),
             temp_rate,

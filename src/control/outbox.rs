@@ -35,7 +35,7 @@ impl CommandValue {
     pub fn format(&self, settings: &CommandSettings) -> String {
         match self {
             CommandValue::Number(n) => {
-                let text = format!("{:.2}", n);
+                let text = format!("{:.3}", n);
                 let text = text.trim_end_matches('0').trim_end_matches('.').to_string();
                 let text = if text == "-0" { "0".to_string() } else { text };
                 match settings.decimal {
@@ -132,12 +132,14 @@ pub struct Outbox {
 impl Outbox {
     /// Consigne numérique : envoyée si elle diffère d'au moins `min_step` du dernier envoi, ou si
     /// elle arrive à 0 ou à 100 (le dernier petit pas vers l'arrêt ou le grand ouvert part toujours).
+    /// Écrite au centième, ou au millième si `min_step` est plus fin que le centième.
     pub fn number(&mut self, subsystem: Subsystem, variable: &str, value: f64, min_step: f64, clock: f64) {
         if !value.is_finite() {
             return;
         }
         let end = SCALE_ENDS.into_iter().find(|e| (value - e).abs() < END_SNAP);
-        let value = end.unwrap_or(value);
+        let decimals = if min_step < 0.0099 { 1000.0 } else { 100.0 };
+        let value = end.unwrap_or((value * decimals).round() / decimals);
         if let Some(Memo { value: CommandValue::Number(last), .. }) = self.memory.get(variable) {
             let moved = (value - last).abs();
             let reaches_end = end.is_some() && moved >= END_SNAP;
@@ -289,13 +291,22 @@ mod tests {
     fn format_des_valeurs() {
         let mut s = CommandSettings::default();
         assert_eq!(CommandValue::Number(65.0).format(&s), "65");
-        assert_eq!(CommandValue::Number(65.256).format(&s), "65.26");
-        assert_eq!(CommandValue::Number(-0.001).format(&s), "0");
+        assert_eq!(CommandValue::Number(65.256).format(&s), "65.256");
+        assert_eq!(CommandValue::Number(-0.0001).format(&s), "0");
         assert_eq!(CommandValue::Bool(true).format(&s), "True");
         s.decimal = DecimalStyle::Comma;
         s.bools = BoolStyle::Digit;
         assert_eq!(CommandValue::Number(12.5).format(&s), "12,5");
         assert_eq!(CommandValue::Bool(false).format(&s), "0");
+    }
+
+    #[test]
+    fn precision_selon_le_pas() {
+        let mut out = Outbox::default();
+        out.number(Subsystem::Primary, "POMPE", 65.2567, 0.1, 0.0);
+        out.number(Subsystem::Rods, "RODS_ALL_POS_ORDERED", 65.2567, 0.001, 0.0);
+        let values: Vec<CommandValue> = out.take().into_iter().map(|c| c.value).collect();
+        assert!(values.contains(&CommandValue::Number(65.26)) && values.contains(&CommandValue::Number(65.257)), "{values:?}");
     }
 
     #[test]

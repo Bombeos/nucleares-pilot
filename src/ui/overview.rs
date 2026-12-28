@@ -10,7 +10,7 @@ use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke, 
 use crate::lang::tr;
 use super::trend::Trend;
 use super::widgets::{self, Bar, CARD_MARGIN, Dial, GAP, METRIC_HEIGHT, Metric, number};
-use super::{icons, theme};
+use super::{cells_view, icons, theme};
 use crate::control::{
     CoreOrder, CoreProgram, KeyValues, Level, LoopState, MaintenanceTarget, Mode, Phase, PilotReport, SUBSYSTEMS, Settings, Subsystem, SubsystemReport,
 };
@@ -584,6 +584,15 @@ pub fn quick_order(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: 
     }
 }
 
+/// Insertion des barres, et nombre de cellules dans le cœur quand le jeu le donne.
+fn rods_note(k: &KeyValues) -> String {
+    let inserted = number(k.rods_extraction.map(|e| 100.0 - e), 1);
+    match cells_view::in_core(k) {
+        0 => tr!("insertion {} %", inserted),
+        cells => tr!("insertion {} % · cellules : {}", inserted, cells),
+    }
+}
+
 /// Les trois mesures à voir d'un coup d'œil pour chaque élément.
 pub fn metrics(sub: Subsystem, settings: &Settings, report: Option<&PilotReport>) -> [Metric; 3] {
     let empty = KeyValues::default();
@@ -602,7 +611,7 @@ pub fn metrics(sub: Subsystem, settings: &Settings, report: Option<&PilotReport>
                         Some(m) if m <= 15.0 => theme::AMBER,
                         _ => theme::GOLD,
                     }),
-                Metric::new(tr!("Barres sorties"), number(k.rods_extraction, 1), "%", tr!("insertion {} %", number(k.rods_extraction.map(|e| 100.0 - e), 1)))
+                Metric::new(tr!("Barres sorties"), number(k.rods_extraction, 1), "%", rods_note(k))
                     .bar(Bar::percent(k.rods_extraction)),
             ]
         }

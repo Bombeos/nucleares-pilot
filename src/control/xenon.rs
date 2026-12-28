@@ -117,7 +117,7 @@ impl Projection {
     fn rods_at(&self, minutes: f64, ppm: f64, core: &CoreView) -> f64 {
         let (iodine, xenon) = self.at(minutes, ppm);
         let chem = Chemistry { ppm, xenon, iodine, advanced: self.advanced }.factor();
-        (core.onset + self.heat / (core.slope_unit * chem).max(1e-6)).min(100.0)
+        core.curve.extraction_for(self.heat, chem.max(1e-6)).min(100.0)
     }
 
     /// Barres les plus sorties à venir avec ce bore (% d'extraction).
@@ -507,8 +507,7 @@ mod tests {
     /// Le modèle du cœur de l'auteur le 22/12 (data/modele_coeur.json), à la chimie de la ligne.
     fn core(row: &[f64; 8]) -> CoreView {
         let chemistry = Chemistry { ppm: row[6], xenon: row[2], iodine: row[1], advanced: false };
-        let chem = chemistry.factor();
-        CoreView { onset: 3.749, slope_unit: 0.9809, slope: 0.9809 * chem, chem, chemistry, learned: true, factor: Some(row[5]), last_start: None }
+        CoreView::single(3.749, 0.9809, chemistry, Some(row[5]))
     }
 
     #[test]

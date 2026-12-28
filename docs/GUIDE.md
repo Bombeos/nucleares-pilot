@@ -21,6 +21,7 @@ A dashboard and autopilot for the game **Nucleares** (chemistry mode: boron + xe
 | + | One-click update: the pilot sees that its code has changed, recompiles itself and restarts in the same modes | **done, tested on the mock game, to be tried for real** |
 | + | Update from GitHub: the installed pilot sees that a new version has been published, downloads it and restarts in the same modes | **done, tried for real with the mock game** |
 | + | Maintenance mode: the whole plant, or a single loop while the others produce, brought to and held in the state the game requires for repairs | **done, tested on the mock game, to be tried in the real game** |
+| + | Several fuel cells: 1 to 9 cells in the core, new or worn, each with its own rods | **done, tested on the mock game, to be tried in the real game** |
 
 ## Starting the program
 
@@ -111,6 +112,8 @@ To see the pilot adapt to **upgraded components**, add `--ameliore 2`: after 5 m
 component of the mock game has twice the effect (pumps, turbines, condenser, boron), and the rated capacity
 of the pumps doubles. The "Upgraded components" card on the Settings page then shows the measured factors
 rising to ×2 (condenser circulation, which is set by hand, stays at ×1).
+
+To see a core with **several cells**, add `--cellules 95,88,80`: the fuel left (%) in each cell, from 1 to 9 cells.
 
 In the mock game, a **simulated player** synchronizes on its own any generator that has stayed at 3,060 rpm
 for 5 s, and takes it off the grid once its turbine is unloaded (below 8 MW for 20 s): that is what you will
@@ -310,7 +313,8 @@ As it runs, the pilot learns the ignition position and the slope (averages over 
 still), records each ignition (date, boron, xenon, iodine, position) and keeps everything in
 `data/modele_coeur.json`. On the next start-up, the fast withdrawal goes straight to near the right position.
 The core card shows "The core ignites at", the sensitivity of the rods and the last ignition; "Forget the
-learned model" (advanced settings) goes back to the game's values.
+learned model" (advanced settings) goes back to the game's values. These figures are those of a core with a single
+new cell; with other cells, see below.
 
 Boron and rods work together: the boron card shows how much boron it would take to bring the rods back to the
 middle of the ideal range (calculated by the model). At power, the boron pulses are longer when the rods are
@@ -349,6 +353,34 @@ after some thirty game hours, with the rods around 29% insertion. Beyond the pow
 (CORE_FACTOR ≈ 5), the card says that it cannot forecast. Worth knowing: in the game, less boron means more
 xenon later, so filtering too much ends up pushing the rods out again; the suggested amount takes this into
 account (boron never goes down more than necessary).
+
+### Several fuel cells
+
+The core has 9 bays. Each one takes a fuel cell and its own bank of 8 rods. The pilot reads every cell (fuel left,
+temperature, position of its rods) and works out the heat of the whole core, from the game's code:
+
+- **the more cells, the more sensitive the rods**: with N identical cells, the core ignites at the same position, but
+  each % of rods changes the heat N times as much. So the pilot takes steps N times smaller and approaches ignition more
+  gently;
+- **a worn cell ignites later**, with its rods further out;
+- what the pilot has learned (the effect of a rod, the heat of a cell) holds for any number of cells: it has nothing to
+  learn again when you add one;
+- **when a cell arrives or leaves while running**, it works out the rod position again. If there is too much heat, it
+  inserts the rods at once to keep the same heat; the temperature may drop for a while. If there is too little, it
+  withdraws them gently, as usual.
+
+The core page shows the 9 bays, laid out as on the game's power map (9 2 3, 8 1 4, 7 6 5).
+
+Two things are left to you, because the game's API does not allow them:
+
+- **install the rods** of a cell before lowering it. Without rods it heats at full power, even after a SCRAM, and only
+  boron slows it down: the pilot raises a critical alert and refuses to start the core. A cell without rods that is still
+  raised is reported too;
+- **switch on the rod bank** of each cell at the rod panel. A bank that is not switched on does not obey the pilot: if its
+  rods do not follow the others, the pilot says so, and refuses to start if they are further out than the others.
+
+Worth knowing: more cells give more heat, but the output is still limited by the loops, the turbines and the
+generators. The pilot follows demand in the same way.
 
 ### Plant capacity (everything adapts)
 
@@ -812,13 +844,14 @@ cargo run --release
 cargo test --release
 ```
 
-250 tests (248 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
+270 tests (268 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
 
 - **Core and boron**: complete start-up from cold shutdown and shutdown on order, full shutdown down to a cold core (off
   the grid, rods, pumps at full speed), with one or three loops, with or without the external supply, cancelled, sped up or resumed after an
   update, no restart after a SCRAM, preboration,
   reboration and dilution, runaway core, start-up without hunting or power spikes at 700 and 2,000 ppm then holding
-  350 °C, core model learned then reused, start-up without `CORE_FACTOR`, steady rods without boron, emergency boration
+  350 °C, core model learned then reused, start-up without `CORE_FACTOR`, start-up with 2, 3, 7 and 9 cells and one hour of
+  production with 3 and 9, cell added at full power, cell without rods, rod bank not switched on, steady rods without boron, emergency boration
   above the alarm, automatic SCRAM at 420 °C.
 - **SGs, pressurizer and condenser**: a full start-up → power → shutdown procedure, three-element control, overpressure
   with the vent, overfilling with the drain, start-up with a single loop in service (loops 2 and 3 never commanded),
@@ -874,6 +907,7 @@ src/
     safety.rs          anti-SCRAM safety
     reactor.rs         core (start-up, production, shutdown) and boron (by phase)
     core_model.rs      learned core model (ignition, slope, chemistry), data/modele_coeur.json
+    cells.rs           fuel cells and their rod banks: heat of the whole core, banks that follow
     xenon.rs           xenon forecast (equilibrium, delay, enough rods or boron to filter)
     primary.rs         primary pumps and pressurizer
     secondary.rs       steam generators (by phase, three-element control, vents)
@@ -890,6 +924,7 @@ src/
     app.rs             menu, top banner, Settings page, Variables page
     overview.rs        overview: production, dials, alerts, system cards
     element_view.rs    system page: alerts, readings, settings
+    cells_view.rs      map of the 9 fuel cells, on the core page
     maintenance_view.rs  Maintenance page: buttons, steps, options, component wear
     pilot_view.rs      setpoints, advanced settings, tools, Commands page
     trend.rs           output curve over the last 10 minutes

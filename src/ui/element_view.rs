@@ -6,7 +6,7 @@ use crate::lang::tr;
 use super::overview::{self, Notice};
 use super::steady::{self, steady};
 use super::widgets::{self, CARD_MARGIN, GAP};
-use super::{pilot_view, theme};
+use super::{cells_view, pilot_view, theme};
 use crate::control::{PilotReport, Settings, Subsystem};
 
 /// Hauteur de l'en-tête de la page (px).
@@ -68,6 +68,13 @@ fn header(ui: &mut egui::Ui, sub: Subsystem, settings: &mut Settings, report: Op
 fn columns(ui: &mut egui::Ui, sub: Subsystem, settings: &mut Settings, report: Option<&PilotReport>) -> [Rect; 2] {
     let zones = widgets::two_columns(ui);
     let left = widgets::column(ui, ("mesures", sub.index()), zones.left(), |ui| {
+        if let Some(k) = report.map(|r| &r.key).filter(|k| sub == Subsystem::Rods && cells_view::known(k)) {
+            widgets::card(ui, |ui| {
+                section(ui, tr!("Cellules de combustible"));
+                cells_view::map(ui, k, settings.commands.rods_100_is_inserted);
+            });
+            ui.add_space(GAP);
+        }
         widgets::card(ui, |ui| {
             section(ui, tr!("Mesures"));
             // Garde sa hauteur un moment quand le contenu rétrécit : en une colonne, les réglages

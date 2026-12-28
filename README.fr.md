@@ -19,6 +19,7 @@ Fait avec l'aide de Claude (une IA).
   sécurités. Tout est sur OFF à chaque lancement.
 - **Mode ESSAI** : le pilote calcule et montre ce qu'il ferait, sans rien envoyer au jeu.
 - **Démarrage et arrêt du réacteur** sur ton ordre, par étapes, comme dans une vraie centrale.
+- **Plusieurs cellules de combustible** : de 1 à 9 cellules dans le cœur, neuves ou usées, chacune avec ses barres.
 - **Mode maintenance** : la centrale entière, ou un seul circuit pendant que les autres produisent, amenée et
   tenue dans l'état que le jeu exige pour réparer, puis remise en service.
 - **Prévision du xénon** : jusqu'où il montera, et si les barres suffiront.

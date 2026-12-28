@@ -3,12 +3,14 @@
 //! - [`app`] : la fenêtre, avec son menu à gauche et sa barre du haut (phase, modes, « Tout sur OFF ») ;
 //! - [`overview`] : page « Vue d'ensemble », tout ce qui se surveille d'un coup d'œil ;
 //! - [`element_view`] : page d'un élément de la centrale, mesures détaillées et réglages ;
+//! - [`cells_view`] : carte des cellules de combustible, sur la page du cœur ;
 //! - [`pilot_view`] : les réglages eux-mêmes, les outils et la page « Commandes » ;
 //! - [`maintenance_view`] : page « Maintenance », de l'arrêt de la centrale à sa remise en service ;
 //! - [`widgets`], [`trend`], [`icons`], [`theme`] : instruments, courbe, pictogrammes, couleurs et polices ;
 //! - [`steady`] : zones dont la hauteur ne saute pas.
 
 mod app;
+mod cells_view;
 mod element_view;
 mod icons;
 mod maintenance_view;

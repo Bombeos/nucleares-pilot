@@ -19,6 +19,7 @@ Built with the help of Claude (AI).
   each time you start the program.
 - **TEST mode**: the pilot works out what it would do and shows it, without sending anything to the game.
 - **Reactor start-up and shutdown** on your order, step by step, like in a real plant.
+- **Several fuel cells**: from 1 to 9 cells in the core, new or worn, each with its own rods.
 - **Maintenance mode**: the whole plant, or a single loop while the others produce, brought to and held in the
   state the game requires for repairs, then put back into service.
 - **Xenon forecast**: how high it will climb, and whether the rods will be enough.

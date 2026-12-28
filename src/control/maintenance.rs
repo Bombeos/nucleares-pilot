@@ -685,15 +685,22 @@ impl Maintenance {
             .map(|i| Text::raw((i + 1).to_string()))
             .collect();
         let bays = job.changes.fuel_bays.clone();
+        // Sans ses barres, une cellule redescendue chaufferait à fond : elle reste en haut.
+        let bare: Vec<usize> = bays.iter().copied().filter(|&i| p.rod_banks[i].missing()).collect();
         if !bays.is_empty() {
             run.step(text!("Combustible redescendu"), Subsystem::Rods, false, |ctx| {
                 for &i in &bays {
-                    if ctx.plant.service.bays[i].hatch_open != Some(true) {
+                    if ctx.plant.service.bays[i].hatch_open != Some(true) && !bare.contains(&i) {
                         let clock = ctx.clock;
                         ctx.out.state(Subsystem::Rods, &bay_var(i), "LOAD", Some(false), clock);
                     }
                 }
-                if hatches.is_empty() {
+                if !bare.is_empty() {
+                    StepState::Player(text!(
+                        "installe les barres de contrôle avant que le combustible redescende : emplacement {}",
+                        super::cells::numbers(bare.iter().copied())
+                    ))
+                } else if hatches.is_empty() {
                     in_progress()
                 } else {
                     StepState::Player(text!("referme la trappe du combustible : emplacement {}", hatches.joined(", ")))

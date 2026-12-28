@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use serde_json::Value as Json;
 
+use super::cells::RodBank;
 use super::wear::WearReport;
 use crate::lang::{Joined, Text, text};
 use crate::telemetry::Value;
@@ -596,11 +597,14 @@ impl InternalSupply {
 /// Emplacements de combustible du cœur.
 pub const FUEL_BAYS: usize = 9;
 
-/// Un emplacement de combustible du cœur (CORE_BAY_1 à 9).
+/// Un emplacement de combustible du cœur (CORE_BAY_1 à 9), voir [`super::cells`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FuelBay {
     pub state: Option<i64>,
     pub hatch_open: Option<bool>,
+    /// CORE_FUEL_x_FISSIONABLE : combustible restant (%), nul tant que la cellule n'est pas dans le cœur.
+    pub fuel: Option<f64>,
+    pub temperature: Option<f64>,
 }
 
 impl FuelBay {
@@ -642,6 +646,8 @@ impl ServiceReadings {
             bays: std::array::from_fn(|i| FuelBay {
                 state: status(values, &format!("CORE_BAY_{}_STATE", i + 1)),
                 hatch_open: flag(values, &format!("CORE_BAY_{}_HATCH_OPEN", i + 1)),
+                fuel: num(values, &format!("CORE_FUEL_{}_FISSIONABLE", i + 1)),
+                temperature: num(values, &format!("CORE_FUEL_{}_TEMPERATURE", i + 1)),
             }),
             heaters_on: flag(values, "PRESSURIZER_HEATERS_ON"),
             diesels_running: std::array::from_fn(|i| {
@@ -680,8 +686,11 @@ pub struct Plant {
     pub time_stamp: Option<f64>,
     /// RODS_POS_ACTUAL tel que renvoyé par le jeu.
     pub rods_game: Option<f64>,
-    /// Même position, en % d'extraction (0 = enfoncées à fond, 100 = sorties).
+    /// Position des barres que le pilote conduit, en % d'extraction (0 = enfoncées à fond, 100 =
+    /// sorties) : la même, sauf si un banc ne suit pas les autres (voir [`super::cells::BankTracker`]).
     pub rods_extraction: Option<f64>,
+    /// Banc de barres de chaque cellule.
+    pub rod_banks: [RodBank; FUEL_BAYS],
     pub boron_ppm: Option<f64>,
     pub boron_dosage_ordered: Option<f64>,
     pub boron_filter_ordered: Option<f64>,
@@ -825,6 +834,17 @@ impl Plant {
             time_stamp: num(values, "TIME_STAMP"),
             rods_game,
             rods_extraction: rods_game.map(to_extraction),
+            rod_banks: std::array::from_fn(|i| {
+                let actual = format!("ROD_BANK_POS_{i}_ACTUAL");
+                let position = num(values, &actual).map(to_extraction);
+                RodBank {
+                    known: values.contains_key(&actual),
+                    position,
+                    // Sans barres, le jeu donne quand même une position demandée.
+                    ordered: position.and(num(values, &format!("ROD_BANK_POS_{i}_ORDERED"))).map(to_extraction),
+                    follows: false,
+                }
+            }),
             boron_ppm: num(values, "CHEM_BORON_PPM"),
             boron_dosage_ordered: num(values, "CHEM_BORON_DOSAGE_ORDERED"),
             boron_filter_ordered: num(values, "CHEM_BORON_FILTER_ORDERED"),

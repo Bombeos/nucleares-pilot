@@ -14,6 +14,12 @@
 //! la pente (0,73 de CORE_FACTOR par % à 705 ppm, 0,91 sans bore). Poids du xénon et de l'iode :
 //! 1,25 et 0,5 en difficulté Normale ou plus facile, 1,6 et 0 en Avancée (GAME_DIFFICULTY ≥ 2).
 //!
+//! C'est vrai pour une cellule de combustible. Avec plusieurs, chacune ajoute sa part, et la position
+//! d'allumage dépend du combustible qui reste dans chacune : la loi complète est celle de
+//! [`super::cells::Curve`]. Ses deux nombres, ce qu'un banc de barres absorbe et la chaleur par
+//! particule, ne dépendent pas du nombre de cellules : le modèle appris avec une cellule vaut encore
+//! quand le joueur en ajoute une deuxième, et la conduite des barres s'y adapte à la lecture suivante.
+//!
 //! Le pilote apprend les deux nombres en regardant le jeu, même quand le cœur est sur OFF : chaque
 //! fois que les barres restent immobiles quelques secondes, le point (position, CORE_FACTOR) affine
 //! le modèle. Un point proche de l'allumage règle la position d'allumage ; deux points écartés, ou un
@@ -29,6 +35,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::lang::tr;
+use super::cells::{Curve, FULL_CELL, Layout};
 use super::phase::SHUTDOWN_EXTRACTION;
 use super::plant::Plant;
 use super::settings::Settings;
@@ -39,6 +46,8 @@ pub const MODEL_FILE: &str = "modele_coeur.json";
 /// allumage à 96,46 % d'insertion, 0,73 de CORE_FACTOR par % à 705 ppm (0,914 sans bore).
 pub const DEFAULT_ONSET_EXTRACTION: f64 = 3.54;
 pub const DEFAULT_SLOPE_UNIT: f64 = 0.914;
+/// Les mêmes, par cellule pleine (99,9 % de combustible ce jour-là) : particules absorbées par % de barres.
+const DEFAULT_ROD_WORTH: f64 = FULL_CELL / (100.0 - DEFAULT_ONSET_EXTRACTION);
 /// Bore qui absorberait tout (_BORO_ABSORCION_POR_UNIDAD du jeu), ppm.
 pub const BORON_WORTH_PPM: f64 = 3500.0;
 /// CORE_FACTOR au-delà duquel le cœur est « allumé » (réactif, lueur bleue sur la caméra).
@@ -57,12 +66,21 @@ const FAR: f64 = 4.0;
 const PAIR_MIN: f64 = 0.4;
 /// Âge maximal du point précédent pour régler la pente avec une paire (s de jeu).
 const PAIR_MAX_AGE_S: f64 = 900.0;
-/// Bornes de vraisemblance du modèle.
-const ONSET_RANGE: (f64, f64) = (0.5, 30.0);
-const SLOPE_RANGE: (f64, f64) = (0.1, 5.0);
+/// Bornes de vraisemblance du modèle : position d'allumage et pente (une cellule très usée s'allume barres
+/// presque sorties, 9 cellules ont 9 fois la pente d'une seule), puis particules absorbées par % de
+/// barres et chaleur par particule.
+const ONSET_RANGE: (f64, f64) = (0.5, 95.0);
+const SLOPE_RANGE: (f64, f64) = (0.1, 15.0);
+const ROD_WORTH_RANGE: (f64, f64) = (0.5, 1.6);
+const HEAT_RANGE: (f64, f64) = (0.1, 5.0);
+/// Rien n'est appris pendant ce temps (s de jeu) après un changement de cellules ou de bancs : une cellule
+/// ajoutée ne chauffe qu'au bout d'une minute de jeu.
+const LAYOUT_SETTLE_S: f64 = 20.0;
 /// Un cœur éteint plus loin que l'allumage prévu ne le corrige que de cette distance au plus (%) :
 /// au-delà c'est une anomalie (combustible retiré…), pas une mesure.
 const OFF_CORRECTION_MAX: f64 = 3.0;
+/// Les bancs sont alignés s'ils sont à moins de cet écart les uns des autres (%).
+const ALIGNED: f64 = 0.3;
 /// Allumages gardés dans l'historique.
 const MAX_STARTS: usize = 20;
 /// Le cœur doit être resté éteint ce temps pour qu'un allumage compte comme un démarrage (s).
@@ -128,6 +146,15 @@ pub struct CoreModel {
     pub onset_extraction: f64,
     /// CORE_FACTOR par % d'extraction au-delà de l'allumage, sans bore, xénon ni iode.
     pub slope_unit: f64,
+    /// Les deux nombres dont ces valeurs se déduisent pour les cellules présentes : particules absorbées
+    /// par un banc et par % d'insertion, CORE_FACTOR par particule. `None` dans un fichier d'avant les
+    /// cellules : déduits des deux valeurs ci-dessus à la première lecture du combustible.
+    #[serde(default)]
+    pub rod_worth: Option<f64>,
+    #[serde(default)]
+    pub heat: Option<f64>,
+    /// Cellules dans le cœur à la dernière mesure de l'allumage (0 : inconnu).
+    pub cells: usize,
     /// Mesures prises en compte pour l'allumage et pour la pente (0 = valeurs de départ).
     pub onset_samples: u32,
     pub slope_samples: u32,
@@ -140,6 +167,9 @@ impl Default for CoreModel {
         Self {
             onset_extraction: DEFAULT_ONSET_EXTRACTION,
             slope_unit: DEFAULT_SLOPE_UNIT,
+            rod_worth: Some(DEFAULT_ROD_WORTH),
+            heat: Some(DEFAULT_SLOPE_UNIT / DEFAULT_ROD_WORTH),
+            cells: 0,
             onset_samples: 0,
             slope_samples: 0,
             starts: Vec::new(),
@@ -182,17 +212,42 @@ impl CoreModel {
         }
         self.onset_extraction = self.onset_extraction.clamp(ONSET_RANGE.0, ONSET_RANGE.1);
         self.slope_unit = self.slope_unit.clamp(SLOPE_RANGE.0, SLOPE_RANGE.1);
+        let within = |x: &f64, (low, high): (f64, f64)| x.is_finite() && (low..=high).contains(x);
+        self.rod_worth = self.rod_worth.filter(|a| within(a, ROD_WORTH_RANGE));
+        self.heat = self.heat.filter(|h| within(h, HEAT_RANGE));
+        if self.onset_samples == 0 && self.rod_worth.is_none() {
+            self.rod_worth = Some(DEFAULT_ROD_WORTH);
+        }
         let excess = self.starts.len().saturating_sub(MAX_STARTS);
         self.starts.drain(..excess);
+    }
+
+    /// La loi du cœur pour ces cellules.
+    fn curve(&self, layout: Layout) -> Curve {
+        // Fichier d'avant les cellules : il décrit un cœur à une cellule, au combustible du moment.
+        let rod_worth = self
+            .rod_worth
+            .unwrap_or_else(|| (layout.mean_fuel() / (100.0 - self.onset_extraction)).clamp(ROD_WORTH_RANGE.0, ROD_WORTH_RANGE.1));
+        let heat = self.heat.unwrap_or_else(|| (self.slope_unit / rod_worth).clamp(HEAT_RANGE.0, HEAT_RANGE.1));
+        Curve { layout, rod_worth, heat }
+    }
+
+    /// Garde ce que `curve` a appris.
+    fn keep(&mut self, curve: &Curve, chem: f64) {
+        self.rod_worth = Some(curve.rod_worth);
+        self.heat = Some(curve.heat);
+        let onset = curve.extraction_for(0.0, chem);
+        self.onset_extraction = onset.clamp(ONSET_RANGE.0, ONSET_RANGE.1);
+        self.slope_unit = curve.slope(onset, 1.0).clamp(SLOPE_RANGE.0, SLOPE_RANGE.1);
     }
 }
 
 /// Le modèle, à la chimie du moment : ce dont le régulateur des barres a besoin à chaque cycle.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoreView {
-    /// Extraction (%) où le cœur s'allume.
+    /// Extraction (%) où le cœur s'allume, négative si les barres ne suffisent pas à l'éteindre.
     pub onset: f64,
-    /// CORE_FACTOR par % d'extraction, à la chimie actuelle.
+    /// CORE_FACTOR par % d'extraction, à la chimie et à la position des barres actuelles.
     pub slope: f64,
     /// Facteur de chimie actuel (1 = ni bore, ni xénon, ni iode).
     pub chem: f64,
@@ -203,36 +258,73 @@ pub struct CoreView {
     pub factor: Option<f64>,
     /// Dernier allumage noté.
     pub last_start: Option<StartRecord>,
-    /// Pente sans chimie (pour l'affichage).
-    pub slope_unit: f64,
+    /// La loi du cœur, pour les cellules présentes.
+    pub curve: Curve,
+    /// Pente juste au-delà de l'allumage, prolongée en dessous.
+    pub(super) onset_slope: f64,
+    /// Change quand une cellule ou un banc de barres s'ajoute, s'en va, ou se met à suivre les autres.
+    pub layout_seq: u64,
 }
 
 impl Default for CoreView {
     fn default() -> Self {
-        let model = CoreModel::default();
-        Self {
-            onset: model.onset_extraction,
-            slope: model.slope_unit,
-            chem: 1.0,
-            chemistry: Chemistry::default(),
-            learned: false,
-            factor: None,
-            last_start: None,
-            slope_unit: model.slope_unit,
-        }
+        Self::new(&CoreModel::default(), Layout::single(), Chemistry::default(), None, None)
     }
 }
 
 impl CoreView {
+    /// Le modèle pour ces cellules, à cette chimie et à cette position des barres (% d'extraction).
+    fn new(model: &CoreModel, layout: Layout, chemistry: Chemistry, factor: Option<f64>, extraction: Option<f64>) -> Self {
+        let curve = model.curve(layout);
+        let chem = chemistry.factor();
+        let onset = curve.extraction_for(0.0, chem);
+        let at = extraction.map_or(onset, |x| x.max(onset));
+        Self {
+            onset,
+            // Un peu plus loin, une cellule de plus s'allume peut-être : la pente la plus forte compte.
+            slope: curve.slope(at, chem).max(curve.slope(at + 0.5, chem)).max(1e-3),
+            chem,
+            chemistry,
+            learned: model.onset_samples > 0 && (model.cells == 0 || model.cells == layout.cells()),
+            factor,
+            last_start: model.starts.last().cloned(),
+            curve,
+            onset_slope: curve.slope(onset, chem).max(1e-3),
+            layout_seq: 0,
+        }
+    }
+
+    /// Un cœur à une cellule qui s'allume à `onset`, avec cette pente sans chimie (essais).
+    #[cfg(test)]
+    pub fn single(onset: f64, slope_unit: f64, chemistry: Chemistry, factor: Option<f64>) -> Self {
+        let model = CoreModel { onset_extraction: onset, slope_unit, rod_worth: None, heat: None, onset_samples: 1, ..CoreModel::default() };
+        Self::new(&model, Layout::single(), chemistry, factor, None)
+    }
+
     /// CORE_FACTOR attendu à cette extraction, signé : négatif sous la position d'allumage (le cœur
     /// est alors éteint ; la valeur dit de combien il faudrait ressortir les barres).
     pub fn signed_factor_at(&self, extraction: f64) -> f64 {
-        self.slope * (extraction - self.onset)
+        if extraction <= self.onset { self.onset_slope * (extraction - self.onset) } else { self.curve.factor(extraction, self.chem) }
     }
 
     /// Extraction qui donne `factor` (sous la position d'allumage si `factor` est négatif).
     pub fn extraction_for(&self, factor: f64) -> f64 {
-        self.onset + factor / self.slope.max(1e-3)
+        if factor <= 0.0 { self.onset + factor / self.onset_slope } else { self.curve.extraction_for(factor, self.chem) }
+    }
+
+    /// Combien de fois plus que dans un cœur à une cellule un % de barres change la chaleur (au moins 1),
+    /// à la position actuelle des barres.
+    pub fn steepness(&self) -> f64 {
+        self.times_one_cell(self.slope)
+    }
+
+    /// La même chose, juste au-delà de la position d'allumage.
+    pub fn onset_steepness(&self) -> f64 {
+        self.times_one_cell(self.onset_slope)
+    }
+
+    fn times_one_cell(&self, slope: f64) -> f64 {
+        (slope / (self.curve.heat * self.curve.rod_worth * self.chem).max(1e-6)).max(1.0)
     }
 
     /// Le cœur est allumé (CORE_FACTOR lu au-dessus du seuil).
@@ -251,8 +343,14 @@ pub struct CoreTracker {
     still_for: f64,
     /// Dernier point pris en compte (horloge).
     last_sample: Option<f64>,
-    /// Dernier point allumé immobile : extraction, CORE_FACTOR ÷ chimie, horloge.
-    last_lit: Option<(f64, f64, f64)>,
+    /// Dernier point allumé immobile : extraction, CORE_FACTOR ÷ chimie, ce que le modèle en prévoit
+    /// par unité de chaleur, horloge.
+    last_lit: Option<(f64, f64, f64, f64)>,
+    /// Cellules et bancs du moment, et depuis quand (horloge).
+    layout: Option<Layout>,
+    layout_since: Option<f64>,
+    layout_read: bool,
+    layout_seq: u64,
     /// Le cœur est éteint depuis (horloge), et un allumage attend d'être noté.
     off_since: Option<f64>,
     pending_start: bool,
@@ -266,7 +364,7 @@ pub struct CoreTracker {
 impl CoreTracker {
     pub fn with_model(model: CoreModel) -> Self {
         let mut tracker = Self { model, ..Self::default() };
-        tracker.view = tracker.view_for(Chemistry::default(), None);
+        tracker.view = CoreView::new(&tracker.model, Layout::single(), Chemistry::default(), None, None);
         tracker
     }
 
@@ -298,20 +396,6 @@ impl CoreTracker {
         }
     }
 
-    fn view_for(&self, chemistry: Chemistry, factor: Option<f64>) -> CoreView {
-        let chem = chemistry.factor();
-        CoreView {
-            onset: self.model.onset_extraction,
-            slope: (self.model.slope_unit * chem).max(1e-3),
-            chem,
-            chemistry,
-            learned: self.model.onset_samples > 0,
-            factor,
-            last_start: self.model.starts.last().cloned(),
-            slope_unit: self.model.slope_unit,
-        }
-    }
-
     /// Une lecture. `dt` en s de jeu (nul en pause : rien n'est appris).
     pub fn update(&mut self, plant: &Plant, settings: &Settings, dt: f64, clock: f64) -> &CoreView {
         let r = &settings.rods;
@@ -322,14 +406,39 @@ impl CoreTracker {
             self.urgent = true;
         }
         let chemistry = Chemistry::of(plant);
-        if r.learn_model && dt > 0.0 {
-            self.learn(plant, chemistry, dt, clock);
+        // Cellules lues dans le jeu ; une seule, pleine, si le jeu ne les donne pas (ou si le cœur est
+        // vide : le modèle n'a alors rien à apprendre, il garde ses valeurs).
+        let layout = Layout::of(plant);
+        let changed = match (&self.layout, &layout) {
+            (Some(before), Some(now)) => !before.same_kind(now),
+            (before, now) => before.is_some() != now.is_some(),
+        };
+        if changed {
+            self.layout_seq += 1;
+            // (La première lecture n'est pas un changement.)
+            self.layout_since = self.layout_read.then_some(clock);
+            self.last_lit = None;
         }
-        self.view = self.view_for(chemistry, plant.core_factor);
+        self.layout_read = true;
+        self.layout = layout;
+        if let (None, Some(layout), true) = (self.model.rod_worth, layout, plant.cells_known()) {
+            // Fichier d'avant les cellules, première lecture du combustible.
+            let curve = self.model.curve(layout);
+            self.model.keep(&curve, chemistry.factor().max(0.05));
+            self.dirty = true;
+        }
+        let settled = self.layout_since.is_none_or(|since| clock - since >= LAYOUT_SETTLE_S);
+        let learnable = layout.is_some() || !plant.cells_known();
+        let layout = layout.unwrap_or(Layout::single());
+        if r.learn_model && dt > 0.0 && learnable && settled {
+            self.learn(plant, layout, chemistry, dt, clock);
+        }
+        self.view = CoreView::new(&self.model, layout, chemistry, plant.core_factor, plant.rods_extraction);
+        self.view.layout_seq = self.layout_seq;
         &self.view
     }
 
-    fn learn(&mut self, plant: &Plant, chemistry: Chemistry, dt: f64, clock: f64) {
+    fn learn(&mut self, plant: &Plant, layout: Layout, chemistry: Chemistry, dt: f64, clock: f64) {
         let (Some(ext), Some(cf)) = (plant.rods_extraction, plant.core_factor) else {
             self.last_ext = None;
             return;
@@ -352,56 +461,58 @@ impl CoreTracker {
         } else if self.off_since.is_none() {
             self.off_since = Some(clock);
         }
+        let mut curve = self.model.curve(layout);
+        // Distance à l'allumage (%) que dit la chaleur mesurée.
+        let onset = curve.extraction_for(0.0, chem);
+        let dist = cf / curve.slope(onset, chem).max(1e-6);
         if lit && !self.was_lit && chem > 0.05 {
             // Premier cycle allumé : les barres passent la position d'allumage. Si elles bougent
             // lentement (approche fine), le point est déjà bon ; on corrige tout de suite la
             // position d'allumage pour que le régulateur parte du bon endroit.
-            let m = &mut self.model;
-            let guess = ext - cf / chem / m.slope_unit;
-            if (guess - m.onset_extraction).abs() <= OFF_CORRECTION_MAX && ext - guess <= NEAR {
-                m.onset_extraction = guess.clamp(ONSET_RANGE.0, ONSET_RANGE.1);
+            if (ext - dist - onset).abs() <= OFF_CORRECTION_MAX
+                && dist <= NEAR
+                && let Some(rod_worth) = curve.rod_worth_for(cf, ext, chem, ROD_WORTH_RANGE)
+            {
+                curve.rod_worth = rod_worth;
+                self.model.keep(&curve, chem);
                 self.dirty = true;
             }
         }
         self.was_lit = lit;
 
         let due = self.last_sample.is_none_or(|t| clock - t >= SAMPLE_EVERY_S);
-        if self.still_for < STILL_S || !due || chem <= 0.05 {
+        if self.still_for < STILL_S || !due || chem <= 0.05 || !aligned(plant, ext) {
             return;
         }
         self.last_sample = Some(clock);
-        let m = &mut self.model;
         if lit {
-            let y = cf / chem;
-            let dist = y / m.slope_unit;
             if dist <= NEAR {
-                // Près de l'allumage : la pente compte peu, le point donne la position d'allumage.
-                let alpha = if m.onset_samples == 0 { 1.0 } else { 0.5 };
-                let onset = ext - dist;
-                m.onset_extraction = (m.onset_extraction + alpha * (onset - m.onset_extraction)).clamp(ONSET_RANGE.0, ONSET_RANGE.1);
-                m.onset_samples = m.onset_samples.saturating_add(1);
-            } else if dist >= FAR {
-                // Loin de l'allumage : le point donne la pente.
-                let slope = y / (ext - m.onset_extraction);
-                if slope.is_finite() && (SLOPE_RANGE.0..=SLOPE_RANGE.1).contains(&slope) {
-                    let alpha = if m.slope_samples == 0 { 0.5 } else { 0.2 };
-                    m.slope_unit += alpha * (slope - m.slope_unit);
-                    m.slope_samples = m.slope_samples.saturating_add(1);
+                // Près de l'allumage : la pente compte peu, le point donne la position d'allumage, donc
+                // ce que les barres absorbent.
+                if let Some(rod_worth) = curve.rod_worth_for(cf, ext, chem, ROD_WORTH_RANGE) {
+                    let alpha = if self.model.onset_samples == 0 { 1.0 } else { 0.5 };
+                    curve.rod_worth += alpha * (rod_worth - curve.rod_worth);
+                    self.model.onset_samples = self.model.onset_samples.saturating_add(1);
+                    self.model.cells = layout.cells();
                 }
+            } else if dist >= FAR {
+                // Loin de l'allumage : le point donne la chaleur par particule, donc la pente.
+                let measured = curve.heat * cf / curve.factor(ext, chem);
+                self.adjust_heat(&mut curve, measured, 0.2);
             }
-            if let Some((e0, y0, t0)) = self.last_lit
+            // Ce que la loi donne à cette position pour une chaleur de 1 par particule, comme `cf / chem`.
+            let shape = curve.factor(ext, chem) / curve.heat / chem;
+            let y = cf / chem;
+            if let Some((e0, y0, shape0, t0)) = self.last_lit
                 && (ext - e0).abs() >= PAIR_MIN
                 && clock - t0 <= PAIR_MAX_AGE_S
             {
                 // Deux points écartés : la pente, quelle que soit la position d'allumage.
-                let slope = (y - y0) / (ext - e0);
-                if slope.is_finite() && (SLOPE_RANGE.0..=SLOPE_RANGE.1).contains(&slope) {
-                    let alpha = if m.slope_samples == 0 { 0.5 } else { 0.3 };
-                    m.slope_unit += alpha * (slope - m.slope_unit);
-                    m.slope_samples = m.slope_samples.saturating_add(1);
-                }
+                self.adjust_heat(&mut curve, (y - y0) / (shape - shape0), 0.3);
             }
-            self.last_lit = Some((ext, y, clock));
+            self.model.keep(&curve, chem);
+            let m = &mut self.model;
+            self.last_lit = Some((ext, y, shape, clock));
             self.dirty = true;
             if self.pending_start {
                 self.pending_start = false;
@@ -418,12 +529,31 @@ impl CoreTracker {
                 m.starts.drain(..excess);
                 self.urgent = true;
             }
-        } else if ext > SHUTDOWN_EXTRACTION + 0.5 && ext > m.onset_extraction && ext <= m.onset_extraction + OFF_CORRECTION_MAX {
+        } else if ext > SHUTDOWN_EXTRACTION + 0.5
+            && ext > onset
+            && ext <= onset + OFF_CORRECTION_MAX
+            && let Some(rod_worth) = curve.rod_worth_for(0.0, ext + 0.02, chem, ROD_WORTH_RANGE)
+        {
             // Cœur éteint plus loin que l'allumage prévu : l'allumage est au moins ici.
-            m.onset_extraction = (ext + 0.02).clamp(ONSET_RANGE.0, ONSET_RANGE.1);
+            curve.rod_worth = rod_worth;
+            self.model.keep(&curve, chem);
             self.dirty = true;
         }
     }
+
+    /// Rapproche la chaleur par particule d'une mesure, si elle est vraisemblable.
+    fn adjust_heat(&mut self, curve: &mut Curve, measured: f64, weight: f64) {
+        if measured.is_finite() && (HEAT_RANGE.0..=HEAT_RANGE.1).contains(&measured) {
+            let alpha = if self.model.slope_samples == 0 { 0.5 } else { weight };
+            curve.heat += alpha * (measured - curve.heat);
+            self.model.slope_samples = self.model.slope_samples.saturating_add(1);
+        }
+    }
+}
+
+/// Les bancs conduits sont tous à la position `ext` (% d'extraction) : la mesure vaut pour elle.
+fn aligned(plant: &Plant, ext: f64) -> bool {
+    plant.rod_banks.iter().filter(|b| b.follows).filter_map(|b| b.position).all(|p| (p - ext).abs() <= ALIGNED)
 }
 
 #[cfg(test)]
@@ -528,6 +658,9 @@ mod tests {
         let model = CoreModel {
             onset_extraction: 4.2,
             slope_unit: 0.7,
+            rod_worth: Some(1.02),
+            heat: Some(0.69),
+            cells: 2,
             onset_samples: 3,
             slope_samples: 2,
             starts: vec![StartRecord { ppm: 700.0, onset_extraction: 4.2, slope: 0.56, ..StartRecord::default() }],
