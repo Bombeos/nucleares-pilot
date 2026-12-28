@@ -12,15 +12,15 @@ use eframe::egui::{self, Color32, Rect, RichText, Sense, pos2, vec2};
 
 use super::overview::{self, Notice};
 use super::trend::Trend;
-use super::{element_view, icons, maintenance_view, pilot_view, theme, update_view, widgets};
+use super::{close_view, element_view, icons, maintenance_view, pilot_view, theme, update_view, widgets};
 use crate::config::{Config, normalize_url};
 use crate::control::{Handover, Level, Mode, Modes, Phase, PilotReport, Settings, Subsystem};
 use crate::lang::{self, Lang, tr};
 use crate::telemetry::client::ClientError;
 use crate::telemetry::export::{self, ExportReport};
-use crate::telemetry::poller::PollEvent;
+use crate::telemetry::poller::{PollEvent, SHUTDOWN_GRACE};
 use crate::telemetry::{GameClient, LinkStatus, Poller, PollerCommand, TelemetryState, Value, group_of};
-use crate::update::{self, Relaunch, Resume, UpdateState, Updater, WindowPlace};
+use crate::update::{self, Relaunch, Rescue, Resume, UpdateState, Updater, WindowPlace};
 
 /// Durée pendant laquelle une valeur qui vient de changer reste surlignée.
 const CHANGE_HIGHLIGHT: Duration = Duration::from_millis(1500);
@@ -40,6 +40,9 @@ const RESTART_PATIENCE: Duration = Duration::from_secs(60);
 /// À une mise à jour, temps laissé à l'ancien pilote pour envoyer ses dernières commandes : deux
 /// pilotes ne commandent jamais la centrale en même temps.
 const RELAUNCH_GRACE: Duration = Duration::from_secs(6);
+/// La fenêtre demande confirmation avant de se fermer ; refermée une deuxième fois après ce délai, elle
+/// se ferme sans attendre la réponse (avant, c'est la même touche encore enfoncée).
+const CLOSE_AGAIN: Duration = Duration::from_secs(1);
 
 type ExportResult = Result<ExportReport, String>;
 
@@ -101,6 +104,12 @@ pub struct PilotApp {
     /// Place à finir de reprendre au premier affichage.
     window_to_restore: Option<WindowPlace>,
     relaunch: Arc<Mutex<Option<Relaunch>>>,
+    /// Relance le pilote si la fenêtre plante.
+    rescue: Arc<Rescue>,
+    /// Fermeture demandée, en attente de confirmation : depuis quand, et d'où elle vient.
+    closing: Option<(Instant, String)>,
+    /// Fermeture acceptée : ce qui l'a causée, pour le journal.
+    close_reason: Option<String>,
 }
 
 impl PilotApp {
@@ -109,6 +118,7 @@ impl PilotApp {
         cc: &eframe::CreationContext<'_>,
         config: Config,
         relaunch: Arc<Mutex<Option<Relaunch>>>,
+        rescue: Arc<Rescue>,
     ) -> Result<Self, ClientError> {
         // Réglages venus d'un autre PC, dans une langue que celui-ci ne sait pas écrire : en anglais.
         if !theme::can_write(lang::current()) {
@@ -131,6 +141,7 @@ impl PilotApp {
         let settings_modes = settings.modes;
         let shared_settings = Arc::new(Mutex::new(settings.clone()));
         let poller = Poller::spawn(&config, Arc::clone(&shared_settings), move || ctx.request_repaint())?;
+        rescue.arm(poller.stopper());
         let (export_tx, export_rx) = mpsc::channel();
         Ok(Self {
             url_input: config.base_url.clone(),
@@ -154,12 +165,15 @@ impl PilotApp {
             export_running: false,
             export_message: None,
             updater,
-            update_notice: resume.as_ref().map(|r| (!r.rolled_back, resume_text(r, &settings_modes))),
+            update_notice: resume.as_ref().map(|r| (!r.rolled_back && r.crashes.is_empty(), resume_text(r, &settings_modes))),
             ready_since: None,
             restarting: None,
             window: None,
             window_to_restore: resume.and_then(|r| r.window),
             relaunch,
+            rescue,
+            closing: None,
+            close_reason: None,
         })
     }
 
@@ -176,6 +190,44 @@ impl PilotApp {
         {
             self.restarting = Some((exe, previous));
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Vrai si le pilote conduit la centrale en ce moment : le fermer la laisse sans régulation.
+    fn is_driving(&self) -> bool {
+        self.link_ok() && !self.paused && self.settings.modes.any_auto()
+    }
+
+    /// Croix, Alt+F4, barre des tâches ou autre programme : demande confirmation si le pilote conduit.
+    fn on_close_request(&mut self, ctx: &egui::Context) {
+        if self.restarting.is_some() || self.close_reason.is_some() {
+            return;
+        }
+        let again = self.closing.as_ref().is_some_and(|(since, _)| since.elapsed() >= CLOSE_AGAIN);
+        let from = self.closing.as_ref().map_or_else(|| close_view::origin(ctx), |(_, from)| from.clone());
+        if again || !self.is_driving() {
+            self.close_reason = Some(from);
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if self.closing.is_none() {
+            self.closing = Some((Instant::now(), from));
+            // Demandée depuis la barre des tâches : la question doit se voir.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
+    /// Question posée par-dessus la page quand on ferme un pilote qui conduit.
+    fn close_question(&mut self, ctx: &egui::Context) {
+        let Some((_, from)) = &self.closing else { return };
+        match close_view::ask(ctx, &self.settings.modes) {
+            Some(close_view::Answer::Close) => {
+                self.close_reason = Some(format!("{from}, confirmée"));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(close_view::Answer::Stay) => self.closing = None,
+            None => {}
         }
     }
 
@@ -466,7 +518,7 @@ impl PilotApp {
                 })
                 .inner;
             // Échap depuis n'importe quelle page, sauf pour sortir d'un champ de texte.
-            let escape = !self.typing && ui.input(|i| i.key_pressed(egui::Key::Escape));
+            let escape = !self.typing && self.closing.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape));
             if any_active && (clicked || escape) {
                 self.settings.modes.all_manual();
             }
@@ -837,6 +889,14 @@ impl eframe::App for PilotApp {
         }
         self.save_settings_if_due();
         self.follow_window(ctx);
+        // Avant le premier rapport, ce que ce pilote a lui-même reçu en reprise reste valable.
+        if self.report.is_some() {
+            let pilot = Handover::capture(self.settings.modes, self.report.as_ref(), self.paused);
+            self.rescue.follow(self.config.to_args(), pilot, self.window);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.on_close_request(ctx);
+        }
         if matches!(self.updater.state(), UpdateState::Ready { .. }) {
             let ready_since = *self.ready_since.get_or_insert_with(Instant::now);
             if self.restart_blocker().is_none() || ready_since.elapsed() >= RESTART_PATIENCE {
@@ -873,6 +933,7 @@ impl eframe::App for PilotApp {
             Page::Variables => self.variables(ui),
             Page::Tools => self.tools(ui),
         });
+        self.close_question(ui.ctx());
         if self.settings != before {
             self.publish_settings();
         }
@@ -883,24 +944,31 @@ impl eframe::App for PilotApp {
     /// Fermeture. Pour une mise à jour, le pilote rend la main au jeu comme d'habitude, puis `main.rs`
     /// lance le nouveau programme, qui reprend les modes du moment.
     fn on_exit(&mut self) {
+        self.rescue.disarm();
         if self.unsaved_since.take().is_some() {
             let _ = self.settings.save(&self.config.data_dir);
         }
-        let Some((exe, previous)) = self.restarting.take() else { return };
+        let stopper = self.poller.stopper();
+        let Some((exe, previous)) = self.restarting.take() else {
+            stopper.stop(SHUTDOWN_GRACE, self.close_reason.as_deref().unwrap_or("fermeture du pilote"));
+            return;
+        };
         let pilot = Handover::capture(self.settings.modes, self.report.as_ref(), self.paused);
-        self.poller.close(RELAUNCH_GRACE);
+        stopper.stop(RELAUNCH_GRACE, "mise à jour du pilote");
         let relaunch = Relaunch { exe, previous, args: self.config.to_args(), resume: Resume::new(pilot, self.window) };
         *self.relaunch.lock().unwrap_or_else(|e| e.into_inner()) = Some(relaunch);
     }
 }
 
-/// Ce que le pilote relancé dit de la mise à jour : ce qui est reparti tout seul, ce qui attend le joueur.
+/// Ce que le pilote relancé dit de la mise à jour ou du plantage : ce qui est reparti tout seul, ce qui attend le joueur.
 fn resume_text(resume: &Resume, modes: &Modes) -> String {
     let list = |mode: Mode| -> Vec<String> {
         Subsystem::ALL.into_iter().filter(|s| modes.get(*s) == mode).map(|s| s.short().shown().to_string()).collect()
     };
     let mut parts = vec![if resume.rolled_back {
         tr!("La nouvelle version n'a pas démarré : c'est l'ancienne qui tourne (détail dans data/erreurs.txt)").to_string()
+    } else if !resume.crashes.is_empty() {
+        tr!("Le pilote s'est relancé tout seul après un plantage de sa fenêtre (détail dans data/erreurs.txt)").to_string()
     } else {
         tr!("Pilote mis à jour").to_string()
     }];

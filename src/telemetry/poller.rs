@@ -69,7 +69,7 @@ const WEAR_INTERVAL: Duration = Duration::from_secs(30);
 /// après une manœuvre d'un interrupteur, la carte suit en une seconde au lieu de cinq.
 const RESISTOR_BANKS_INTERVAL: Duration = Duration::from_secs(1);
 /// Temps laissé au thread, à la fermeture, pour rendre la main proprement (bore, vannes).
-const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
+pub const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
 /// Échecs de lecture gardés pour l'interface tant qu'elle ne les a pas lus.
 const MAX_FAILURES_QUEUED: usize = 8;
 /// Constante de temps des moyennes glissantes de la cadence et du temps de réponse (s).
@@ -174,8 +174,28 @@ pub enum PollerCommand {
     SetBaseUrl(String),
     /// Suspend ou reprend les lectures (et donc la régulation).
     SetPaused(bool),
-    /// Arrête le thread.
-    Shutdown,
+    /// Arrête le thread. Le texte (en français) va à la fin du journal : ce qui a fermé le pilote.
+    Shutdown(String),
+}
+
+/// De quoi arrêter la régulation sans tenir le [`Poller`] : la fenêtre s'en sert à la fermeture, le
+/// sauvetage après un plantage (voir `update/rescue.rs`).
+#[derive(Clone)]
+pub struct Stopper {
+    commands: Sender<PollerCommand>,
+    done: Arc<Mutex<Receiver<()>>>,
+}
+
+impl Stopper {
+    /// Arrête la régulation et attend que ses dernières commandes soient parties, au plus `grace`.
+    /// Sans effet si elle est déjà arrêtée.
+    pub fn stop(&self, grace: Duration, reason: &str) {
+        let _ = self.commands.send(PollerCommand::Shutdown(reason.to_string()));
+        // Verrou pris : le même arrêt est déjà en cours.
+        if let Ok(done) = self.done.try_lock() {
+            let _ = done.recv_timeout(grace);
+        }
+    }
 }
 
 /// Boîte aux lettres de l'interface : seuls la dernière lecture et le dernier état du pilote sont
@@ -207,9 +227,8 @@ impl Mailbox {
 }
 
 pub struct Poller {
-    commands: Sender<PollerCommand>,
+    stopper: Stopper,
     mailbox: Arc<Mailbox>,
-    done: Receiver<()>,
     journal: JournalMonitor,
 }
 
@@ -258,7 +277,8 @@ impl Poller {
             })
             .map_err(|e| ClientError::Setup(e.to_string()))?;
 
-        Ok(Self { commands: command_tx, mailbox, done: done_rx, journal: monitor })
+        let stopper = Stopper { commands: command_tx, done: Arc::new(Mutex::new(done_rx)) };
+        Ok(Self { stopper, mailbox, journal: monitor })
     }
 
     /// État du journal sur le disque (fichier en cours, taille, erreur).
@@ -273,13 +293,11 @@ impl Poller {
 
     pub fn send(&self, command: PollerCommand) {
         // Si le thread est déjà arrêté, il n'y a rien à faire.
-        let _ = self.commands.send(command);
+        let _ = self.stopper.commands.send(command);
     }
 
-    /// Arrête la régulation et attend que ses dernières commandes soient parties, au plus `grace`.
-    pub fn close(&self, grace: Duration) {
-        self.send(PollerCommand::Shutdown);
-        let _ = self.done.recv_timeout(grace);
+    pub fn stopper(&self) -> Stopper {
+        self.stopper.clone()
     }
 }
 
@@ -287,7 +305,7 @@ impl Drop for Poller {
     fn drop(&mut self) {
         // On laisse au thread un court délai pour arrêter proprement les injections de bore et
         // rendre les vannes au jeu ; au-delà, on ferme quand même.
-        self.close(SHUTDOWN_GRACE);
+        self.stopper.stop(SHUTDOWN_GRACE, "fermeture du pilote");
     }
 }
 
@@ -354,8 +372,12 @@ impl Worker {
                 let wait = if paused { Duration::from_secs(3600) } else { next.saturating_duration_since(Instant::now()) };
                 match commands.recv_timeout(wait) {
                     Err(RecvTimeoutError::Timeout) => break,
-                    Ok(PollerCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
-                        self.shutdown();
+                    Ok(PollerCommand::Shutdown(reason)) => {
+                        self.shutdown(&reason);
+                        return;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        self.shutdown("fermeture du pilote");
                         return;
                     }
                     Ok(PollerCommand::SetPaused(p)) => {
@@ -514,7 +536,7 @@ impl Worker {
     }
 
     /// Fermeture : comme un passage de tout en MANUEL ; on attend que ces dernières commandes soient parties.
-    fn shutdown(&mut self) {
+    fn shutdown(&mut self, reason: &str) {
         self.valves.stop();
         let settings = self.settings();
         let commands = guarded(|| self.pilot.shutdown(&settings)).unwrap_or_default();
@@ -522,7 +544,7 @@ impl Worker {
         self.sender.finish();
         self.collect_sent();
         self.save_components(true);
-        self.journal.finish();
+        self.journal.finish_because(reason);
     }
 
     /// Écrit les mesures des composants si elles ont changé : tout de suite après un changement de
@@ -888,6 +910,7 @@ mod tests {
         thread::sleep(Duration::from_millis(1200));
         let events: Vec<PollEvent> = poller.drain().collect();
         let status = poller.journal_status();
+        poller.stopper().stop(SHUTDOWN_GRACE, "essai");
         drop(poller);
         // Journal complet écrit par son thread, fermé proprement avec le pilote.
         assert!(status.recording && status.error.is_none(), "{status:?}");
@@ -896,6 +919,7 @@ mod tests {
         let kinds: Vec<&str> = records.iter().filter_map(|r| r["type"].as_str()).collect();
         assert_eq!(kinds.first(), Some(&"debut"), "{kinds:?}");
         assert_eq!(kinds.last(), Some(&"fin"), "{kinds:?}");
+        assert_eq!(records.last().unwrap()["raison"], "essai", "le journal dit ce qui a fermé le pilote");
         assert!(kinds.contains(&"etat") && kinds.contains(&"commande"), "{kinds:?}");
         assert!(dir.join("journaux").join("coeur.csv").exists());
         let _ = std::fs::remove_dir_all(&dir);

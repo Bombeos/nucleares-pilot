@@ -8,7 +8,8 @@
 //! - [`release`]     : versions publiées sur GitHub ;
 //! - [`fingerprint`] : empreinte des sources, gravée dans le programme à la compilation (`build.rs`) ;
 //! - [`compile`]     : compilation par `cargo`, à côté du programme en marche ;
-//! - [`relaunch`]    : relais entre l'ancien programme et le nouveau.
+//! - [`relaunch`]    : relais entre l'ancien programme et le nouveau ;
+//! - [`rescue`]      : le même relais après un plantage de la fenêtre.
 //!
 //! Déroulement : le thread « mise_a_jour » surveille GitHub ou les sources du dossier. Au clic, il
 //! télécharge ou compile **pendant que le pilote continue de conduire la centrale** : une mise à jour
@@ -19,6 +20,7 @@ pub mod compile;
 pub mod fingerprint;
 pub mod relaunch;
 pub mod release;
+pub mod rescue;
 
 use crate::lang::tr;
 use std::path::{Path, PathBuf};
@@ -31,6 +33,7 @@ use compile::Project;
 use fingerprint::Source;
 pub use relaunch::{Relaunch, Resume, WindowPlace};
 use release::{Channel, Release, Version};
+pub use rescue::Rescue;
 
 /// Empreinte des sources de ce programme.
 pub const BUILT_FROM: &str = env!("NUCLEARES_SOURCES");

@@ -27,6 +27,7 @@ use nucleares_pilot::lang::{self, Lang, tr};
 use nucleares_pilot::telemetry::journal::local_now;
 use nucleares_pilot::telemetry::{self, GameClient, Value, group_of};
 use nucleares_pilot::ui;
+use nucleares_pilot::update::rescue::{MAX_CRASHES, Outcome, Rescue};
 use nucleares_pilot::update::{self, WindowPlace};
 
 const PROGRAM: &str = "Nucleares Pilot";
@@ -49,7 +50,8 @@ fn main() -> ExitCode {
     };
     // Dès maintenant : une erreur au lancement s'affiche déjà dans la langue du joueur.
     lang::set(Settings::load(&config.data_dir).0.language);
-    install_panic_log(config.data_dir.clone(), mode == RunMode::Gui);
+    let rescue = (mode == RunMode::Gui).then(|| Arc::new(Rescue::new(&config)));
+    install_panic_log(config.data_dir.clone(), rescue.clone());
     if mode != RunMode::Gui {
         // Modes console : leurs messages vont dans la console qui a lancé le programme.
         attach_parent_console();
@@ -69,11 +71,11 @@ fn main() -> ExitCode {
         }
         RunMode::Dump => dump(&config),
         RunMode::Measure => measure(&config),
-        RunMode::Gui => gui(config),
+        RunMode::Gui => gui(config, rescue.expect("créé avec la fenêtre")),
     }
 }
 
-fn gui(config: Config) -> ExitCode {
+fn gui(config: Config, rescue: Arc<Rescue>) -> ExitCode {
     let data_dir = config.data_dir.clone();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(update::RELEASE.map_or(PROGRAM.to_string(), |v| format!("{PROGRAM} {v}")))
@@ -83,17 +85,18 @@ fn gui(config: Config) -> ExitCode {
         viewport = viewport.with_icon(icon);
     }
     if let Some(WindowPlace { x, y, width, height, scale, .. }) = config.resume.as_ref().and_then(|r| r.window) {
-        // Relancé par une mise à jour : au même endroit (la fenêtre finit de se placer elle-même).
+        // Relancé tout seul : au même endroit (la fenêtre finit de se placer elle-même).
         viewport = viewport.with_position([x / scale, y / scale]).with_inner_size([width / scale, height / scale]);
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     // Rempli par la fenêtre quand elle se ferme pour une mise à jour.
     let relaunch = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&relaunch);
+    let rescuer = Arc::clone(&rescue);
     let result = eframe::run_native(
         PROGRAM,
         options,
-        Box::new(move |cc| Ok(Box::new(ui::PilotApp::new(cc, config, slot)?))),
+        Box::new(move |cc| Ok(Box::new(ui::PilotApp::new(cc, config, slot, rescuer)?))),
     );
     let relaunch = relaunch.lock().unwrap_or_else(|e| e.into_inner()).take();
     match result {
@@ -105,8 +108,14 @@ fn gui(config: Config) -> ExitCode {
             }
         },
         Err(error) => {
+            // L'affichage de Windows n'est peut-être pas encore revenu après un plantage : on réessaie.
             let error = error.to_string();
-            report_fatal(&data_dir, &tr!("Impossible d'ouvrir la fenêtre : {error}"), true);
+            let (outcome, message) = try_rescue(&rescue, &tr!("Impossible d'ouvrir la fenêtre : {error}"));
+            if outcome == Outcome::Relaunched {
+                let _ = log_error(&data_dir, &message);
+                return ExitCode::SUCCESS;
+            }
+            report_fatal(&data_dir, &message, true);
             ExitCode::FAILURE
         }
     }
@@ -122,13 +131,28 @@ fn report_fatal(data_dir: &Path, message: &str, show_box: bool) {
     }
 }
 
+/// Relance le pilote si c'est possible ; rend le message complété par ce qu'il devient.
+fn try_rescue(rescue: &Rescue, message: &str) -> (Outcome, String) {
+    let outcome = rescue.relaunch();
+    let what = match &outcome {
+        Outcome::Relaunched => tr!("Le pilote se relance tout seul, avec les mêmes modes.").to_string(),
+        Outcome::TooMany => {
+            tr!("Le pilote s'est déjà relancé {MAX_CRASHES} fois en 10 minutes : il reste fermé. Relance-le à la main.")
+        }
+        Outcome::Failed(error) => tr!("Le pilote n'a pas pu se relancer : {error}"),
+        Outcome::NotMine => return (outcome, message.to_string()),
+    };
+    (outcome, format!("{message}\n{what}"))
+}
+
 /// Plantage (panic) : en plus du message habituel dans la console, il est noté dans
-/// `data/erreurs.txt` ; avec la fenêtre (`show_box`), une boîte de message le signale.
+/// `data/erreurs.txt`. Avec la fenêtre (`rescue`), le pilote se relance tout seul (voir
+/// `update/rescue.rs`) ; s'il ne le peut pas, une boîte de message le signale.
 ///
 /// Un plantage rattrapé par le thread de lecture (voir `telemetry/poller.rs`) est seulement noté,
 /// au plus une fois par minute pour le même message : le programme continue et la fenêtre affiche
 /// une alerte.
-fn install_panic_log(data_dir: PathBuf, show_box: bool) {
+fn install_panic_log(data_dir: PathBuf, rescue: Option<Arc<Rescue>>) {
     let default_hook = std::panic::take_hook();
     let last_caught: Mutex<Option<(String, Instant)>> = Mutex::new(None);
     std::panic::set_hook(Box::new(move |info| {
@@ -149,15 +173,21 @@ fn install_panic_log(data_dir: PathBuf, show_box: bool) {
             return;
         }
         let message = tr!("Plantage du programme (thread « {name} ») : {info}");
+        // Noté avant tout : la suite peut échouer.
         let saved = log_error(&data_dir, &message);
-        if !show_box {
-            return;
-        }
-        let text = with_file_hint(&message, saved.as_deref());
+        let Some(rescue) = &rescue else { return };
         if name == "main" {
+            let (outcome, text) = try_rescue(rescue, &message);
+            if let Some(what) = text.strip_prefix(&message).map(str::trim).filter(|w| !w.is_empty()) {
+                let _ = log_error(&data_dir, what);
+            }
+            if outcome == Outcome::Relaunched {
+                quit_now();
+            }
             // La fenêtre se ferme juste après : on attend que le message soit lu.
-            show_error_box(&text);
+            show_error_box(&with_file_hint(&text, saved.as_deref()));
         } else {
+            let text = with_file_hint(&message, saved.as_deref());
             // Ne pas bloquer le thread qui plante (il peut tenir un verrou dont la fenêtre a besoin).
             std::thread::spawn(move || show_error_box(&text));
         }
@@ -180,6 +210,26 @@ fn with_file_hint(message: &str, saved: Option<&Path>) -> String {
         Some(path) => tr!("{message}\n\nMessage noté dans {}", path.display()),
         None => message.to_string(),
     }
+}
+
+/// Arrête le programme sans rien refermer : après un plantage de l'affichage, le code de la carte
+/// graphique peut se bloquer à la sortie normale. Tout est déjà écrit sur le disque.
+#[cfg(windows)]
+fn quit_now() -> ! {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;
+    }
+    // SAFETY : appels Windows sans pointeur vers notre mémoire, sur notre propre programme.
+    unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    std::process::exit(0)
+}
+
+#[cfg(not(windows))]
+fn quit_now() -> ! {
+    std::process::exit(0)
 }
 
 /// Boîte de message d'erreur Windows (seul moyen de prévenir quand il n'y a pas de console).

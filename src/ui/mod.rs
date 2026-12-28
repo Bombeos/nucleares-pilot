@@ -11,6 +11,7 @@
 
 mod app;
 mod cells_view;
+mod close_view;
 mod element_view;
 mod icons;
 mod maintenance_view;

@@ -86,6 +86,19 @@ Un lancement normal repart toujours avec tout sur OFF. L'ancienne version reste 
 sous le nom `nucleares-pilot-ancien.exe` (dans `target\release` avec `lancer.bat`), jusqu'à la mise à
 jour suivante. Avec `essai_faux_jeu.bat`, une mise à jour arrête le faux jeu : relance le fichier.
 
+### Si la fenêtre se ferme ou plante
+
+- **Tu fermes la fenêtre alors que le pilote conduit** (au moins un élément en AUTO et le jeu qui répond) :
+  il demande confirmation. Échap ou un clic à côté : il reste ouvert. Fermer la fenêtre une deuxième fois la
+  ferme sans attendre la réponse.
+- **L'affichage de Windows ou la carte graphique redémarre** : le pilote perd l'accès à la carte et sa fenêtre
+  plante. Il se relance tout seul en quelques secondes, au même endroit et avec les mêmes éléments en AUTO et
+  en ESSAI, comme après une mise à jour ; un bandeau le dit, et l'erreur est notée dans `data/erreurs.txt`.
+  Après 3 relances en 10 minutes, il reste fermé et affiche l'erreur.
+- **Pour savoir pourquoi il s'est fermé** : la dernière ligne du journal complet (`"type":"fin"`) donne la
+  raison : fenêtre fermée (et d'où, autant que Windows permet de le deviner), mise à jour ou plantage. Sans
+  cette ligne, le programme a été arrêté brutalement.
+
 ### Publier une nouvelle version
 
 Envoyer du code sur la branche `main` suffit : GitHub lance les tests, compile le programme, fabrique le
@@ -1043,6 +1056,7 @@ src/
     theme.rs, icons.rs, fonts/   couleurs, pictogrammes, polices embarquées et leurs licences
     steady.rs          hauteurs gardées 10 s : l'écran ne saute pas
     update_view.rs     bandeau « Mettre à jour »
+    close_view.rs      question avant de fermer un pilote qui conduit
 ```
 
 ### Textes et langues

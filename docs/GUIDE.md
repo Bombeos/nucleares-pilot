@@ -79,6 +79,19 @@ A normal start always begins with everything OFF. The old version stays next to 
 `nucleares-pilot-ancien.exe` (in `target\release` with `lancer.bat`), until the next update. With
 `essai_faux_jeu.bat`, an update stops the mock game: run the file again.
 
+### If the window closes or crashes
+
+- **You close the window while the pilot is running the plant** (at least one system in AUTO and the game
+  answering): it asks for confirmation. Esc or a click outside: it stays open. Closing the window a second time
+  closes it without waiting for the answer.
+- **The Windows display or the graphics card restarts**: the pilot loses the card and its window crashes. It
+  restarts by itself within a few seconds, at the same place and with the same systems in AUTO and TEST, as after
+  an update; a banner says so, and the error is saved in `data/erreurs.txt`. After 3 restarts in 10 minutes, it
+  stays closed and shows the error.
+- **To find out why it closed**: the last line of the full log (`"type":"fin"`) gives the reason (in French, like
+  the rest of the log): window closed (and from where, as far as Windows lets the pilot guess), update or crash.
+  Without this line, the program was stopped abruptly.
+
 ### Publishing a new version
 
 Pushing code to the `main` branch is enough: GitHub runs the tests, compiles the program, builds the setup, tries it
@@ -958,6 +971,7 @@ src/
     theme.rs, icons.rs, fonts/   colors, icons, embedded fonts and their licenses
     steady.rs          heights kept for 10 s: the screen does not jump
     update_view.rs     "Update" banner
+    close_view.rs      question before closing a pilot that is running the plant
 ```
 
 ### Texts and languages

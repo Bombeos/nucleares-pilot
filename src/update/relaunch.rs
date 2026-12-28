@@ -7,7 +7,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -18,7 +18,7 @@ use crate::control::Handover;
 
 /// Durée pendant laquelle l'ancien programme surveille le nouveau (une erreur au démarrage attend que
 /// le joueur ferme sa boîte de message).
-const WATCH_FOR: Duration = Duration::from_secs(120);
+pub(super) const WATCH_FOR: Duration = Duration::from_secs(120);
 /// Au-delà, la reprise est périmée : la centrale, ou les choix du joueur, ont pu changer entre-temps.
 const RESUME_MAX_AGE_S: u64 = 30;
 
@@ -44,11 +44,13 @@ pub struct Resume {
     pub window: Option<WindowPlace>,
     /// La nouvelle version ne démarre pas : c'est l'ancienne qui est relancée.
     pub rolled_back: bool,
+    /// Relancé après un plantage de la fenêtre : heures des plantages récents (voir [`super::rescue`]).
+    pub crashes: Vec<u64>,
 }
 
 impl Resume {
     pub fn new(pilot: Handover, window: Option<WindowPlace>) -> Self {
-        Self { at_unix_s: unix_now(), pilot, window, rolled_back: false }
+        Self { at_unix_s: unix_now(), pilot, window, rolled_back: false, crashes: Vec::new() }
     }
 
     /// Lit l'argument `--reprise`. Illisible ou trop vieux : tout reste sur OFF, et on le dit.
@@ -61,7 +63,7 @@ impl Resume {
     }
 }
 
-fn unix_now() -> u64 {
+pub(super) fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -79,7 +81,7 @@ pub struct Relaunch {
 impl Relaunch {
     /// Lance le nouveau programme et le surveille. `log` note un échec dans `data/erreurs.txt`.
     pub fn run(self, log: impl Fn(&str)) -> Result<(), String> {
-        let why = match self.spawn(&self.exe, &self.resume) {
+        let why = match launch(&self.exe, &self.args, &self.resume) {
             Err(error) => error,
             Ok(mut child) => {
                 let started = Instant::now();
@@ -97,7 +99,7 @@ impl Relaunch {
         log(&tr!("La nouvelle version du pilote n'a pas démarré ({why}) : l'ancienne est relancée."));
         self.restore();
         let resume = Resume { rolled_back: true, ..self.resume.clone() };
-        self.spawn(&self.previous, &resume).map(|_| ())
+        launch(&self.previous, &self.args, &resume).map(|_| ())
     }
 
     /// Remet l'ancienne version sous le nom habituel : le prochain lancement ne retombe pas sur celle qui
@@ -108,16 +110,17 @@ impl Relaunch {
             let _ = fs::remove_file(&self.exe).and_then(|()| fs::copy(&self.previous, &self.exe));
         }
     }
+}
 
-    fn spawn(&self, exe: &Path, resume: &Resume) -> Result<std::process::Child, String> {
-        let text = serde_json::to_string(resume).map_err(|e| e.to_string())?;
-        Command::new(exe)
-            .args(&self.args)
-            .arg("--reprise")
-            .arg(text)
-            .spawn()
-            .map_err(|e| tr!("{} ne se lance pas : {e}", exe.display()))
-    }
+/// Lance un pilote qui prend la suite de celui-ci.
+pub(super) fn launch(exe: &Path, args: &[OsString], resume: &Resume) -> Result<Child, String> {
+    let text = serde_json::to_string(resume).map_err(|e| e.to_string())?;
+    Command::new(exe)
+        .args(args)
+        .arg("--reprise")
+        .arg(text)
+        .spawn()
+        .map_err(|e| tr!("{} ne se lance pas : {e}", exe.display()))
 }
 
 #[cfg(test)]

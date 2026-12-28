@@ -45,7 +45,7 @@ pub struct Config {
     pub request_timeout: Duration,
     /// Dossier où sont enregistrées les réponses brutes du jeu.
     pub data_dir: PathBuf,
-    /// Relancé par une mise à jour : ce qu'il faut reprendre de l'ancien programme.
+    /// Relancé par une mise à jour ou après un plantage : ce qu'il faut reprendre de l'ancien programme.
     pub resume: Option<Resume>,
 }
 
@@ -169,7 +169,7 @@ Options :
   --data-dir <DOSSIER> Dossier des fichiers enregistrés (défaut : data, à côté du programme)
   --version           Écrit la version de ce programme et quitte
   --empreinte         Écrit l'empreinte du code dont vient ce programme et quitte
-  --reprise <JSON>    Ajoutée par le bouton « Mettre à jour » quand il relance le pilote
+  --reprise <JSON>    Ajoutée par le pilote quand il se relance (mise à jour, plantage de la fenêtre)
   -h, --help          Affiche cette aide
 
 La variable d'environnement NUCLEARES_URL peut aussi donner l'adresse du jeu.")

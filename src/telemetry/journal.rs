@@ -73,7 +73,7 @@ pub const HELP: &[&str] = &[
     "facteur.* = facteurs des composants améliorés ; modele.* = modèle du cœur appris (extraction d'allumage en %, CORE_FACTOR par % sans chimie) ; composant.<nom>.* = mesure et origine ; alertes = alertes du pilote ; liaison.* = santé de la liaison ; vanne.<nom>.* = tableau des vannes.",
     "commande : élément, variable, valeur, resultat (envoyée / essai / refusée), ms = temps de réponse du jeu.",
     "reglages : changements = {chemin du réglage : [avant, après]}, y compris mode.<élément> et ordre.* (boutons du joueur).",
-    "phase, pause, liaison, adresse : événements notés à l'instant où le pilote les voit ; perdus : lignes non écrites (disque trop lent) ; fin : fermeture du fichier.",
+    "phase, pause, liaison, adresse : événements notés à l'instant où le pilote les voit ; perdus : lignes non écrites (disque trop lent) ; fin : fermeture du fichier et sa raison.",
     "Éléments : securites, barres, bore, primaire, pressuriseur, gv, turbines, condenseur.",
 ];
 
@@ -125,7 +125,7 @@ enum Msg {
     Event(Stamp, Event),
     /// Ferme le fichier en cours (journal désactivé) ; un nouveau sera ouvert s'il est réactivé.
     Close(Stamp, &'static str),
-    Stop(Stamp),
+    Stop(Stamp, String),
 }
 
 /// État du journal, affiché dans la fenêtre.
@@ -424,10 +424,15 @@ impl Journal {
 
     /// Ferme proprement les fichiers et attend la fin du thread d'écriture.
     pub fn finish(&mut self) {
+        self.finish_because("fermeture du pilote");
+    }
+
+    /// Comme [`Self::finish`] ; `reason` va dans la ligne « fin ».
+    pub fn finish_because(&mut self, reason: &str) {
         let Some(handle) = self.handle.take() else { return };
         if let Some(tx) = self.sender.tx.take() {
             // Envoi bloquant : le thread vide la file, l'arrêt passe forcément.
-            let _ = tx.send(Msg::Stop(self.stamp()));
+            let _ = tx.send(Msg::Stop(self.stamp(), reason.to_string()));
         }
         let _ = handle.join();
     }
@@ -564,9 +569,9 @@ impl Writer {
                 _ => Duration::from_secs(1),
             };
             match rx.recv_timeout(wait) {
-                Ok(Msg::Stop(stamp)) => {
+                Ok(Msg::Stop(stamp, reason)) => {
                     self.last_stamp = stamp;
-                    self.close("fermeture du pilote");
+                    self.close(&reason);
                     return;
                 }
                 Ok(msg) => self.handle(msg),
@@ -615,7 +620,7 @@ impl Writer {
                 self.last_stamp = stamp;
                 self.close(reason);
             }
-            Msg::Stop(_) => {}
+            Msg::Stop(..) => {}
         }
     }
 
