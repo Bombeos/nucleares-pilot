@@ -818,6 +818,7 @@
 "Le pilote se relance tout seul, avec les mêmes modes.": "Der Pilot startet von selbst neu, mit denselben Modi.",
 "Le pilote s'est déjà relancé {MAX_CRASHES} fois en 10 minutes : il reste fermé. Relance-le à la main.": "Der Pilot ist in 10 Minuten schon {MAX_CRASHES} Mal neu gestartet: Er bleibt geschlossen. Starte ihn von Hand.",
 "Le pilote n'a pas pu se relancer : {error}": "Der Pilot konnte nicht neu starten: {error}",
+"La fenêtre du pilote plante à répétition. Il conduit toujours la centrale, sans fenêtre et avec les mêmes modes.\n\nRéessayer : rouvrir la fenêtre.\nAnnuler : arrêter le pilote ; la centrale garde ses derniers ordres.": "Das Fenster des Piloten stürzt immer wieder ab. Er steuert das Kraftwerk weiter, ohne Fenster und mit denselben Modi.\n\nWiederholen: Fenster wieder öffnen.\nAbbrechen: Piloten beenden; das Kraftwerk behält seine letzten Befehle.",
 "Pilote mis à jour": "Pilot aktualisiert",
 "remis en {name} : {}": "wieder auf {name}: {}",
 "En pause": "Pausiert",

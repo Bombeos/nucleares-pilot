@@ -818,6 +818,7 @@
 "Le pilote se relance tout seul, avec les mêmes modes.": "Pilot aynı modlarla kendiliğinden yeniden başlıyor.",
 "Le pilote s'est déjà relancé {MAX_CRASHES} fois en 10 minutes : il reste fermé. Relance-le à la main.": "Pilot 10 dakikada zaten {MAX_CRASHES} kez yeniden başladı: kapalı kalıyor. Elle başlatın.",
 "Le pilote n'a pas pu se relancer : {error}": "Pilot yeniden başlayamadı: {error}",
+"La fenêtre du pilote plante à répétition. Il conduit toujours la centrale, sans fenêtre et avec les mêmes modes.\n\nRéessayer : rouvrir la fenêtre.\nAnnuler : arrêter le pilote ; la centrale garde ses derniers ordres.": "Pilotun penceresi tekrar tekrar çöküyor. Santrali penceresiz ve aynı modlarla yönetmeye devam ediyor.\n\nYeniden Dene: pencereyi tekrar aç.\nİptal: pilotu durdur; santral son komutlarıyla kalır.",
 "Pilote mis à jour": "Pilot güncellendi",
 "remis en {name} : {}": "yeniden {name}: {}",
 "En pause": "Duraklatıldı",

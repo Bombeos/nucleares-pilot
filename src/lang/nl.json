@@ -818,6 +818,7 @@
 "Le pilote se relance tout seul, avec les mêmes modes.": "De piloot herstart vanzelf, met dezelfde modi.",
 "Le pilote s'est déjà relancé {MAX_CRASHES} fois en 10 minutes : il reste fermé. Relance-le à la main.": "De piloot is al {MAX_CRASHES} keer herstart in 10 minuten: hij blijft gesloten. Start hem met de hand.",
 "Le pilote n'a pas pu se relancer : {error}": "De piloot kon niet herstarten: {error}",
+"La fenêtre du pilote plante à répétition. Il conduit toujours la centrale, sans fenêtre et avec les mêmes modes.\n\nRéessayer : rouvrir la fenêtre.\nAnnuler : arrêter le pilote ; la centrale garde ses derniers ordres.": "Het venster van de piloot crasht steeds opnieuw. Hij bestuurt de centrale nog steeds, zonder venster en in dezelfde modi.\n\nOpnieuw proberen: het venster weer openen.\nAnnuleren: de piloot stoppen; de centrale houdt haar laatste opdrachten.",
 "Pilote mis à jour": "Piloot bijgewerkt",
 "remis en {name} : {}": "weer op {name}: {}",
 "En pause": "Op pauze",

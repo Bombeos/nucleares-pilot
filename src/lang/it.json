@@ -818,6 +818,7 @@
 "Le pilote se relance tout seul, avec les mêmes modes.": "Il pilota si riavvia da solo, con le stesse modalità.",
 "Le pilote s'est déjà relancé {MAX_CRASHES} fois en 10 minutes : il reste fermé. Relance-le à la main.": "Il pilota si è già riavviato {MAX_CRASHES} volte in 10 minuti: resta chiuso. Riaprilo a mano.",
 "Le pilote n'a pas pu se relancer : {error}": "Il pilota non è riuscito a riavviarsi: {error}",
+"La fenêtre du pilote plante à répétition. Il conduit toujours la centrale, sans fenêtre et avec les mêmes modes.\n\nRéessayer : rouvrir la fenêtre.\nAnnuler : arrêter le pilote ; la centrale garde ses derniers ordres.": "La finestra del pilota continua a bloccarsi. Conduce ancora la centrale, senza finestra e con le stesse modalità.\n\nRiprova: riaprire la finestra.\nAnnulla: fermare il pilota; la centrale mantiene gli ultimi ordini.",
 "Pilote mis à jour": "Pilota aggiornato",
 "remis en {name} : {}": "rimesso in {name}: {}",
 "En pause": "In pausa",

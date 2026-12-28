@@ -818,6 +818,7 @@
 "Le pilote se relance tout seul, avec les mêmes modes.": "パイロットは同じモードで自動的に再起動します。",
 "Le pilote s'est déjà relancé {MAX_CRASHES} fois en 10 minutes : il reste fermé. Relance-le à la main.": "パイロットは 10 分間にすでに {MAX_CRASHES} 回再起動したため、閉じたままにします。手動で起動してください。",
 "Le pilote n'a pas pu se relancer : {error}": "パイロットを再起動できませんでした：{error}",
+"La fenêtre du pilote plante à répétition. Il conduit toujours la centrale, sans fenêtre et avec les mêmes modes.\n\nRéessayer : rouvrir la fenêtre.\nAnnuler : arrêter le pilote ; la centrale garde ses derniers ordres.": "パイロットのウィンドウが繰り返しクラッシュしています。ウィンドウなしで、同じモードのまま発電所の運転を続けています。\n\n再試行：ウィンドウを開き直します。\nキャンセル：パイロットを停止します。発電所は最後の指令を維持します。",
 "Pilote mis à jour": "パイロットを更新しました",
 "remis en {name} : {}": "{name} を {} に戻しました",
 "En pause": "一時停止中",

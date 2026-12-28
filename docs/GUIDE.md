@@ -84,13 +84,17 @@ A normal start always begins with everything OFF. The old version stays next to 
 - **You close the window while the pilot is running the plant** (at least one system in AUTO and the game
   answering): it asks for confirmation. Esc or a click outside: it stays open. Closing the window a second time
   closes it without waiting for the answer.
-- **The Windows display or the graphics card restarts**: the pilot loses the card and its window crashes. It
-  restarts by itself within a few seconds, at the same place and with the same systems in AUTO and TEST, as after
-  an update; a banner says so, and the error is saved in `data/erreurs.txt`. After 3 restarts in 10 minutes, it
-  stays closed and shows the error.
+- **The Windows display or the graphics driver crashes**: the pilot's window crashes with it, but the regulation
+  goes on while the display comes back (the window stays frozen). After 3 s the pilot restarts by itself, at the
+  same place and with the same systems in AUTO and TEST, as after an update; a banner says so, and the error is
+  saved in `data/erreurs.txt`. If it crashes again, it gives the graphics card more time: 10 s, then 30 s.
+- **The window crashes a 4th time within 10 minutes**: the regulation goes on without a window, and a Windows
+  message offers to open the window again or to stop the pilot. Do not open a second pilot in the meantime: both
+  would send orders to the plant.
 - **To find out why it closed**: the last line of the full log (`"type":"fin"`) gives the reason (in French, like
-  the rest of the log): window closed (and from where, as far as Windows lets the pilot guess), update or crash.
-  Without this line, the program was stopped abruptly.
+  the rest of the log): update, crash, or window closed. In the last case it says whether the mouse was on the
+  close button, elsewhere in the window or outside it (taskbar, another program). Without this line, the program was
+  stopped abruptly.
 
 ### Publishing a new version
 

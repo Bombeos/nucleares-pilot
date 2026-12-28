@@ -818,6 +818,7 @@
 "Le pilote se relance tout seul, avec les mêmes modes.": "Pilot uruchamia się ponownie sam, w tych samych trybach.",
 "Le pilote s'est déjà relancé {MAX_CRASHES} fois en 10 minutes : il reste fermé. Relance-le à la main.": "Pilot uruchomił się ponownie już {MAX_CRASHES} razy w ciągu 10 minut: pozostaje zamknięty. Uruchom go ręcznie.",
 "Le pilote n'a pas pu se relancer : {error}": "Pilot nie mógł uruchomić się ponownie: {error}",
+"La fenêtre du pilote plante à répétition. Il conduit toujours la centrale, sans fenêtre et avec les mêmes modes.\n\nRéessayer : rouvrir la fenêtre.\nAnnuler : arrêter le pilote ; la centrale garde ses derniers ordres.": "Okno pilota ciągle się zawiesza. Nadal prowadzi elektrownię, bez okna i w tych samych trybach.\n\nPonów próbę: otworzyć okno ponownie.\nAnuluj: zatrzymać pilota; elektrownia zachowuje ostatnie polecenia.",
 "Pilote mis à jour": "Pilot zaktualizowany",
 "remis en {name} : {}": "przywrócono {name}: {}",
 "En pause": "Wstrzymany",

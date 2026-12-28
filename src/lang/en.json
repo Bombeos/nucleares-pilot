@@ -854,6 +854,7 @@
 "Le pilote se relance tout seul, avec les mêmes modes.": "The pilot restarts by itself, in the same modes.",
 "Le pilote s'est déjà relancé {MAX_CRASHES} fois en 10 minutes : il reste fermé. Relance-le à la main.": "The pilot has already restarted {MAX_CRASHES} times in 10 minutes: it stays closed. Start it again by hand.",
 "Le pilote n'a pas pu se relancer : {error}": "The pilot could not restart: {error}",
+"La fenêtre du pilote plante à répétition. Il conduit toujours la centrale, sans fenêtre et avec les mêmes modes.\n\nRéessayer : rouvrir la fenêtre.\nAnnuler : arrêter le pilote ; la centrale garde ses derniers ordres.": "The pilot's window keeps crashing. It is still running the plant, without a window and in the same modes.\n\nRetry: open the window again.\nCancel: stop the pilot; the plant keeps its last orders.",
 "Pilote mis à jour": "Pilot updated",
 "remis en {name} : {}": "back to {name}: {}",
 "En pause": "Paused",

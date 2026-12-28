@@ -14,7 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::lang::tr;
-use crate::control::Handover;
+use crate::config::Config;
+use crate::control::{Handover, Settings};
 
 /// Durée pendant laquelle l'ancien programme surveille le nouveau (une erreur au démarrage attend que
 /// le joueur ferme sa boîte de message).
@@ -61,6 +62,17 @@ impl Resume {
         }
         resume
     }
+}
+
+/// Réglages au lancement : ceux du disque, avec les modes de l'ancien pilote s'il faut prendre sa suite
+/// (sinon tout est en MANUEL). Le texte signale un fichier de réglages illisible.
+pub fn starting_settings(config: &Config) -> (Settings, Option<String>) {
+    let (mut settings, warning) = Settings::load(&config.data_dir);
+    settings.sanitize();
+    if let Some(resume) = &config.resume {
+        resume.pilot.apply(&mut settings);
+    }
+    (settings, warning)
 }
 
 pub(super) fn unix_now() -> u64 {

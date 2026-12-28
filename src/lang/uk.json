@@ -818,6 +818,7 @@
 "Le pilote se relance tout seul, avec les mêmes modes.": "Пілот перезапускається сам, у тих самих режимах.",
 "Le pilote s'est déjà relancé {MAX_CRASHES} fois en 10 minutes : il reste fermé. Relance-le à la main.": "Пілот уже перезапускався {MAX_CRASHES} рази за 10 хвилин: він лишається закритим. Запустіть його вручну.",
 "Le pilote n'a pas pu se relancer : {error}": "Пілот не зміг перезапуститися: {error}",
+"La fenêtre du pilote plante à répétition. Il conduit toujours la centrale, sans fenêtre et avec les mêmes modes.\n\nRéessayer : rouvrir la fenêtre.\nAnnuler : arrêter le pilote ; la centrale garde ses derniers ordres.": "Вікно пілота постійно аварійно закривається. Він і далі керує станцією, без вікна й у тих самих режимах.\n\nПовторити: знову відкрити вікно.\nСкасувати: зупинити пілот; станція залишається з останніми командами.",
 "Pilote mis à jour": "Пілот оновлено",
 "remis en {name} : {}": "знову {name}: {}",
 "En pause": "На паузі",

@@ -91,13 +91,18 @@ jour suivante. Avec `essai_faux_jeu.bat`, une mise à jour arrête le faux jeu :
 - **Tu fermes la fenêtre alors que le pilote conduit** (au moins un élément en AUTO et le jeu qui répond) :
   il demande confirmation. Échap ou un clic à côté : il reste ouvert. Fermer la fenêtre une deuxième fois la
   ferme sans attendre la réponse.
-- **L'affichage de Windows ou la carte graphique redémarre** : le pilote perd l'accès à la carte et sa fenêtre
-  plante. Il se relance tout seul en quelques secondes, au même endroit et avec les mêmes éléments en AUTO et
-  en ESSAI, comme après une mise à jour ; un bandeau le dit, et l'erreur est notée dans `data/erreurs.txt`.
-  Après 3 relances en 10 minutes, il reste fermé et affiche l'erreur.
+- **L'affichage de Windows ou le pilote de la carte graphique plante** : la fenêtre du pilote plante avec lui,
+  mais la régulation continue pendant que l'affichage revient (la fenêtre reste figée). Après 3 s le pilote se
+  relance tout seul, au même endroit et avec les mêmes éléments en AUTO et en ESSAI, comme après une mise à
+  jour ; un bandeau le dit, et l'erreur est notée dans `data/erreurs.txt`. S'il plante encore, il laisse plus de
+  temps à la carte graphique : 10 s, puis 30 s.
+- **La fenêtre plante une 4e fois en 10 minutes** : la régulation continue sans fenêtre, et un message Windows
+  propose de rouvrir la fenêtre ou d'arrêter le pilote. N'ouvre pas un deuxième pilote pendant ce temps : ils
+  commanderaient la centrale tous les deux.
 - **Pour savoir pourquoi il s'est fermé** : la dernière ligne du journal complet (`"type":"fin"`) donne la
-  raison : fenêtre fermée (et d'où, autant que Windows permet de le deviner), mise à jour ou plantage. Sans
-  cette ligne, le programme a été arrêté brutalement.
+  raison : mise à jour, plantage, ou fenêtre fermée. Dans ce dernier cas, elle dit si la souris était sur la croix,
+  ailleurs dans la fenêtre ou en dehors (barre des tâches, autre programme). Sans cette ligne, le programme a été
+  arrêté brutalement.
 
 ### Publier une nouvelle version
 

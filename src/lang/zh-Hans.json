@@ -818,6 +818,7 @@
 "Le pilote se relance tout seul, avec les mêmes modes.": "自动驾驶将以相同模式自行重新启动。",
 "Le pilote s'est déjà relancé {MAX_CRASHES} fois en 10 minutes : il reste fermé. Relance-le à la main.": "自动驾驶在 10 分钟内已重新启动 {MAX_CRASHES} 次：保持关闭。请手动启动。",
 "Le pilote n'a pas pu se relancer : {error}": "自动驾驶无法重新启动：{error}",
+"La fenêtre du pilote plante à répétition. Il conduit toujours la centrale, sans fenêtre et avec les mêmes modes.\n\nRéessayer : rouvrir la fenêtre.\nAnnuler : arrêter le pilote ; la centrale garde ses derniers ordres.": "自动驾驶的窗口反复崩溃。它仍在以相同的模式运行电站，只是没有窗口。\n\n重试：重新打开窗口。\n取消：停止自动驾驶；电站保持最后的指令。",
 "Pilote mis à jour": "自动驾驶已更新",
 "remis en {name} : {}": "{name} 恢复为 {}",
 "En pause": "已暂停",

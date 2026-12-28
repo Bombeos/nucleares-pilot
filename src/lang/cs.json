@@ -818,6 +818,7 @@
 "Le pilote se relance tout seul, avec les mêmes modes.": "Pilot se sám znovu spustí ve stejných režimech.",
 "Le pilote s'est déjà relancé {MAX_CRASHES} fois en 10 minutes : il reste fermé. Relance-le à la main.": "Pilot se za 10 minut znovu spustil už {MAX_CRASHES}krát: zůstává zavřený. Spusťte ho ručně.",
 "Le pilote n'a pas pu se relancer : {error}": "Pilot se nemohl znovu spustit: {error}",
+"La fenêtre du pilote plante à répétition. Il conduit toujours la centrale, sans fenêtre et avec les mêmes modes.\n\nRéessayer : rouvrir la fenêtre.\nAnnuler : arrêter le pilote ; la centrale garde ses derniers ordres.": "Okno pilota opakovaně padá. Elektrárnu řídí dál, bez okna a ve stejných režimech.\n\nOpakovat: znovu otevřít okno.\nStorno: zastavit pilota; elektrárna si ponechá poslední příkazy.",
 "Pilote mis à jour": "Pilot aktualizován",
 "remis en {name} : {}": "zpět na {name}: {}",
 "En pause": "Pozastaveno",

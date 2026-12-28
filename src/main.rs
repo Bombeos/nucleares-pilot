@@ -89,6 +89,7 @@ fn gui(config: Config, rescue: Arc<Rescue>) -> ExitCode {
         viewport = viewport.with_position([x / scale, y / scale]).with_inner_size([width / scale, height / scale]);
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let fallback = config.clone();
     // Rempli par la fenêtre quand elle se ferme pour une mise à jour.
     let relaunch = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&relaunch);
@@ -108,15 +109,15 @@ fn gui(config: Config, rescue: Arc<Rescue>) -> ExitCode {
             }
         },
         Err(error) => {
-            // L'affichage de Windows n'est peut-être pas encore revenu après un plantage : on réessaie.
+            // Après un plantage, l'affichage n'est peut-être pas encore revenu : la régulation reprend sans
+            // fenêtre pendant qu'on réessaie.
+            let _driver = rescue.take_over(&fallback);
             let error = error.to_string();
-            let (outcome, message) = try_rescue(&rescue, &tr!("Impossible d'ouvrir la fenêtre : {error}"));
-            if outcome == Outcome::Relaunched {
-                let _ = log_error(&data_dir, &message);
-                return ExitCode::SUCCESS;
+            if recover_window(&rescue, &data_dir, &tr!("Impossible d'ouvrir la fenêtre : {error}")) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
             }
-            report_fatal(&data_dir, &message, true);
-            ExitCode::FAILURE
         }
     }
 }
@@ -131,18 +132,40 @@ fn report_fatal(data_dir: &Path, message: &str, show_box: bool) {
     }
 }
 
-/// Relance le pilote si c'est possible ; rend le message complété par ce qu'il devient.
-fn try_rescue(rescue: &Rescue, message: &str) -> (Outcome, String) {
-    let outcome = rescue.relaunch();
+/// La fenêtre a planté ou ne s'ouvre pas : note l'erreur, puis relance le pilote ou le laisse conduire sans
+/// fenêtre (voir `update/rescue.rs`). Rend `true` si ce programme n'a plus qu'à disparaître.
+fn recover_window(rescue: &Rescue, data_dir: &Path, message: &str) -> bool {
+    eprintln!("{message}");
+    // Noté avant tout : la suite peut échouer.
+    let saved = log_error(data_dir, message);
+    let mut outcome = rescue.relaunch();
+    if outcome == Outcome::Windowless {
+        let text = tr!(
+            "La fenêtre du pilote plante à répétition. Il conduit toujours la centrale, sans fenêtre et avec les mêmes modes.\n\nRéessayer : rouvrir la fenêtre.\nAnnuler : arrêter le pilote ; la centrale garde ses derniers ordres."
+        );
+        let _ = log_error(data_dir, text);
+        if !ask_retry(text) {
+            rescue.stop();
+            return true;
+        }
+        outcome = rescue.retry();
+    }
     let what = match &outcome {
         Outcome::Relaunched => tr!("Le pilote se relance tout seul, avec les mêmes modes.").to_string(),
         Outcome::TooMany => {
             tr!("Le pilote s'est déjà relancé {MAX_CRASHES} fois en 10 minutes : il reste fermé. Relance-le à la main.")
         }
         Outcome::Failed(error) => tr!("Le pilote n'a pas pu se relancer : {error}"),
-        Outcome::NotMine => return (outcome, message.to_string()),
+        Outcome::NotMine | Outcome::Windowless => String::new(),
     };
-    (outcome, format!("{message}\n{what}"))
+    if !what.is_empty() {
+        let _ = log_error(data_dir, &what);
+    }
+    if outcome == Outcome::Relaunched {
+        return true;
+    }
+    show_error_box(&with_file_hint(format!("{message}\n{what}").trim_end(), saved.as_deref()));
+    false
 }
 
 /// Plantage (panic) : en plus du message habituel dans la console, il est noté dans
@@ -173,20 +196,15 @@ fn install_panic_log(data_dir: PathBuf, rescue: Option<Arc<Rescue>>) {
             return;
         }
         let message = tr!("Plantage du programme (thread « {name} ») : {info}");
-        // Noté avant tout : la suite peut échouer.
-        let saved = log_error(&data_dir, &message);
-        let Some(rescue) = &rescue else { return };
-        if name == "main" {
-            let (outcome, text) = try_rescue(rescue, &message);
-            if let Some(what) = text.strip_prefix(&message).map(str::trim).filter(|w| !w.is_empty()) {
-                let _ = log_error(&data_dir, what);
-            }
-            if outcome == Outcome::Relaunched {
+        if let Some(rescue) = rescue.as_ref().filter(|_| name == "main") {
+            // Sinon, le programme s'arrête une fois le message lu.
+            if recover_window(rescue, &data_dir, &message) {
                 quit_now();
             }
-            // La fenêtre se ferme juste après : on attend que le message soit lu.
-            show_error_box(&with_file_hint(&text, saved.as_deref()));
-        } else {
+            return;
+        }
+        let saved = log_error(&data_dir, &message);
+        if rescue.is_some() {
             let text = with_file_hint(&message, saved.as_deref());
             // Ne pas bloquer le thread qui plante (il peut tenir un verrou dont la fenêtre a besoin).
             std::thread::spawn(move || show_error_box(&text));
@@ -250,6 +268,57 @@ fn show_error_box(text: &str) {
 
 #[cfg(not(windows))]
 fn show_error_box(_text: &str) {}
+
+/// Cache la fenêtre plantée, figée sur de vieilles valeurs, et demande au joueur ce qu'il veut faire :
+/// `true` pour rouvrir la fenêtre, `false` pour arrêter le pilote. La régulation continue en attendant.
+#[cfg(windows)]
+fn ask_retry(text: &str) -> bool {
+    use std::ffi::c_void;
+    type Handle = *mut c_void;
+    const MB_RETRYCANCEL: u32 = 0x0000_0005;
+    const MB_ICONWARNING: u32 = 0x0000_0030;
+    const MB_TOPMOST: u32 = 0x0004_0000;
+    const IDRETRY: i32 = 4;
+    const SW_HIDE: i32 = 0;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(owner: Handle, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        fn EnumThreadWindows(thread: u32, each: unsafe extern "system" fn(Handle, isize) -> i32, param: isize) -> i32;
+        fn IsWindowVisible(window: Handle) -> i32;
+        fn ShowWindowAsync(window: Handle, command: i32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    unsafe extern "system" fn hide(window: Handle, _: isize) -> i32 {
+        // SAFETY : `window` vient de Windows, valable pendant l'appel.
+        unsafe {
+            if IsWindowVisible(window) != 0 {
+                ShowWindowAsync(window, SW_HIDE);
+            }
+        }
+        1
+    }
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (text, caption) = (wide(text), wide(PROGRAM));
+    // SAFETY : `hide` a la signature attendue ; seules les fenêtres de ce thread sont parcourues.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), hide, 0) };
+    loop {
+        let kind = MB_RETRYCANCEL | MB_ICONWARNING | MB_TOPMOST;
+        // SAFETY : deux chaînes UTF-16 terminées par 0, vivantes pendant l'appel ; pas de fenêtre parente.
+        match unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), kind) } {
+            // La boîte n'a pas pu s'ouvrir (affichage pas encore revenu) : la régulation continue, on redemande.
+            0 => std::thread::sleep(Duration::from_secs(10)),
+            answer => return answer == IDRETRY,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn ask_retry(_text: &str) -> bool {
+    false
+}
 
 /// Version fenêtrée : le programme n'a pas de console à lui. Pour les modes console, il écrit dans
 /// celle qui l'a lancé (invite de commandes, PowerShell, `cargo run`, fichier .bat) ; une sortie

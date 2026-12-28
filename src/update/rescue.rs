@@ -1,31 +1,35 @@
-//! Sauvetage : la fenêtre a planté, le pilote se relance tout seul avec les mêmes modes.
+//! Sauvetage : la fenêtre a planté, le pilote continue de conduire et se relance tout seul.
 //!
-//! Le cas courant n'est pas une faute du pilote : le gestionnaire d'affichage de Windows ou la carte
-//! graphique redémarre, le pilote perd l'accès à la carte et la bibliothèque d'affichage plante. La
-//! régulation, elle, marche encore : sans relance, elle s'arrêterait avec la fenêtre.
+//! Le cas courant n'est pas une faute du pilote : le gestionnaire d'affichage de Windows ou le pilote de
+//! la carte graphique redémarre, la fenêtre perd l'accès à la carte et la bibliothèque d'affichage plante.
+//! La régulation, dans son propre thread, marche encore : elle continue pendant que l'affichage revient.
 //!
 //! La fenêtre dit à chaque passage où en est le pilote ([`Rescue::follow`]). Au plantage, le crochet de
-//! `main.rs` appelle [`Rescue::relaunch`] : la régulation s'arrête proprement, puis un nouveau pilote
-//! reprend la suite avec `--reprise`, comme à une mise à jour. Rien n'est demandé à la fenêtre plantée.
+//! `main.rs` appelle [`Rescue::relaunch`] : après [`SETTLE_S`], la régulation s'arrête proprement et un
+//! nouveau pilote reprend la suite avec `--reprise`, comme à une mise à jour. Rien n'est demandé à la
+//! fenêtre plantée.
 //!
-//! Au-delà de [`MAX_CRASHES`] relances en [`CRASH_WINDOW_S`], le pilote reste fermé et le dit.
+//! Au-delà de [`MAX_CRASHES`] relances en [`CRASH_WINDOW_S`], la régulation continue sans fenêtre et le
+//! joueur choisit : rouvrir la fenêtre ([`Rescue::retry`]) ou arrêter le pilote ([`Rescue::stop`]).
 
 use std::ffi::OsString;
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::relaunch::{Resume, WATCH_FOR, WindowPlace, launch, unix_now};
+use super::relaunch::{Resume, WATCH_FOR, WindowPlace, launch, starting_settings, unix_now};
 use crate::config::Config;
-use crate::control::Handover;
+use crate::control::{Handover, Modes, PilotReport};
+use crate::telemetry::Poller;
 use crate::telemetry::poller::Stopper;
 
 /// Relances permises pendant [`CRASH_WINDOW_S`].
 pub const MAX_CRASHES: usize = 3;
 /// Durée pendant laquelle un plantage compte (s).
 const CRASH_WINDOW_S: u64 = 600;
-/// Temps laissé à Windows pour rétablir l'affichage avant d'ouvrir la nouvelle fenêtre.
-const SETTLE: Duration = Duration::from_secs(3);
+/// Temps laissé à Windows et au pilote graphique pour se rétablir avant d'ouvrir la nouvelle fenêtre : au
+/// premier plantage, au deuxième, au troisième (s). La régulation continue pendant ce temps.
+const SETTLE_S: [u64; MAX_CRASHES] = [3, 10, 30];
 /// Temps laissé à la régulation pour envoyer ses dernières commandes : deux pilotes ne commandent
 /// jamais la centrale en même temps.
 const STOP_GRACE: Duration = Duration::from_secs(6);
@@ -35,7 +39,9 @@ const STOP_GRACE: Duration = Duration::from_secs(6);
 pub enum Outcome {
     /// Un nouveau pilote est lancé : celui-ci n'a plus qu'à disparaître.
     Relaunched,
-    /// Trop de plantages d'affilée : le pilote reste fermé.
+    /// Trop de plantages d'affilée : la régulation continue sans fenêtre, au joueur de choisir.
+    Windowless,
+    /// Trop de plantages d'affilée, et la régulation ne répond plus : le pilote reste fermé.
     TooMany,
     /// Rien à reprendre : plantage au tout premier démarrage, pendant la fermeture, ou juste après une
     /// mise à jour (l'ancienne version surveille la nouvelle et la remplace, voir `relaunch.rs`).
@@ -48,6 +54,9 @@ struct State {
     stopper: Option<Stopper>,
     args: Vec<OsString>,
     pilot: Handover,
+    /// Modes choisis par le joueur, et lectures suspendues ou non : de quoi refaire `pilot` au relais.
+    modes: Modes,
+    paused: bool,
     window: Option<WindowPlace>,
     /// Heures des plantages précédents (secondes depuis 1970).
     crashes: Vec<u64>,
@@ -66,6 +75,8 @@ impl Rescue {
             stopper: None,
             args: config.to_args(),
             pilot: resume.pilot,
+            modes: Modes::default(),
+            paused: false,
             window: resume.window,
             crashes: resume.crashes,
             watched_until: from_update.then(|| Instant::now() + WATCH_FOR),
@@ -74,15 +85,22 @@ impl Rescue {
     }
 
     /// La fenêtre est ouverte et la régulation tourne.
-    pub fn arm(&self, stopper: Stopper) {
-        self.state().stopper = Some(stopper);
+    pub fn arm(&self, stopper: Stopper, modes: Modes) {
+        let mut state = self.state();
+        state.stopper = Some(stopper);
+        state.modes = modes;
     }
 
     /// Ce que le nouveau pilote devra reprendre.
-    pub fn follow(&self, args: Vec<OsString>, pilot: Handover, window: Option<WindowPlace>) {
+    pub fn follow(&self, args: Vec<OsString>, modes: Modes, report: Option<&PilotReport>, paused: bool, window: Option<WindowPlace>) {
         let mut state = self.state();
         state.args = args;
-        state.pilot = pilot;
+        state.modes = modes;
+        state.paused = paused;
+        // Avant le premier rapport, ce que ce pilote a lui-même reçu en reprise reste valable.
+        if report.is_some() {
+            state.pilot = Handover::capture(modes, report, paused);
+        }
         state.window = window;
     }
 
@@ -91,8 +109,22 @@ impl Rescue {
         self.state().closing = true;
     }
 
-    /// Arrête la régulation et lance un nouveau pilote. Appelé depuis le crochet de plantage : ne doit
-    /// ni planter, ni attendre un verrou que le thread planté tiendrait.
+    /// La fenêtre ne s'est pas rouverte après un plantage : plus rien ne conduit la centrale. La régulation
+    /// reprend sans elle, le temps de réessayer. À garder en vie jusque-là.
+    pub fn take_over(&self, config: &Config) -> Option<Poller> {
+        let mut state = self.state();
+        if state.closing || state.crashes.is_empty() || state.is_regulating() {
+            return None;
+        }
+        let settings = starting_settings(config).0;
+        state.modes = settings.modes;
+        let poller = Poller::spawn(config, Arc::new(Mutex::new(settings)), || ()).ok()?;
+        state.stopper = Some(poller.stopper());
+        Some(poller)
+    }
+
+    /// Passe la main à un nouveau pilote. Appelé depuis le crochet de plantage : ne doit ni planter, ni
+    /// attendre un verrou que le thread planté tiendrait.
     pub fn relaunch(&self) -> Outcome {
         let mut state = match self.0.try_lock() {
             Ok(state) => state,
@@ -104,25 +136,54 @@ impl Rescue {
         if state.closing || !started || watched {
             return Outcome::NotMine;
         }
-        let crashes = count_crash(&state.crashes, unix_now());
-        let reason = if crashes.is_some() { "plantage de la fenêtre, le pilote se relance" } else { "plantage de la fenêtre" };
-        if let Some(stopper) = state.stopper.take() {
-            stopper.stop(STOP_GRACE, reason);
-        }
         // Une seule relance par programme, même si un autre plantage suit celui-ci.
         state.closing = true;
-        let Some(crashes) = crashes else { return Outcome::TooMany };
-        thread::sleep(SETTLE);
-        let resume = Resume { crashes, ..Resume::new(state.pilot.clone(), state.window) };
-        let launched = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| launch(&exe, &state.args, &resume));
-        match launched {
-            Ok(_) => Outcome::Relaunched,
-            Err(error) => Outcome::Failed(error),
+        match count_crash(&state.crashes, unix_now()) {
+            Some(crashes) => state.hand_over(crashes, "plantage de la fenêtre, le pilote se relance"),
+            None if state.is_regulating() => Outcome::Windowless,
+            None => {
+                state.stop("plantage de la fenêtre");
+                Outcome::TooMany
+            }
         }
+    }
+
+    /// Après [`Outcome::Windowless`], le joueur veut rouvrir la fenêtre : le compte des plantages repart.
+    pub fn retry(&self) -> Outcome {
+        self.state().hand_over(vec![unix_now()], "fenêtre plantée, rouverte par le joueur")
+    }
+
+    /// Après [`Outcome::Windowless`], le joueur veut arrêter le pilote.
+    pub fn stop(&self) {
+        self.state().stop("fenêtre plantée, pilote arrêté par le joueur");
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl State {
+    fn is_regulating(&self) -> bool {
+        self.stopper.as_ref().is_some_and(|s| s.is_alive(STOP_GRACE))
+    }
+
+    fn stop(&mut self, reason: &str) {
+        let Some(stopper) = self.stopper.take() else { return };
+        stopper.stop(STOP_GRACE, reason);
+        // Une turbine déclenchée ou un arrêt d'urgence pendant l'attente ne doit pas être défait.
+        if let Some(report) = stopper.unread_report() {
+            self.pilot = Handover::capture(self.modes, Some(&report), self.paused);
+        }
+    }
+
+    fn hand_over(&mut self, crashes: Vec<u64>, reason: &str) -> Outcome {
+        // La régulation continue pendant ce temps.
+        thread::sleep(Duration::from_secs(SETTLE_S[crashes.len().clamp(1, MAX_CRASHES) - 1]));
+        self.stop(reason);
+        let resume = Resume { crashes, ..Resume::new(self.pilot.clone(), self.window) };
+        let launched = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| launch(&exe, &self.args, &resume));
+        launched.map_or_else(Outcome::Failed, |_| Outcome::Relaunched)
     }
 }
 

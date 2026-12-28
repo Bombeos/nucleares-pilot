@@ -818,6 +818,7 @@
 "Le pilote se relance tout seul, avec les mêmes modes.": "파일럿이 같은 모드로 스스로 다시 시작합니다.",
 "Le pilote s'est déjà relancé {MAX_CRASHES} fois en 10 minutes : il reste fermé. Relance-le à la main.": "파일럿이 10분 동안 이미 {MAX_CRASHES}번 다시 시작했으므로 닫힌 상태로 둡니다. 직접 실행하세요.",
 "Le pilote n'a pas pu se relancer : {error}": "파일럿이 다시 시작하지 못했습니다: {error}",
+"La fenêtre du pilote plante à répétition. Il conduit toujours la centrale, sans fenêtre et avec les mêmes modes.\n\nRéessayer : rouvrir la fenêtre.\nAnnuler : arrêter le pilote ; la centrale garde ses derniers ordres.": "파일럿의 창이 계속 충돌합니다. 창 없이 같은 모드로 발전소를 계속 운전하고 있습니다.\n\n다시 시도: 창을 다시 엽니다.\n취소: 파일럿을 멈춥니다. 발전소는 마지막 명령을 유지합니다.",
 "Pilote mis à jour": "파일럿 업데이트됨",
 "remis en {name} : {}": "{name} 복귀: {}",
 "En pause": "일시정지됨",

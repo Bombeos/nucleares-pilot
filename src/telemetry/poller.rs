@@ -176,6 +176,8 @@ pub enum PollerCommand {
     SetPaused(bool),
     /// Arrête le thread. Le texte (en français) va à la fin du journal : ce qui a fermé le pilote.
     Shutdown(String),
+    /// Répond dès que le thread écoute ses ordres : il marche encore.
+    Ping(Sender<()>),
 }
 
 /// De quoi arrêter la régulation sans tenir le [`Poller`] : la fenêtre s'en sert à la fermeture, le
@@ -183,10 +185,17 @@ pub enum PollerCommand {
 #[derive(Clone)]
 pub struct Stopper {
     commands: Sender<PollerCommand>,
+    mailbox: Arc<Mailbox>,
     done: Arc<Mutex<Receiver<()>>>,
 }
 
 impl Stopper {
+    /// Vrai si le thread de régulation répond en moins de `within`.
+    pub fn is_alive(&self, within: Duration) -> bool {
+        let (reply, answer) = mpsc::channel();
+        self.commands.send(PollerCommand::Ping(reply)).is_ok() && answer.recv_timeout(within).is_ok()
+    }
+
     /// Arrête la régulation et attend que ses dernières commandes soient parties, au plus `grace`.
     /// Sans effet si elle est déjà arrêtée.
     pub fn stop(&self, grace: Duration, reason: &str) {
@@ -195,6 +204,14 @@ impl Stopper {
         if let Ok(done) = self.done.try_lock() {
             let _ = done.recv_timeout(grace);
         }
+    }
+
+    /// Dernier état du pilote que la fenêtre n'a pas lu : ce qui s'est passé depuis qu'elle a planté.
+    pub fn unread_report(&self) -> Option<Box<PilotReport>> {
+        self.mailbox.take().into_iter().find_map(|event| match event {
+            PollEvent::Pilot(report) => Some(report),
+            _ => None,
+        })
     }
 }
 
@@ -277,7 +294,7 @@ impl Poller {
             })
             .map_err(|e| ClientError::Setup(e.to_string()))?;
 
-        let stopper = Stopper { commands: command_tx, done: Arc::new(Mutex::new(done_rx)) };
+        let stopper = Stopper { commands: command_tx, mailbox: Arc::clone(&mailbox), done: Arc::new(Mutex::new(done_rx)) };
         Ok(Self { stopper, mailbox, journal: monitor })
     }
 
@@ -379,6 +396,9 @@ impl Worker {
                     Err(RecvTimeoutError::Disconnected) => {
                         self.shutdown("fermeture du pilote");
                         return;
+                    }
+                    Ok(PollerCommand::Ping(reply)) => {
+                        let _ = reply.send(());
                     }
                     Ok(PollerCommand::SetPaused(p)) => {
                         paused = p;
@@ -910,7 +930,10 @@ mod tests {
         thread::sleep(Duration::from_millis(1200));
         let events: Vec<PollEvent> = poller.drain().collect();
         let status = poller.journal_status();
-        poller.stopper().stop(SHUTDOWN_GRACE, "essai");
+        let stopper = poller.stopper();
+        assert!(stopper.is_alive(SHUTDOWN_GRACE));
+        stopper.stop(SHUTDOWN_GRACE, "essai");
+        assert!(!stopper.is_alive(SHUTDOWN_GRACE));
         drop(poller);
         // Journal complet écrit par son thread, fermé proprement avec le pilote.
         assert!(status.recording && status.error.is_none(), "{status:?}");

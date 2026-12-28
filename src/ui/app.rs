@@ -20,6 +20,7 @@ use crate::telemetry::client::ClientError;
 use crate::telemetry::export::{self, ExportReport};
 use crate::telemetry::poller::{PollEvent, SHUTDOWN_GRACE};
 use crate::telemetry::{GameClient, LinkStatus, Poller, PollerCommand, TelemetryState, Value, group_of};
+use crate::update::relaunch::starting_settings;
 use crate::update::{self, Relaunch, Rescue, Resume, UpdateState, Updater, WindowPlace};
 
 /// Durée pendant laquelle une valeur qui vient de changer reste surlignée.
@@ -128,12 +129,8 @@ impl PilotApp {
         let ctx = cc.egui_ctx.clone();
         // Consignes et réglages enregistrés ; les modes repartent toujours en MANUEL, sauf juste après
         // une mise à jour, où le nouveau pilote prend la suite de l'ancien.
-        let (mut settings, load_warning) = Settings::load(&config.data_dir);
-        settings.sanitize();
+        let (settings, load_warning) = starting_settings(&config);
         let resume = config.resume.clone();
-        if let Some(resume) = &resume {
-            resume.pilot.apply(&mut settings);
-        }
         let updater = {
             let ctx = ctx.clone();
             Updater::spawn(config.data_dir.clone(), move || ctx.request_repaint())
@@ -141,7 +138,7 @@ impl PilotApp {
         let settings_modes = settings.modes;
         let shared_settings = Arc::new(Mutex::new(settings.clone()));
         let poller = Poller::spawn(&config, Arc::clone(&shared_settings), move || ctx.request_repaint())?;
-        rescue.arm(poller.stopper());
+        rescue.arm(poller.stopper(), settings_modes);
         let (export_tx, export_rx) = mpsc::channel();
         Ok(Self {
             url_input: config.base_url.clone(),
@@ -889,11 +886,7 @@ impl eframe::App for PilotApp {
         }
         self.save_settings_if_due();
         self.follow_window(ctx);
-        // Avant le premier rapport, ce que ce pilote a lui-même reçu en reprise reste valable.
-        if self.report.is_some() {
-            let pilot = Handover::capture(self.settings.modes, self.report.as_ref(), self.paused);
-            self.rescue.follow(self.config.to_args(), pilot, self.window);
-        }
+        self.rescue.follow(self.config.to_args(), self.settings.modes, self.report.as_ref(), self.paused, self.window);
         if ctx.input(|i| i.viewport().close_requested()) {
             self.on_close_request(ctx);
         }
