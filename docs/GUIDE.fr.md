@@ -416,12 +416,17 @@ plus. Le pilote **déduit la capacité de la centrale de ce que le jeu remonte**
 y rapporte ses réglages : ils sont en **% de cette capacité**, pas en MW fixes. La même conduite
 vaut pour une nouvelle partie à une turbine non améliorée et pour une centrale améliorée à fond.
 
-- **Puissance installée** : `POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW` (somme des alternateurs
-  installés), partagée entre les turbines installées : 400 MW par alternateur de base, plus s'il est
-  amélioré. `POWER_MAX_THEORETICAL_FINAL_PLANT_OUTPUT_MW` donne la centrale complète (1 200 MW).
+- **Puissance installée** (ce que les turbines peuvent produire) :
+  `POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW`, somme des alternateurs installés : 400 MW par alternateur de
+  base, plus s'il est amélioré. L'inventaire du jeu (`INVENTORY_HTML`) donne chaque alternateur.
+  `POWER_MAX_THEORETICAL_FINAL_PLANT_OUTPUT_MW` donne la centrale complète (1 200 MW).
+- **Transformateurs** (ce qui peut partir vers le réseau, une limite à part) : leur nombre et la
+  capacité de **chacun**, améliorations comprises, lus dans l'inventaire du jeu, relu toutes les 30 s. Le
+  jeu réduit la capacité d'un transformateur usé : son intégrité vient du rapport d'entretien. Un
+  alternateur de 400 MW avec un seul transformateur de 150 MW ne doit pas envoyer plus de 150 MW au réseau.
 - **Circuits** installés et en service, alternateurs **couplés**, **demande** de la ville, et
   **capacité d'un banc de résistances** mesurée (`RES_ABSORPTION_CAPACITY_MW` ÷ bancs branchés, une
-  fois stable 5 s) : la carte du transformateur affiche « mesuré dans le jeu (classe A/B/C) ».
+  fois stable 5 s). La capacité de chaque banc posé vient aussi de l'inventaire.
 - **Volumes des cuves** (GV, condenseur, réservoir de rétention) : lus dans `VALVE_PANEL_JSON`
   (`"Volume": [actuel, max]`). Les capacités des réglages ne servent plus qu'en secours.
 - Ce qui en découle : rampe de charge en **% de l'alternateur par seconde** (0,5 %/s, soit 2 MW/s pour
@@ -430,15 +435,14 @@ vaut pour une nouvelle partie à une turbine non améliorée et pour une central
   écart de production, consommation de la centrale, tous rapportés à l'alternateur ; anticipation du
   niveau des GV en **% de vapeur** (pleine à 25 %).
 - Ligne **« Capacité »** sur la carte Production : puissance installée, circuits, alternateurs
-  couplés et leur maximum. Si la demande dépasse 90 % de ce que les alternateurs couplés peuvent
+  couplés et leur maximum, transformateurs et ce qu'ils peuvent porter. Si la demande dépasse 90 % de ce que les alternateurs couplés peuvent
   donner (30 s), une alerte dit quoi faire : coupler la turbine qui tourne, mettre en service un
   circuit, cocher la turbine sous « Turbines en service », ou, tout étant couplé, ajouter une turbine
   ou améliorer les alternateurs. La ligne « Charge minimale » propose de découpler une turbine quand la demande est
   trop basse pour plusieurs.
-- **Restent réglés à la main** : les **transformateurs** (le jeu ne dit rien de leur nombre ni de
-  leur classe : règle-les sur la carte du transformateur, 3 × 350 MW par défaut, ce qui est sans
-  doute faux en début de partie), les températures et pressions de conduite (elles ne dépendent pas
-  de la taille de la centrale), et la vitesse des pompes primaires.
+- **Restent réglés à la main** : aucune capacité. Les réglages « (secours) » ne servent que si le jeu ne
+  donne pas son inventaire. Ce qui reste à toi : les températures et pressions de conduite (elles ne
+  dépendent pas de la taille de la centrale), les seuils d'alerte et la vitesse des pompes primaires.
 
 ### Circuits en service
 
@@ -654,13 +658,19 @@ automatique), et la ville ne pénalise plus l'excès.
 - **Pendant l'événement** : la visée monte de **0,25 % par seconde** des alternateurs couplés
   (1 MW/s pour un alternateur de 400 MW, réglable) jusqu'à
   la **limite** (100 % de la puissance installée par défaut, de 10 à 150 %), jamais au-delà de la
-  capacité des transformateurs réglée sur leur carte (seuil d'alerte compris). Chaque alternateur va
+  capacité des transformateurs lue dans le jeu (seuil d'alerte compris). Chaque alternateur va
   au plus à la limite en % de couple, jamais moins de 100 % (au-delà de 100 % de couple, le jeu l'use
   plus vite). La montée est **suspendue** si le cœur passe 8 °C sous sa cible ou à 10 °C de l'alarme
   (390 °C), si un GV approche du seuil « admission bloquée » ou manque d'eau, ou si le vide du
   condenseur se dégrade ; la visée **redescend** si le cœur atteint l'alarme, passe 16 °C sous sa
   cible, si un GV passe sous ce seuil ou si le condenseur perd son vide. Les sécurités ne changent
   pas (SCRAM automatique à 420 °C).
+- **Si le jeu allume quand même son alarme « transfos surchargés »** (un levier baissé ou un
+  transformateur en construction ne se voit pas dans l'API), la production baisse aussitôt sous ce qui
+  l'a allumée, et y reste jusqu'à ce que la capacité augmente ou que l'événement finisse. Une alerte te
+  prévient.
+- **Sur la vue d'ensemble**, la carte Production affiche « Demande MAX » et le maximum visé, avec ce qui
+  le fixe (turbines ou transformateurs), à la place de l'écart à la demande habituelle.
 - **Fin** : retour à la visée habituelle à 2 % par seconde des alternateurs couplés (8 MW/s pour
   400 MW) ; le surplus de la descente part aux bancs.
 - La carte affiche la visée, la production livrée en % de la puissance installée et la prime du jeu
@@ -674,8 +684,9 @@ réseau ; ce qui dépasse la demande (seuil de dérivation) et **tout le courant
 découplés** partent dans les bancs de résistances branchés. Sans banc branché, ce courant use les
 alternateurs.
 
-- **Capacité max** : nombre de bancs construits × capacité d'un banc, **mesurée dans le jeu**
-  (capacité annoncée ÷ bancs branchés, classe A = 90, B = 120, C = 250, +10 % par amélioration) ;
+- **Capacité max** : somme des bancs posés, lue dans l'inventaire du jeu (classe A = 90, B = 120,
+  C = 250, +10 % par amélioration). Si le jeu ne la donne pas : nombre de bancs × capacité d'un banc,
+  mesurée (capacité annoncée ÷ bancs branchés) ;
   tant qu'aucun banc n'est branché, le réglage « Capacité d'un banc (secours) » sert (250 MW). **Capacité actuelle** : ce que le jeu annonce pour les bancs
   branchés (`RES_ABSORPTION_CAPACITY_MW`), 0 MW si les barres de résistance manquent ou sont
   grillées. **Absorbé maintenant** : `RES_EFFECTIVELY_DERIVED_ENERGY_MW`, en MW et en % de la
@@ -691,11 +702,13 @@ alternateurs.
   (2 essais, une minute d'écart) ; ensuite une alerte te demande de regarder dans le jeu (barres,
   maintenance, levier de dérivation du banc). Sur OFF, une alerte te dit de le faire à la main. Un
   banc détruit n'est pas touché. Repasser sur OFF pendant un réarmement remet l'interrupteur.
-- **Transformateurs** : le jeu ne donne rien sur eux (levier, classe, état). Leur charge est
-  **estimée** : production couplée moins le surplus parti dans les bancs, rapportée au nombre et à
-  la capacité réglés sur la carte (3 × 350 MW par défaut ; A = 150, B = 250, C = 350) : **règle-les
-  comme dans ta partie**, le pilote ne peut pas les déduire. Le jeu les
-  abîme au-delà de 120 % : alerte au-delà de 100 % pendant 30 s (réglable).
+- **Transformateurs** : une ligne pour chacun (capacité, améliorations comprises, et intégrité). Un
+  transformateur détruit ou en maintenance ne compte pas. Le jeu partage la puissance entre eux en
+  proportion de leur capacité (A = 150, B = 250, C = 350, +10 % par amélioration, réduite par l'usure) :
+  c'est donc le total qui compte. Leur charge est **estimée** : production couplée moins le surplus parti
+  dans les bancs. Le jeu les abîme au-delà de 120 % : alerte au-delà de 100 % pendant 30 s (réglable). Si
+  le jeu ne donne pas son inventaire, les réglages de secours servent (1 × 150 MW, le transformateur du
+  début d'une partie). Leur levier ne se voit pas dans l'API.
 - Alertes : bancs chargés à plus de 90 % pendant 20 s (ils s'usent et grillent leurs barres vers
   90-100 %), interrupteur principal coupé alors qu'une turbine tourne, bancs branchés mais 0 MW.
 - Les **disjoncteurs des alternateurs** et les **leviers des transformateurs** ne se commandent pas
@@ -926,7 +939,7 @@ cargo run --release
 cargo test --release
 ```
 
-270 tests (268 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
+282 tests (280 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
 pendant une heure de jeu, bore par phases avec un démarrage complet depuis l'arrêt à froid,
 démarrage et mise à l'arrêt du cœur sur ordre, arrêt complet jusqu'au cœur froid (découplage, barres, pompes à
 fond), avec un ou trois circuits, avec ou sans alimentation externe, annulé, accéléré ou repris après une mise à jour, pas de redémarrage après un SCRAM, préborication
@@ -943,7 +956,7 @@ complète arrêt à froid → montée en vitesse → couplage → charge → arr
 attente du vide, turbine découplée qui affiche des kW sans se croire couplée et qui garde sa vapeur
 face au contournement (les incidents du 17/12 à 20h19 et 23h53 : GV au plafond vers 76-81 bar,
 contournement jamais au-delà de 33 %, montée jusqu'à 3 060 tr/min avec 52 MW découplés au plus,
-alors que l'ancien code ouvrait le contournement à 100 % et laissait la turbine à 0), charge minimale de 4 % de couple, production couplée au cran d'admission le plus juste au-dessus de la demande plus la consommation de la centrale (20, 25, 18, 30 puis 20 MW demandés : jamais dessous, un seul cran par palier), forte hausse de la demande (20 → 150 MW) avec le contournement qui cède d'avance et un GV qui ne bouge pas, montée bridée par de petits bancs de résistances (25 MW : 21 MW découplés au plus), une turbine à la fois avec des bancs de 30 MW, montée à 15 % de couple avec 1 000 MW de bancs, Demande totale repérée puis poussée au maximum (≈ 390 MW sur un alternateur, cœur sous 310 °C, GV au-dessus de 60 bar) et retour à la demande à sa fin, sans fausse alerte avant, limite réglée et capacité des transformateurs respectées, mode forcé sans événement signalé, rien de repéré sans bancs ni en dérivation réglée à la main, pas de lancement avec des bancs à 0 MW, perte de charge et recouplage, survitesse avec déclenchement et réarmement,
+alors que l'ancien code ouvrait le contournement à 100 % et laissait la turbine à 0), charge minimale de 4 % de couple, production couplée au cran d'admission le plus juste au-dessus de la demande plus la consommation de la centrale (20, 25, 18, 30 puis 20 MW demandés : jamais dessous, un seul cran par palier), forte hausse de la demande (20 → 150 MW) avec le contournement qui cède d'avance et un GV qui ne bouge pas, montée bridée par de petits bancs de résistances (25 MW : 21 MW découplés au plus), une turbine à la fois avec des bancs de 30 MW, montée à 15 % de couple avec 1 000 MW de bancs, Demande totale repérée puis poussée au maximum (≈ 390 MW sur un alternateur, cœur sous 310 °C, GV au-dessus de 60 bar) et retour à la demande à sa fin, sans fausse alerte avant, limite réglée et capacité des transformateurs respectées, transformateur seul de 150 MW jamais surchargé, transformateurs différents et améliorés dont un ajouté pendant l'événement, production baissée quand le jeu les dit surchargés, jeu sans inventaire, mode forcé sans événement signalé, rien de repéré sans bancs ni en dérivation réglée à la main, pas de lancement avec des bancs à 0 MW, perte de charge et recouplage, survitesse avec déclenchement et réarmement,
 turbine laissée au joueur, mode ESSAI qui n'envoie rien, passage ESSAI → AUTO sans à-coup, PID qui
 va jusqu'à sa limite même avec une erreur constante, pompes des GV vraiment à 0 à l'arrêt, même
 conduite à ×1 et à ×3, tout gelé pendant la pause, boucle de lecture complète sur le faux jeu,
@@ -987,7 +1000,8 @@ src/
     settings.rs        modes OFF / ESSAI / AUTO, consignes et réglages
     plant.rs           vue typée de la centrale à partir des variables du jeu
     phase.rs           phase de conduite (arrêt, démarrage, puissance, baisse)
-    capacity.rs        capacité de la centrale déduite du jeu (alternateurs, circuits, bancs)
+    capacity.rs        capacité de la centrale déduite du jeu (alternateurs, transformateurs, circuits, bancs)
+    inventory.rs       capacité de chaque transformateur, banc et alternateur, lue dans l'inventaire du jeu
     outbox.rs          commandes à envoyer (sans submerger le jeu, avec relecture)
     safety.rs          sécurités anti-SCRAM
     reactor.rs         cœur (démarrage, production, mise à l'arrêt) et bore (par phases)

@@ -15,6 +15,7 @@
 //! - [`gauges`]    : mesures chiffrées de chaque élément pour les jauges de l'écran ;
 //! - [`xenon`]     : prévision du xénon (jusqu'où il monte, si les barres suffiront ou s'il faudra filtrer) ;
 //! - [`maintenance`] : mode maintenance (centrale entière ou un circuit, prêts à être réparés dans le jeu) ;
+//! - [`inventory`] : puissance des transformateurs, bancs et alternateurs, lue dans l'inventaire du jeu ;
 //! - [`wear`]      : usure des composants, lue dans le rapport d'entretien du jeu ;
 //! - [`handover`]  : passage de relais au pilote relancé par une mise à jour (modes, ordre au cœur en cours).
 //!
@@ -32,6 +33,7 @@ pub mod core_model;
 pub mod gauges;
 pub mod grid;
 pub mod handover;
+pub mod inventory;
 pub mod maintenance;
 pub mod outbox;
 pub mod phase;
@@ -62,7 +64,7 @@ pub use phase::{Phase, PhaseInfo};
 pub use plant::{Plant, ValvePanel, Values};
 pub use reactor::CoreProgram;
 pub use settings::{CoreOrder, MaintenanceTarget, Mode, Modes, SUBSYSTEMS, Settings, Subsystem};
-pub use turbine::TurbineStep;
+pub use turbine::{TotalDemandGauge, TurbineStep};
 
 use crate::lang::{Text, text};
 use crate::pid::PidSnapshot;
@@ -143,6 +145,8 @@ pub struct JournalEntry {
 pub struct KeyValues {
     pub power_mw: Option<f64>,
     pub demand_mw: Option<f64>,
+    /// Événement « Demande totale » en cours, et le maximum visé.
+    pub total_demand: Option<TotalDemandGauge>,
     pub core_temp: Option<f64>,
     pub core_temp_target: f64,
     pub pressurizer_pressure: Option<f64>,
@@ -699,6 +703,7 @@ impl Pilot {
         self.last_key = KeyValues {
             power_mw: plant.power_mw(),
             demand_mw: plant.demand_mw,
+            total_demand: self.turbine.total_demand_gauge(),
             core_temp: plant.core_temp,
             core_temp_target: settings.rods.target_temp,
             pressurizer_pressure: plant.pressurizer_pressure,

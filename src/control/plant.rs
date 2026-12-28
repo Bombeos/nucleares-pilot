@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde_json::Value as Json;
 
 use super::cells::RodBank;
+use super::inventory::Inventory;
 use super::wear::WearReport;
 use crate::lang::{Joined, Text, text};
 use crate::telemetry::Value;
@@ -343,6 +344,8 @@ pub struct ValvePanel {
     pub vessels: VesselVolumes,
     /// Usure des composants (MAINTENANCE_REPORT_HTML, relu avec le tableau des vannes).
     pub wear: Option<WearReport>,
+    /// Puissance des équipements électriques (INVENTORY_HTML, relu en même temps que l'usure).
+    pub inventory: Option<Inventory>,
 }
 
 /// Volume maximal des cuves que le pilote conduit, lu dans la partie `vessels` de VALVE_PANEL_JSON

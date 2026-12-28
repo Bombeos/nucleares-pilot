@@ -17,15 +17,18 @@
 //! - un banc chauffe avec sa charge, vers la moitié de sa température max à pleine capacité : un peu
 //!   avant, il commence à s'user et grille ses barres une à une. Alarme « bancs surchauffés » au-delà de
 //!   70 % de la température max, « bancs surchargés » après 30 s au-delà de la capacité ;
-//! - les transformateurs n'apparaissent pas dans l'API (levier, classe, intégrité). Au-delà de 120 %
-//!   de leur capacité (plus la protection achetée), ils s'abîment : leur charge n'est qu'estimée ici,
-//!   avec le nombre et la capacité réglés par le joueur.
+//! - chaque transformateur prend une part de la puissance proportionnelle à sa capacité (classe A 150,
+//!   B 250, C 350 MW, +10 % par amélioration, réduite en proportion de son intégrité). Au-delà de 120 %
+//!   (plus la protection achetée), il s'abîme et le jeu allume son alarme. L'inventaire donne leur
+//!   capacité ([`super::inventory`]), le rapport d'entretien leur intégrité ; ni leur levier, ni la
+//!   puissance qui les traverse ne sont dans l'API : leur charge est estimée ici.
 //!
 //! En AUTO, le pilote garde l'interrupteur principal et ceux des bancs sur marche, et réarme (coupe
 //! puis remet) un banc resté débranché interrupteur sur marche. Les disjoncteurs des alternateurs et
 //! les leviers des transformateurs ne se commandent pas par l'API : ils restent au joueur.
 
 use crate::lang::{Joined, Text, text};
+use super::inventory::names_transformer;
 use super::plant::{BANKS, BankState, LOOPS};
 use super::{Ctx, DriftWatch, Level, LoopState, Subsystem, SubsystemReport, show};
 
@@ -47,6 +50,14 @@ const OVERLOAD_DELAY_S: f64 = 20.0;
 const TRANSFORMER_DELAY_S: f64 = 30.0;
 /// Le jeu abîme les transformateurs au-delà de ce pourcentage de leur capacité (sans protection achetée).
 pub const TRANSFORMER_DAMAGE_PCT: f64 = 120.0;
+
+/// Alarme du jeu « transformateurs surchargés » (AL056), dans une de ses langues : « SALLE DES
+/// TRANSFORMATEURS - TRANSFOS SURCHARGÉS ». Les alarmes des bancs de résistances commencent par le même
+/// nom de salle : seul le texte après le tiret compte.
+pub fn is_transformer_overload_alarm(alarm: &str) -> bool {
+    names_transformer(alarm.rsplit(" - ").next().unwrap_or(alarm))
+}
+
 /// Turbine qui tourne (tr/min) : son alternateur produit, même découplé.
 const SPINNING_RPM: f64 = 100.0;
 /// Après un réarmement, l'état d'un banc (RESISTOR_BANKS_JSON, relu à part du lot de variables)
@@ -89,13 +100,14 @@ pub struct GridGauge {
     pub absorbed_mw: Option<f64>,
     /// Capacité des bancs branchés, annoncée par le jeu (MW).
     pub available_mw: Option<f64>,
-    /// Capacité nominale des bancs construits (réglage × nombre de bancs), `None` si aucun n'est lisible.
+    /// Capacité nominale des bancs construits (inventaire, sinon capacité d'un banc × nombre de bancs),
+    /// `None` si aucun n'est lisible.
     pub nominal_mw: Option<f64>,
     pub banks_built: usize,
     pub banks_connected: usize,
     /// Puissance estimée vers le réseau, à travers les transformateurs (MW).
     pub to_grid_mw: Option<f64>,
-    /// Capacité réglée des transformateurs (MW), `None` si aucun n'est déclaré.
+    /// Capacité des transformateurs (MW), lue dans le jeu ou réglée en secours, `None` si rien ne la dit.
     pub transformer_capacity_mw: Option<f64>,
     /// Charge estimée des transformateurs (%).
     pub transformer_load_pct: Option<f64>,
@@ -197,10 +209,12 @@ impl GridLoop {
             None if connected > 0 => (s.bank_nominal_mw, text!("réglage, mesure dans un instant")),
             None => (s.bank_nominal_mw, text!("réglage, aucun banc branché pour le mesurer")),
         };
-        let nominal = (built > 0).then_some(built as f64 * bank_mw);
+        // L'inventaire dit la capacité de chaque banc, même débranché ou de classe différente.
+        let nominal = ctx.capacity.banks_nominal_mw.or((built > 0).then_some(built as f64 * bank_mw));
         rep.line(
             text!("Capacité max"),
             match nominal {
+                Some(n) if ctx.capacity.banks_nominal_mw.is_some() => text!("{n:.0} MW (somme des {built} bancs posés, lue dans le jeu)"),
                 Some(n) => text!("{n:.0} MW ({built} × {bank_mw:.0} MW, {bank_source})"),
                 None if banks.is_some() => text!("— (aucun banc lisible : réseau interne à l'arrêt ?)"),
                 None => text!("— (état des bancs pas encore lu)"),
@@ -308,7 +322,8 @@ impl GridLoop {
         // --- Transformateurs (estimation) : la production couplée moins le surplus parti dans les bancs.
         let surplus_absorbed = absorbed.map_or(0.0, |a| (a - decoupled_mw).max(0.0));
         let to_grid = (!breakers.is_empty()).then(|| (coupled_mw - surplus_absorbed).max(0.0));
-        let transformer_capacity = (s.transformer_count > 0).then_some(s.transformer_count as f64 * s.transformer_mw);
+        let transformer_capacity = ctx.capacity.transformers_mw();
+        let transformers = ctx.capacity.transformers.unwrap_or_default();
         let transformer_load = match (to_grid, transformer_capacity) {
             (Some(g), Some(c)) if c > 0.0 => Some(g / c * 100.0),
             _ => None,
@@ -316,15 +331,26 @@ impl GridLoop {
         rep.line(
             text!("Transformateurs"),
             match (to_grid, transformer_load) {
-                (Some(g), Some(pct)) => text!(
-                    "≈ {g:.0} MW vers le réseau, {pct:.0} % de {} × {:.0} MW (estimation sur ton réglage : le jeu ne donne rien \
-                     sur les transformateurs ; abîmés au-delà de {TRANSFORMER_DAMAGE_PCT:.0} %)",
-                    s.transformer_count, s.transformer_mw
+                (Some(g), Some(pct)) if transformers.from_game => text!(
+                    "≈ {g:.0} MW vers le réseau, {pct:.0} % des {:.0} MW qu'ils peuvent porter (abîmés au-delà de \
+                     {TRANSFORMER_DAMAGE_PCT:.0} %)",
+                    transformers.capacity_mw
                 ),
-                (Some(g), None) => text!("≈ {g:.0} MW vers le réseau (nombre de transformateurs non réglé)"),
+                (Some(g), Some(pct)) => text!(
+                    "≈ {g:.0} MW vers le réseau, {pct:.0} % de {} × {:.0} MW (réglage de secours, le jeu ne les a pas encore \
+                     donnés ; abîmés au-delà de {TRANSFORMER_DAMAGE_PCT:.0} %)",
+                    s.transformer_fallback_count, s.transformer_fallback_mw
+                ),
+                (Some(g), None) => text!("≈ {g:.0} MW vers le réseau (aucun transformateur utilisable connu)"),
                 _ => Text::raw("—"),
             },
         );
+        for (i, unit) in transformers.units.iter().enumerate() {
+            let Some(unit) = unit else { continue };
+            let integrity = transformers.integrity[i].map_or(Text::default(), |pct| text!(" · intégrité {pct:.0} %"));
+            let usable = if unit.usable { Text::default() } else { text!(" · hors service (détruit ou en maintenance), ne compte pas") };
+            rep.line(text!("Transformateur {}", i + 1), text!("{:.0} MW, améliorations comprises (lu dans le jeu){integrity}{usable}", unit.mw));
+        }
         self.gauge = GridGauge {
             absorbed_mw: absorbed,
             available_mw: available,
@@ -351,15 +377,17 @@ impl GridLoop {
                 ),
             );
         }
-        if self.transformer.check(transformer_load.is_some_and(|pct| pct > s.transformer_alert_pct), clock, TRANSFORMER_DELAY_S) {
+        // Rien sur les réglages de secours : une capacité supposée ne vaut pas une alerte.
+        let overloaded = transformers.from_game && transformer_load.is_some_and(|pct| pct > s.transformer_alert_pct);
+        if self.transformer.check(overloaded, clock, TRANSFORMER_DELAY_S) {
             ctx.alert(
                 Level::Warning,
                 Subsystem::Grid,
                 text!(
-                    "Transformateurs chargés à ≈ {:.0} % (estimation pour {} × {:.0} MW) : le jeu les abîme au-delà de {TRANSFORMER_DAMAGE_PCT:.0} %",
+                    "Transformateurs chargés à ≈ {:.0} % (≈ {:.0} MW pour {:.0} MW de capacité) : le jeu les abîme au-delà de {TRANSFORMER_DAMAGE_PCT:.0} %",
                     transformer_load.unwrap_or(0.0),
-                    s.transformer_count,
-                    s.transformer_mw
+                    to_grid.unwrap_or(0.0),
+                    transformer_capacity.unwrap_or(0.0)
                 ),
             );
         }
@@ -494,5 +522,37 @@ fn bank_class(mw: f64) -> Text {
         guess(120.0, "B")
     } else {
         guess(250.0, "C")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Textes AL054 à AL056 du jeu (28/12/2026), précédés du nom de la salle.
+    #[test]
+    fn l_alarme_des_transformateurs_se_reconnait_dans_toutes_les_langues_du_jeu() {
+        for alarm in [
+            "变压器房 - 电力变压器过载",
+            "TRANSFORMER ROOM - OVERLOADED POWER TRANSFORMERS",
+            "SALA DE TRANSFORMADORES - TRANSFORMADORES DE POTENCIA SOBRECARGADOS",
+            "SALLE DES TRANSFORMATEURS - TRANSFOS SURCHARGÉS",
+            "TRANSFORMATORRAUM - Überlastete Leistungstransformatoren",
+            "ТРАНСФОРМАТОРНАЯ - ПЕРЕГРУЗКА СИЛОВЫХ ТРАНСФОРМАТОРОВ",
+            "ТРАНСФОРМАТОРНА - ПЕРЕВАНТАЖЕНІ СИЛОВІ ТРАНСФОРМАТОРИ",
+        ] {
+            assert!(is_transformer_overload_alarm(alarm), "{alarm}");
+        }
+        for alarm in [
+            "变压器房 - 电阻器组过载",
+            "TRANSFORMER ROOM - OVERLOADED RESISTOR BANK",
+            "SALLE DES TRANSFORMATEURS - SURCHARGE DES RÉSISTANCES",
+            "SALLE DES TRANSFORMATEURS - DÉCONNECTÉ DU RÉSEAU ÉLECTRIQUE",
+            "TRANSFORMATORRAUM - ÜBERLADTE WIDERSTANDSBANKEN",
+            "ТРАНСФОРМАТОРНАЯ - ПЕРЕГРУЗКА ГРУППЫ РЕЗИСТОРОВ",
+            "CORE_TEMPERATURE_CRITICAL",
+        ] {
+            assert!(!is_transformer_overload_alarm(alarm), "{alarm}");
+        }
     }
 }

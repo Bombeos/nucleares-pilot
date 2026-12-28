@@ -9,9 +9,12 @@
 //! - **puissance installée** : POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW, la somme des puissances max
 //!   des alternateurs des turbines installées, améliorations comprises (code du jeu) ;
 //!   POWER_MAX_THEORETICAL_FINAL_PLANT_OUTPUT_MW, affichée en plus, est celle de la centrale complète ;
-//! - **alternateur de chaque turbine** : la puissance installée partagée entre les turbines
-//!   installées (STEAM_TURBINE_x_INSTALLED) ; l'API ne donne que la somme. La conduite des turbines
-//!   affine avec ce qu'elle mesure (MW par % de couple, voir [`super::turbine`]) ;
+//! - **alternateur de chaque turbine** : celui de l'inventaire ([`super::inventory`]), sinon la
+//!   puissance installée partagée entre les turbines installées (STEAM_TURBINE_x_INSTALLED). La
+//!   conduite des turbines affine avec ce qu'elle mesure (MW par % de couple, voir [`super::turbine`]) ;
+//! - **transformateurs** : nombre et puissance de chacun dans l'inventaire, intégrité dans le rapport
+//!   d'entretien. C'est une autre limite que celle des alternateurs : un alternateur de 400 MW couplé
+//!   à un transformateur de 150 MW ne doit pas livrer plus de 150 MW au réseau ;
 //! - **circuits** installés, en service (pompes allumées par le joueur…), turbines couplées ;
 //! - **bancs de résistances** : capacité d'un banc mesurée (RES_ABSORPTION_CAPACITY_MW ÷ bancs
 //!   branchés, une fois stable), qui dit sa classe (A 90, B 120, C 250 MW, +10 % par amélioration) ;
@@ -22,8 +25,9 @@
 //! ([`BASE_ALTERNATOR_MW`]) sont prises : le pilote se comporte alors comme avant.
 
 use crate::lang::{Text, text};
+use super::inventory::{Inventory, TRANSFORMERS, Unit};
 use super::plant::{BANKS, LOOPS, Plant};
-use super::settings::Settings;
+use super::settings::{GridSettings, Settings};
 use super::show;
 
 /// Puissance max d'un alternateur du jeu de base, sans amélioration (MW) : c'est pour elle que les
@@ -32,6 +36,43 @@ pub const BASE_ALTERNATOR_MW: f64 = 400.0;
 /// La capacité d'un banc n'est apprise qu'après ce temps (s de jeu) sans changement : juste après une
 /// manœuvre, la capacité (lot de variables) et l'état des bancs (relu à part) ne sont pas d'accord.
 const BANK_STABLE_S: f64 = 5.0;
+
+/// Transformateurs de la centrale : ce qu'ils peuvent faire passer vers le réseau.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TransformerBank {
+    /// Chaque emplacement : puissance nominale (améliorations comprises), et s'il peut servir. Vide si
+    /// le jeu ne les donne pas : la capacité vient alors des réglages de secours.
+    pub units: [Option<Unit>; TRANSFORMERS],
+    /// Intégrité de chacun (%), quand le jeu la donne.
+    pub integrity: [Option<f64>; TRANSFORMERS],
+    /// Transformateurs qui peuvent servir.
+    pub count: usize,
+    /// Capacité totale (MW) : le jeu la réduit en proportion de l'intégrité.
+    pub capacity_mw: f64,
+    /// Lue dans le jeu (sinon : réglages de secours).
+    pub from_game: bool,
+}
+
+impl TransformerBank {
+    fn new(inventory: Option<&Inventory>, integrity: [Option<f64>; TRANSFORMERS], fallback: &GridSettings) -> Self {
+        let units = inventory.map_or([None; TRANSFORMERS], |i| i.transformers);
+        if units.iter().all(Option::is_none) {
+            let count = fallback.transformer_fallback_count as usize;
+            let capacity_mw = count as f64 * fallback.transformer_fallback_mw;
+            return Self { units, integrity, count, capacity_mw, from_game: false };
+        }
+        let usable = |i: usize| units[i].filter(|unit| unit.usable);
+        Self {
+            units,
+            integrity,
+            count: (0..TRANSFORMERS).filter(|&i| usable(i).is_some()).count(),
+            capacity_mw: (0..TRANSFORMERS)
+                .filter_map(|i| Some(usable(i)?.mw * integrity[i].unwrap_or(100.0).clamp(0.0, 100.0) / 100.0))
+                .sum(),
+            from_game: true,
+        }
+    }
+}
 
 /// Ce que la centrale peut donner, à cette lecture.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,8 +98,12 @@ pub struct PlantCapacity {
     pub banks_connected: usize,
     /// Capacité d'un banc de résistances (MW), mesurée : la plus grande vue, bancs stables.
     pub bank_mw: Option<f64>,
+    /// Capacité nominale des bancs construits (MW), lue dans l'inventaire.
+    pub banks_nominal_mw: Option<f64>,
     /// Capacité des bancs branchés annoncée par le jeu (MW).
     pub resistor_mw: Option<f64>,
+    /// Transformateurs, `None` tant qu'aucune lecture n'a été faite.
+    pub transformers: Option<TransformerBank>,
 }
 
 impl Default for PlantCapacity {
@@ -78,7 +123,9 @@ impl Default for PlantCapacity {
             banks_built: 0,
             banks_connected: 0,
             bank_mw: None,
+            banks_nominal_mw: None,
             resistor_mw: None,
+            transformers: None,
         }
     }
 }
@@ -115,6 +162,11 @@ impl PlantCapacity {
         if self.coupled_mw > 0.0 { self.coupled_mw } else { self.typical_alternator_mw() }
     }
 
+    /// Ce que les transformateurs peuvent faire passer vers le réseau (MW), `None` si rien ne le dit.
+    pub fn transformers_mw(&self) -> Option<f64> {
+        self.transformers.filter(|t| t.from_game || t.count > 0).map(|t| t.capacity_mw)
+    }
+
     /// Ligne de résumé, pour la carte de la production.
     pub fn summary(&self) -> Text {
         let installed = match self.installed_mw {
@@ -132,6 +184,11 @@ impl PlantCapacity {
                 self.typical_alternator_mw()
             ),
         };
+        let transformers = match self.transformers {
+            Some(t) if t.from_game => text!(" · transformateurs : {} ({:.0} MW vers le réseau)", t.count, t.capacity_mw),
+            Some(t) if t.count > 0 => text!(" · transformateurs : {} ({:.0} MW, réglage de secours)", t.count, t.capacity_mw),
+            _ => Text::default(),
+        };
         let in_service = self.turbine_in_service.iter().filter(|x| **x).count();
         let coupled = self.coupled.iter().filter(|x| **x).count();
         let demand = match self.demand_mw {
@@ -142,7 +199,7 @@ impl PlantCapacity {
             None => Text::default(),
         };
         text!(
-            "{installed}{complete}, {turbines} · circuits en service {}/{} · turbines conduites {in_service}, couplées {coupled} ({}){demand}",
+            "{installed}{complete}, {turbines} · circuits en service {}/{} · turbines conduites {in_service}, couplées {coupled} ({}){transformers}{demand}",
             self.loops_in_service,
             self.loops_installed,
             show(Some(self.coupled_mw), 0, "MW"),
@@ -167,7 +224,14 @@ impl CapacityTracker {
             Some(total) if turbines_installed > 0 => total / turbines_installed as f64,
             _ => BASE_ALTERNATOR_MW,
         };
-        let alternator_mw: [Option<f64>; LOOPS] = std::array::from_fn(|i| p.loops[i].turbine_installed.then_some(per_turbine));
+        // L'inventaire dit la puissance de chaque alternateur ; gardée si le total est celui du jeu.
+        let inventory = p.valves.inventory.as_ref();
+        let sheets: [Option<f64>; LOOPS] = std::array::from_fn(|i| inventory?.alternators_mw[i].filter(|_| p.loops[i].turbine_installed));
+        let sheets_agree = sheets.iter().flatten().count() == turbines_installed
+            && installed_mw.is_some_and(|total| (sheets.iter().flatten().sum::<f64>() - total).abs() <= 0.01 * total);
+        let alternator_mw: [Option<f64>; LOOPS] = std::array::from_fn(|i| {
+            p.loops[i].turbine_installed.then_some(if sheets_agree { sheets[i].unwrap_or(per_turbine) } else { per_turbine })
+        });
         let turbine_in_service: [bool; LOOPS] = std::array::from_fn(|i| {
             let l = &p.loops[i];
             l.turbine_installed && l.in_service && settings.turbine.in_service.get(i).copied().unwrap_or(true)
@@ -198,6 +262,11 @@ impl CapacityTracker {
         }
 
         let bank_mw = self.capacity.bank_mw;
+        let banks_nominal_mw = inventory
+            .filter(|inventory| inventory.banks.iter().any(Option::is_some))
+            .map(|inventory| inventory.banks.iter().flatten().filter(|bank| bank.usable).map(|bank| bank.mw).sum());
+        let integrity = p.valves.wear.as_ref().map_or([None; TRANSFORMERS], |wear| wear.transformers.map(|t| t.integrity));
+        let transformers = Some(TransformerBank::new(inventory, integrity, &settings.grid));
         self.capacity = PlantCapacity {
             installed_mw,
             final_mw,
@@ -213,7 +282,9 @@ impl CapacityTracker {
             banks_built,
             banks_connected,
             bank_mw,
+            banks_nominal_mw,
             resistor_mw,
+            transformers,
         };
         &self.capacity
     }
@@ -240,5 +311,21 @@ mod tests {
         };
         assert!((c.scale(1) - 1.4).abs() < 1e-9);
         assert_eq!(c.coupled_or_typical_mw(), 560.0);
+    }
+
+    #[test]
+    fn les_transformateurs_s_ajoutent_avec_leurs_ameliorations() {
+        let unit = |mw: f64, usable: bool| Some(Unit { mw, usable });
+        let fallback = GridSettings::default();
+        // Classe A, classe C améliorée 2 fois mais abîmée, classe B en maintenance.
+        let inventory = Inventory { transformers: [unit(150.0, true), unit(420.0, true), unit(250.0, false)], ..Default::default() };
+        let bank = TransformerBank::new(Some(&inventory), [Some(100.0), Some(90.0), Some(100.0)], &fallback);
+        assert!(bank.from_game && bank.count == 2, "{bank:?}");
+        assert!((bank.capacity_mw - (150.0 + 0.9 * 420.0)).abs() < 1e-9, "{bank:?}");
+        // Rien dans le jeu : réglages de secours, un transformateur de classe A (celui du début de partie).
+        for inventory in [None, Some(&Inventory::default())] {
+            let bank = TransformerBank::new(inventory, [None; TRANSFORMERS], &fallback);
+            assert!(!bank.from_game && bank.count == 1 && bank.capacity_mw == 150.0, "{bank:?}");
+        }
     }
 }

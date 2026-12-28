@@ -389,12 +389,17 @@ out the plant's capacity from what the game reports**, at every reading, and sca
 are in **% of that capacity**, not in fixed MW. The same behavior suits a new game with a single basic turbine
 and a fully upgraded plant.
 
-- **Installed power**: `POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW` (the sum of the installed generators), shared
-  between the installed turbines: 400 MW per basic generator, more if it is upgraded.
-  `POWER_MAX_THEORETICAL_FINAL_PLANT_OUTPUT_MW` gives the complete plant (1,200 MW).
+- **Installed power** (what the turbines can produce): `POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW`, the sum of the
+  installed generators: 400 MW per basic generator, more if it is upgraded. The inventory of the game
+  (`INVENTORY_HTML`) gives each generator. `POWER_MAX_THEORETICAL_FINAL_PLANT_OUTPUT_MW` gives the complete plant
+  (1,200 MW).
+- **Transformers** (what can go out to the grid, a separate limit): their number and the capacity of **each one**,
+  upgrades included, from the inventory of the game, reread every 30 s. The game reduces the capacity of a worn
+  transformer: its integrity comes from the maintenance report. A 400 MW generator with a single 150 MW
+  transformer must not send more than 150 MW to the grid.
 - **Loops** installed and in service, generators **on the grid**, city **demand**, and the measured **capacity
-  of one resistor bank** (`RES_ABSORPTION_CAPACITY_MW` ÷ connected banks, once stable for 5 s): the transformer
-  card shows "measured in the game (class A/B/C)".
+  of one resistor bank** (`RES_ABSORPTION_CAPACITY_MW` ÷ connected banks, once stable for 5 s). The capacity of
+  each bank built comes from the inventory too.
 - **Tank volumes** (SGs, condenser, retention tank): read from `VALVE_PANEL_JSON` (`"Volume": [current, max]`).
   The capacities in the settings are now only a fallback.
 - What follows from it: load ramp in **% of the generator per second** (0.5%/s, i.e. 2 MW/s for 400 MW), rise
@@ -402,13 +407,13 @@ and a fully upgraded plant.
   thresholds, load loss (5% torque), generator drop-out, output deviation and the plant's own consumption, all
   relative to the generator; feedforward of the SG level in **% of steam** (full at 25%).
 - **"Capacity"** line on the Production card: installed power, loops, generators on the grid and their
-  maximum. If demand goes above 90% of what the generators on the grid can deliver (for 30 s), an alert says
+  maximum, transformers and what they can carry. If demand goes above 90% of what the generators on the grid can deliver (for 30 s), an alert says
   what to do: synchronize the turbine that is spinning, bring a loop into service, tick its box under "Turbines in service", or, if
   everything is already on the grid, add a turbine or upgrade the generators. The "Minimum load" line suggests
   taking a turbine off the grid when demand is too low for several.
-- **Still set by hand**: the **transformers** (the game says nothing about their number or class: set them on
-  the transformer card, 3 × 350 MW by default, which is probably wrong early in a game), the operating
-  temperatures and pressures (they do not depend on the size of the plant), and the speed of the primary pumps.
+- **Still set by hand**: no capacity. The "(fallback)" settings are only used if the game does not give its
+  inventory. What stays yours: the operating temperatures and pressures (they do not depend on the size of the
+  plant), the alert thresholds, and the speed of the primary pumps.
 
 ### Loops in service
 
@@ -601,12 +606,17 @@ the resistor banks (when diversion is automatic), and the city no longer penaliz
   it sees nothing for 60 s, it goes back to demand.
 - **During the event**: the target rises by **0.25% per second** of the generators on the grid (1 MW/s for a 400
   MW generator, adjustable) up to the **limit** (100% of the installed power by default, from 10 to 150%), never
-  beyond the transformer capacity set on their card (alert threshold included). Each generator goes at most to
+  beyond the capacity of the transformers read in the game (alert threshold included). Each generator goes at most to
   the limit in % of torque, never less than 100% (above 100% torque, the game wears it faster). The rise is
   **paused** if the core goes 8 °C below its target or within 10 °C of the alarm (390 °C), if an SG approaches the
   "MSCV blocked" threshold or lacks water, or if the condenser vacuum gets worse; the target **comes back down**
   if the core reaches the alarm or goes 16 °C below its target, if an SG goes below that threshold, or if the
   condenser loses its vacuum. Safety does not change (automatic SCRAM at 420 °C).
+- **If the game lights its "overloaded transformers" alarm** anyway (a lever down or a transformer under
+  construction does not show in the API), output comes down at once below what set it off, and stays there until
+  the capacity goes up or the event ends. An alert tells you.
+- **On the overview**, the Production card shows "Demand MAX" and the maximum targeted, with what sets it
+  (turbines or transformers), instead of the deviation from the usual demand.
 - **End**: back to the usual target at 2% per second of the generators on the grid (8 MW/s for 400 MW); the
   surplus on the way down goes to the banks.
 - The card shows the target, the output delivered in % of the installed power, and the game's bonus at that level.
@@ -619,8 +629,9 @@ From the game's code: the current of the generators on the grid goes through the
 whatever exceeds demand (diversion threshold) and **all the current of the generators off the grid** go into the
 connected resistor banks. Without a connected bank, that current wears the generators.
 
-- **Maximum capacity**: number of banks built × capacity of one bank, **measured in the game** (reported capacity
-  ÷ connected banks, class A = 90, B = 120, C = 250, +10% per upgrade); as long as no bank is connected, the
+- **Maximum capacity**: the sum of the banks built, read in the inventory of the game (class A = 90, B = 120, C =
+  250, +10% per upgrade). If the game does not give it: number of banks × capacity of one bank, measured (reported
+  capacity ÷ connected banks); as long as no bank is connected, the
   "Capacity of one bank (fallback)" setting is used (250 MW). **Current capacity**: what the game reports for the
   connected banks (`RES_ABSORPTION_CAPACITY_MW`), 0 MW if the resistor bars are missing or burnt out. **Absorbed
   now**: `RES_EFFECTIVELY_DERIVED_ENERGY_MW`, in MW and in % of the current capacity. Gauges on the "Substation"
@@ -635,10 +646,12 @@ connected resistor banks. Without a connected bank, that current wears the gener
   AUTO, the pilot switches it off then on again after 10 s (2 attempts, one minute apart); after that an alert
   asks you to look in the game (bars, maintenance, the bank's diversion lever). When OFF, an alert tells you to do
   it by hand. A destroyed bank is left alone. Going back to OFF during a re-arm puts the switch back on.
-- **Transformers**: the game reports nothing about them (lever, class, state). Their load is **estimated**:
-  on-grid output minus the surplus sent to the banks, relative to the number and capacity set on the card (3 × 350
-  MW by default; A = 150, B = 250, C = 350): **set them to match your game**, the pilot cannot work them out. The
-  game damages them above 120%: alert above 100% for 30 s (adjustable).
+- **Transformers**: one line for each (capacity, upgrades included, and integrity). A destroyed transformer, or one
+  under maintenance, does not count. The game shares the power between them in proportion to their capacity (A =
+  150, B = 250, C = 350, +10% per upgrade, reduced by wear), so what matters is the total. Their load is
+  **estimated**: on-grid output minus the surplus sent to the banks. The game damages them above 120%: alert above
+  100% for 30 s (adjustable). If the game does not give its inventory, the fallback settings are used (1 × 150 MW,
+  the transformer a new game starts with). Their lever does not show in the API.
 - Alerts: banks loaded above 90% for 20 s (they wear out and burn their bars around 90-100%), main switch off
   while a turbine is spinning, banks connected but 0 MW.
 - The **generator breakers** and the **transformer levers** cannot be controlled through the API: they are left to
@@ -844,7 +857,7 @@ cargo run --release
 cargo test --release
 ```
 
-270 tests (268 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
+282 tests (280 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
 
 - **Core and boron**: complete start-up from cold shutdown and shutdown on order, full shutdown down to a cold core (off
   the grid, rods, pumps at full speed), with one or three loops, with or without the external supply, cancelled, sped up or resumed after an
@@ -863,7 +876,8 @@ cargo test --release
   by small resistor banks, one turbine at a time, no start with banks at 0 MW, load loss and going back on the grid,
   overspeed with trip and reset, turbine left to the player.
 - **Total demand**: detected then pushed to the maximum, back to demand at the end, no false alarm before, limits
-  respected, forced mode.
+  respected, forced mode, a single 150 MW transformer never overloaded, different upgraded transformers and one added
+  during the event, output lowered when the game says they are overloaded, game without an inventory.
 - **Resistor banks and transformers**: re-armed in AUTO but not when OFF or in TEST, main switch restored, destroyed bank
   left alone, bank in maintenance given up after two attempts, overloaded banks, estimated transformer load.
 - **Upgraded components**: ×2 turbines without flapping, ×3 SG pumps taken into account as soon as their capacity changes,
@@ -902,7 +916,8 @@ src/
     settings.rs        OFF / TEST / AUTO modes, setpoints and settings
     plant.rs           typed view of the plant built from the game's variables
     phase.rs           operating phase (shutdown, start-up, power, reduction)
-    capacity.rs        plant capacity worked out from the game (generators, loops, banks)
+    capacity.rs        plant capacity worked out from the game (generators, transformers, loops, banks)
+    inventory.rs       capacity of each transformer, bank and generator, read in the inventory of the game
     outbox.rs          commands to send (without flooding the game, with read-back)
     safety.rs          anti-SCRAM safety
     reactor.rs         core (start-up, production, shutdown) and boron (by phase)

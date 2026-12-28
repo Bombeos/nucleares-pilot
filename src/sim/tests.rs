@@ -3467,7 +3467,7 @@ fn transfo_auto_rearme_les_bancs_restes_debranches() {
     let line = grid_line(&pilot, "Capacité actuelle");
     assert!(line.starts_with("500 MW branchés (2 sur 4)"), "{line}");
     let line = grid_line(&pilot, "Capacité max");
-    assert!(line.starts_with("1000 MW (4 × 250 MW, "), "{line}");
+    assert_eq!(line, "1000 MW (somme des 4 bancs posés, lue dans le jeu)");
     assert_eq!(sim.banks.as_ref().unwrap().toggles, 0, "pas de réarmement avant le délai");
     run(&mut sim, &mut pilot, &settings, 60.0, 0.5, |_, _| {});
     let banks = sim.banks.as_ref().unwrap();
@@ -3477,7 +3477,7 @@ fn transfo_auto_rearme_les_bancs_restes_debranches() {
     let line = grid_line(&pilot, "Capacité actuelle");
     assert!(line.starts_with("1000 MW branchés (4 sur 4)"), "{line}");
     assert!(grid_line(&pilot, "Banc 1").starts_with("branché ≈ 250 MW"), "{}", grid_line(&pilot, "Banc 1"));
-    assert_eq!(grid_line(&pilot, "Capacité max"), "1000 MW (4 × 250 MW, mesuré dans le jeu (classe C))");
+    assert_eq!(grid_line(&pilot, "Capacité max"), "1000 MW (somme des 4 bancs posés, lue dans le jeu)");
     assert!(grid_alerts(&pilot, Level::Warning).is_empty(), "{:?}", grid_alerts(&pilot, Level::Warning));
     assert!(grid_alerts(&pilot, Level::Info).is_empty(), "{:?}", grid_alerts(&pilot, Level::Info));
     let key = pilot.report().key.grid;
@@ -3693,9 +3693,8 @@ fn transfo_estime_la_charge_des_transformateurs() {
     // Demande au-dessus de la production : tout part vers le réseau.
     let mut sim = Sim::new();
     sim.demand_profile = vec![(0.0, 2000.0)];
-    let mut settings = Settings::default();
-    settings.grid.transformer_count = 1;
-    settings.grid.transformer_mw = 500.0;
+    sim.transformers = SimTransformers::new([Some(500.0), None, None]);
+    let settings = Settings::default();
     let mut pilot = Pilot::new();
     run(&mut sim, &mut pilot, &settings, 10.0, 0.5, |_, _| {});
     let key = pilot.report().key.grid;
@@ -3718,7 +3717,8 @@ fn transfo_estime_la_charge_des_transformateurs() {
     assert_eq!(key.transformer_capacity_mw, Some(1050.0));
     assert!(grid_alerts(&pilot, Level::Warning).is_empty(), "{:?}", grid_alerts(&pilot, Level::Warning));
     let line = grid_line(&pilot, "Transformateurs");
-    assert!(line.contains("vers le réseau") && line.contains("3 × 350 MW"), "{line}");
+    assert!(line.contains("vers le réseau") && line.contains("des 1050 MW"), "{line}");
+    assert!(grid_line(&pilot, "Transformateur 3").starts_with("350 MW"), "{}", grid_line(&pilot, "Transformateur 3"));
 }
 
 /// Boucle 1 réglée comme le jeu (journal du 18/12 à 12h13) : le contournement et la vanne d'admission
@@ -4010,14 +4010,107 @@ fn demande_totale_limite_reglee_et_transformateurs() {
     assert!(mw <= 240.0 + 0.5 && mw >= 240.0 - per_notch - 1.0, "{mw:.1} MW pour 240 MW de limite");
     assert!(turb_line(&pilot, "Demande totale").contains("limite atteinte"), "{}", turb_line(&pilot, "Demande totale"));
 
-    settings.grid.transformer_count = 1;
-    settings.grid.transformer_mw = 150.0;
+    sim.transformers = SimTransformers::new([Some(150.0), None, None]);
     run(&mut sim, &mut pilot, &settings, 240.0, 0.5, |_, _| {});
     let mw = sim.gen_kw[0] / 1000.0;
     eprintln!("transformateur de 150 MW : {mw:.1} MW · {}", turb_line(&pilot, "Demande totale"));
     assert!(mw <= 150.0 + consumption + 0.5 && mw >= 150.0 - per_notch - 1.0, "{mw:.1} MW pour 150 MW de transformateurs");
     assert!(turb_line(&pilot, "Demande totale").contains("transformateurs"), "{}", turb_line(&pilot, "Demande totale"));
     assert_eq!(sim.stalls, 0);
+}
+
+/// Joue l'événement « Demande totale » pendant `seconds` : charge des transformateurs la plus haute (%),
+/// production la plus haute (MW), et temps passé avec l'alarme de surcharge du jeu (s).
+fn total_demand_event(sim: &mut Sim, pilot: &mut Pilot, settings: &Settings, seconds: usize) -> (f64, f64, f64) {
+    sim.total_demand_event = true;
+    let (mut load, mut mw, mut alarm): (f64, f64, f64) = (0.0, 0.0, 0.0);
+    for _ in 0..seconds {
+        run(sim, pilot, settings, 1.0, 0.5, |_, _| {});
+        load = load.max(sim.transformer_load_pct());
+        mw = mw.max(sim.gen_kw[0] / 1000.0);
+        alarm += f64::from(u8::from(sim.transformers.overloaded()));
+    }
+    assert!(pilot.total_demand().0, "événement pas repéré : {}", turb_line(pilot, "Demande totale"));
+    assert_eq!(sim.stalls, 0);
+    (load, mw, alarm)
+}
+
+#[test]
+fn demande_totale_ne_surcharge_pas_un_petit_transformateur() {
+    // Partie de l'auteur du 28/12/2026 : alternateur de 400 MW, un seul transformateur de 150 MW. Le pilote
+    // visait 400 MW (réglage d'origine de 3 × 350 MW) et l'a surchargé à 207 MW. Réglages d'origine.
+    let (mut sim, settings, mut pilot) = game_like_coupled(20.0, 1200.0);
+    sim.transformers = SimTransformers::new([Some(150.0), None, None]);
+    let consumption = sim.consumption_kw / 1000.0;
+    let (load, mw, alarm) = total_demand_event(&mut sim, &mut pilot, &settings, 900);
+    let end = sim.gen_kw[0] / 1000.0;
+    eprintln!("150 MW : {load:.1} % au plus, {mw:.1} MW au plus, fin {end:.1} MW · {}", turb_line(&pilot, "Demande totale"));
+    assert!(load <= 100.5 && alarm == 0.0, "transformateur chargé à {load:.1} %, alarme {alarm} s");
+    // L'événement sert quand même : la production monte jusqu'à ce que le transformateur peut porter.
+    assert!(end >= 0.9 * (150.0 + consumption), "{end:.1} MW seulement");
+    let line = turb_line(&pilot, "Demande totale");
+    assert!(line.contains("transformateurs"), "{line}");
+    // L'écran montre l'événement et le maximum visé, celui des transformateurs et pas des turbines.
+    let gauge = pilot.report().key.total_demand.expect("événement montré à l'écran");
+    assert!(gauge.limited_by_transformers() && gauge.turbines_mw > 380.0, "{gauge:?}");
+    assert!((gauge.max_mw.unwrap() - 150.0 - consumption).abs() < 0.01, "{gauge:?}");
+    let alerts: Vec<_> = pilot.report().alerts.into_iter().map(|a| a.message.to_string()).collect();
+    assert!(alerts.iter().any(|a| a.contains("150 MW, le maximum des transformateurs")), "{alerts:?}");
+    assert!(alerts.iter().all(|a| !a.contains("les turbines couplées sont à leur maximum")), "{alerts:?}");
+    // Les deux limites sont affichées, chacune à part.
+    let line = turb_line(&pilot, "Capacité");
+    assert!(line.contains("1200 MW installés") && line.contains("transformateurs : 1 (150 MW vers le réseau)"), "{line}");
+}
+
+#[test]
+fn demande_totale_suit_des_transformateurs_differents_ameliores_en_cours_d_evenement() {
+    let (mut sim, settings, mut pilot) = game_like_coupled(20.0, 1200.0);
+    // Classe A améliorée une fois (165 MW), et classe A à 80 % d'intégrité (120 MW).
+    sim.transformers = SimTransformers::new([Some(165.0), None, Some(150.0)]);
+    sim.transformers.integrity[2] = 80.0;
+    assert_eq!(sim.transformers.capacity(), 285.0);
+    let (load, mw, alarm) = total_demand_event(&mut sim, &mut pilot, &settings, 900);
+    eprintln!("285 MW : {load:.1} %, {mw:.1} MW · {}", turb_line(&pilot, "Demande totale"));
+    assert!(load <= 100.5 && load > 90.0 && alarm == 0.0, "{load:.1} %, alarme {alarm} s");
+    // Le joueur en pose un troisième pendant l'événement : la production monte sans réglage à refaire.
+    sim.transformers.mw[1] = Some(250.0);
+    let (load, mw, _) = total_demand_event(&mut sim, &mut pilot, &settings, 600);
+    eprintln!("535 MW : {load:.1} %, {mw:.1} MW · {}", turb_line(&pilot, "Demande totale"));
+    assert!(mw >= 0.9 * ALTERNATOR_MW, "{mw:.1} MW pour un alternateur de {ALTERNATOR_MW} MW");
+}
+
+#[test]
+fn demande_totale_baisse_si_le_jeu_annonce_une_surcharge() {
+    // Le jeu annonce deux transformateurs, mais le levier du second est baissé : l'API ne le montre pas.
+    let (mut sim, settings, mut pilot) = game_like_coupled(20.0, 1200.0);
+    sim.transformers = SimTransformers::new([Some(150.0), Some(250.0), None]);
+    sim.transformers.lever[1] = false;
+    let (load, mw, alarm) = total_demand_event(&mut sim, &mut pilot, &settings, 1200);
+    let end = sim.transformer_load_pct();
+    eprintln!("levier baissé : {load:.0} % et {mw:.0} MW au plus, alarme {alarm} s, fin {end:.0} % · {}", turb_line(&pilot, "Demande totale"));
+    assert!(end <= 120.0 && !sim.transformers.overloaded(), "encore {end:.0} % à la fin");
+    assert!(alarm < 180.0, "alarme pendant {alarm} s");
+    let alerts: Vec<_> = pilot.report().alerts.into_iter().map(|a| a.message.to_string()).collect();
+    assert!(alerts.iter().any(|a| a.starts_with("Alarme de surcharge des transformateurs")), "{alerts:?}");
+    // La production ne remonte pas tant que rien n'a changé.
+    let (load, _, alarm) = total_demand_event(&mut sim, &mut pilot, &settings, 600);
+    assert!(load <= 120.0 && alarm == 0.0, "{load:.0} %, alarme {alarm} s");
+}
+
+#[test]
+fn demande_totale_sans_inventaire_prend_le_reglage_de_secours() {
+    let (mut sim, settings, mut pilot) = game_like_coupled(20.0, 1200.0);
+    sim.has_inventory = false;
+    let (_, mw, _) = total_demand_event(&mut sim, &mut pilot, &settings, 600);
+    eprintln!("sans inventaire : {mw:.1} MW · {}", turb_line(&pilot, "Demande totale"));
+    assert!((130.0..=151.0).contains(&mw), "{mw:.1} MW pour un transformateur de secours de 150 MW");
+    // Capacité supposée : pas d'alerte, même si la demande la dépasse.
+    sim.total_demand_event = false;
+    sim.demand_profile = vec![(0.0, 300.0)];
+    run(&mut sim, &mut pilot, &settings, 240.0, 0.5, |_, _| {});
+    assert!(sim.gen_kw[0] / 1000.0 > 250.0, "{:.1} MW", sim.gen_kw[0] / 1000.0);
+    assert!(grid_alerts(&pilot, Level::Warning).iter().all(|a| !a.contains("Transformateurs chargés")), "{:?}", grid_alerts(&pilot, Level::Warning));
+    assert!(grid_line(&pilot, "Transformateurs").contains("réglage de secours"), "{}", grid_line(&pilot, "Transformateurs"));
 }
 
 #[test]

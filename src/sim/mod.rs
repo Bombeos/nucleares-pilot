@@ -59,6 +59,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::{Map, Value as Json, json};
 
+use crate::control::inventory::TRANSFORMERS;
 use crate::telemetry::Value;
 
 pub const LOOPS: usize = 3;
@@ -466,6 +467,46 @@ impl SimBanks {
     }
 }
 
+/// Transformateurs du faux jeu, comme le jeu : la puissance vers le réseau se partage entre ceux qui sont
+/// branchés, en proportion de leur capacité, réduite par leur usure.
+#[derive(Debug, Clone)]
+pub struct SimTransformers {
+    /// Puissance nominale de chaque emplacement (MW), améliorations comprises ; `None` : rien de posé.
+    pub mw: [Option<f64>; TRANSFORMERS],
+    /// Intégrité (%).
+    pub integrity: [f64; TRANSFORMERS],
+    /// Levier du joueur : baissé (faux), le transformateur ne porte rien, et l'API ne le montre pas.
+    pub lever: [bool; TRANSFORMERS],
+    /// Charge annoncée par le jeu (% de la capacité branchée), en retard comme les bancs.
+    pub shown_load_pct: f64,
+}
+
+impl SimTransformers {
+    /// Trois transformateurs de classe C (350 MW) branchés.
+    pub fn healthy() -> Self {
+        Self::new([Some(350.0); TRANSFORMERS])
+    }
+
+    pub fn new(mw: [Option<f64>; TRANSFORMERS]) -> Self {
+        Self { mw, integrity: [100.0; TRANSFORMERS], lever: [true; TRANSFORMERS], shown_load_pct: 0.0 }
+    }
+
+    /// Ce que les transformateurs branchés peuvent porter (MW).
+    pub fn capacity(&self) -> f64 {
+        (0..TRANSFORMERS).filter(|&i| self.lever[i]).filter_map(|i| Some(self.mw[i]? * self.integrity[i] / 100.0)).sum()
+    }
+
+    fn load_pct(&self, to_grid_mw: f64) -> f64 {
+        let capacity = self.capacity();
+        if capacity > 0.0 { to_grid_mw.max(0.0) / capacity * 100.0 } else { 0.0 }
+    }
+
+    /// L'alarme du jeu s'allume dès qu'un transformateur s'abîme.
+    pub fn overloaded(&self) -> bool {
+        self.shown_load_pct > crate::control::grid::TRANSFORMER_DAMAGE_PCT
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Sim {
     pub time: f64,
@@ -534,6 +575,9 @@ pub struct Sim {
     /// Bancs de résistances (interrupteurs, état de chaque banc). Si `resistor_capacity_mw` est donné,
     /// il remplace la capacité calculée.
     pub banks: Option<SimBanks>,
+    pub transformers: SimTransformers,
+    /// INVENTORY_HTML : `false` imite un jeu qui ne le connaît pas.
+    pub has_inventory: bool,
     /// Consommation de la centrale (kW, unités de GENERATOR_x_KW) : ≈ 320 dans la partie du 17/12.
     pub consumption_kw: f64,
     /// Disjoncteurs des alternateurs : `true` = fermé (couplé). Le jeu renvoie l'inverse dans
@@ -703,6 +747,8 @@ impl Sim {
             bypass_rate: 5.0,
             resistor_capacity_mw: None,
             banks: Some(SimBanks::healthy()),
+            transformers: SimTransformers::healthy(),
+            has_inventory: true,
             consumption_kw: 320.0,
             breaker_closed: [true; LOOPS],
             auto_couple: false,
@@ -992,6 +1038,18 @@ impl Sim {
         (0..LOOPS).filter(|&i| self.breaker_closed[i]).map(|i| self.gen_kw[i]).sum::<f64>() / 1000.0
     }
 
+    /// Part d'une production (MW) qui passe par les transformateurs : la centrale se sert avant, et le
+    /// surplus au-delà de la demande part aux bancs, sauf pendant la Demande totale.
+    fn through_transformers(&self, grid_mw: f64) -> f64 {
+        let sent = (grid_mw - self.consumption_kw / 1000.0).max(0.0);
+        if self.total_demand_event { sent } else { sent.min(self.demand_mw.max(0.0)) }
+    }
+
+    /// Charge des transformateurs en ce moment (% de la capacité branchée).
+    pub fn transformer_load_pct(&self) -> f64 {
+        self.transformers.load_pct(self.through_transformers(self.grid_mw()))
+    }
+
     /// Le joueur ferme le disjoncteur d'un alternateur (couplage au réseau).
     pub fn close_breaker(&mut self, i: usize) {
         if self.breaker_closed[i] {
@@ -1076,6 +1134,7 @@ impl Sim {
         }
         self.banks_refresh_at = self.time + BANKS_REFRESH_S;
         let Some(&(_, grid, decoupled)) = self.banks_past.front() else { return };
+        self.transformers.shown_load_pct = self.transformers.load_pct(self.through_transformers(grid));
         let surplus = if self.total_demand_event { 0.0 } else { (grid - self.demand_mw).max(0.0) };
         if let Some(banks) = &mut self.banks {
             banks.shown_mw = (decoupled + surplus).clamp(0.0, banks.capacity());
@@ -1576,8 +1635,14 @@ impl Sim {
         }
         let mode = if self.vacuum_startup { "STARTUP" } else { "OPERACIONAL" };
         v.insert("CONDENSER_VACUUM_PUMP_MODE".into(), Value::Text(mode.into()));
-        let alarms = if self.core_temp > self.game_alarm_temp { "CORE_TEMPERATURE_CRITICAL" } else { "" };
-        v.insert("ALARMS_ACTIVE".into(), Value::Text(alarms.into()));
+        let mut alarms = Vec::new();
+        if self.core_temp > self.game_alarm_temp {
+            alarms.push("CORE_TEMPERATURE_CRITICAL");
+        }
+        if self.transformers.overloaded() {
+            alarms.push("SALLE DES TRANSFORMATEURS - TRANSFOS SURCHARGÉS");
+        }
+        v.insert("ALARMS_ACTIVE".into(), Value::Text(alarms.join(", ")));
         v.insert("RODS_STATUS".into(), Value::Text(String::new()));
         v.insert("RODS_DEFORMED".into(), Value::Text(String::new()));
         v.insert("GAME_VERSION".into(), Value::Text("FAUX JEU (simulateur du pilote)".into()));
@@ -1666,7 +1731,41 @@ impl Sim {
         let mut panel = crate::control::plant::parse_valve_panel(&self.valve_panel_json()).unwrap_or_default();
         panel.resistor_banks = crate::control::plant::parse_resistor_banks(&self.resistor_banks_json());
         panel.wear = crate::control::wear::WearReport::parse(&self.maintenance_report());
+        panel.inventory = crate::control::inventory::Inventory::parse(&self.inventory());
         panel
+    }
+
+    /// Réponse de INVENTORY_HTML : les fiches des équipements électriques, comme le jeu en français.
+    pub fn inventory(&self) -> String {
+        if !self.has_inventory {
+            return "NOT FOUND".into();
+        }
+        let upkeep = "<b>tous les 5 jours d'utilisation</b>.<br>";
+        let mut sheets = String::new();
+        if let Some(banks) = &self.banks {
+            let built: Vec<usize> = (0..BANKS).filter(|&i| banks.built[i]).collect();
+            for (n, &i) in built.iter().enumerate() {
+                let state = if banks.destroyed[i] { " | <b>État : Détruit</b>" } else { "" };
+                sheets += &format!(
+                    "BANC DE RÉSISTANCES | {}/{} | Classe: Classe C | Emplacement: {} | Capacité: {:.0} kW | Maintenance: {}{state}<br>\n",
+                    n + 1, built.len(), i + 1, banks.capacity_mw[i] * 1000.0, upkeep.trim_end_matches("<br>")
+                );
+            }
+        }
+        for i in 0..LOOPS {
+            sheets += &format!(
+                "GÉNÉRATEUR | {0}/{LOOPS} | GÉNÉRATEUR {0} [C] | Puissance nominale : {ALTERNATOR_MW:.0} MW | Vitesse nominale : 3060 tr/min<br>\n",
+                i + 1
+            );
+        }
+        let count = self.transformers.mw.iter().flatten().count();
+        for (n, (i, mw)) in self.transformers.mw.iter().enumerate().filter_map(|(i, mw)| Some((i, (*mw)?))).enumerate() {
+            sheets += &format!(
+                "TRANSFORMATEUR | {}/{count} | Transformateur de classe Classe C | Emplacement : {} | Puissance nominale : {:.0} kW | Maintenance : {upkeep}\n",
+                n + 1, i + 1, mw * 1000.0
+            );
+        }
+        format!("<p style=\"font-family:consolas\">{sheets}</p>")
     }
 
     /// Réponse de MAINTENANCE_REPORT_HTML : les parties du rapport du jeu, dans le même ordre.
@@ -1677,6 +1776,12 @@ impl Sim {
         };
         let loops = ["Boucle 1", "Boucle 2", "Boucle 3"];
         let one = |name: &str| format!("{name}: Intégrité: 100%<br>");
+        let transformers = (0..TRANSFORMERS)
+            .map(|i| match self.transformers.mw[i] {
+                Some(_) => format!("Unité {} : Intégrité : {:.0}% | Usure : 002%<br>", i + 1, self.transformers.integrity[i]),
+                None => format!("Unité {} : Intégrité : ---% | Usure : ---%<br>", i + 1),
+            })
+            .collect();
         let sections = [
             ("CŒUR DU RÉACTEUR", format!("Intégrité: 100%<br>Usure: {core:03}%<br>")),
             ("BARRES DE CONTRÔLE", one("Globale")),
@@ -1694,7 +1799,7 @@ impl Sim {
             ("GROUPES DIESEL", "Unité 1: Intégrité: 100 %<br>Unité 2: Intégrité: ---%<br>".into()),
             ("VANNES", "Bloquées: 0<br>Corrodées: 0<br>".into()),
             ("CHAUFFAGE DU PRESSURISEUR", lines(&["Résistances"], 7.0)),
-            ("TRANSFORMATEURS", lines(&["Principal", "Interne", "Secours"], 2.0)),
+            ("TRANSFORMATEURS DE PUISSANCE", transformers),
             ("POMPES CHIMIQUES", lines(&["Filtration", "Nettoyage"], 1.0)),
             ("RÉSERVOIRS", one("Externe").repeat(10)),
             ("POMPES HYDRAULIQUES", one("Banc").repeat(9)),

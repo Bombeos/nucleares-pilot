@@ -21,7 +21,9 @@ const MAX_GAP_S: f64 = 2.0;
 struct Sample {
     t: f64,
     power: f64,
+    /// Demande de la ville ; pendant la Demande totale, le maximum visé.
     demand: Option<f64>,
+    total_demand: bool,
 }
 
 /// Mesures gardées pour la courbe. L'horloge s'arrête avec le jeu (pause, liaison perdue).
@@ -40,17 +42,19 @@ impl Trend {
         if !report.link_ok || report.game_paused {
             return;
         }
-        self.add(elapsed.min(MAX_GAP_S), report.key.power_mw, report.key.demand_mw);
+        let k = &report.key;
+        let max = k.total_demand.and_then(|t| t.max_mw);
+        self.add(elapsed.min(MAX_GAP_S), k.power_mw, max.or(k.demand_mw), max.is_some());
     }
 
     /// Avance l'horloge de `dt` (s) et note les valeurs du moment, une fois par [`STEP_S`].
-    fn add(&mut self, dt: f64, power: Option<f64>, demand: Option<f64>) {
+    fn add(&mut self, dt: f64, power: Option<f64>, demand: Option<f64>, total_demand: bool) {
         self.clock += dt;
         let Some(power) = power.filter(|p| p.is_finite()) else { return };
         if self.samples.back().is_some_and(|s| self.clock - s.t < STEP_S - 1e-6) {
             return;
         }
-        self.samples.push_back(Sample { t: self.clock, power, demand: demand.filter(|d| d.is_finite()) });
+        self.samples.push_back(Sample { t: self.clock, power, demand: demand.filter(|d| d.is_finite()), total_demand });
         while self.samples.front().is_some_and(|s| self.clock - s.t > SPAN_S) {
             self.samples.pop_front();
         }
@@ -130,7 +134,9 @@ impl Trend {
         response.on_hover_ui_at_pointer(|ui| {
             ui.label(egui::RichText::new(when).small().color(theme::MUTED));
             ui.label(egui::RichText::new(tr!("Production  {} MW", number(Some(s.power), 1))).color(theme::IVORY));
-            ui.label(egui::RichText::new(tr!("Demande  {} MW", number(s.demand, 1))).color(theme::SOFT));
+            let demand = number(s.demand, 1);
+            let demand = if s.total_demand { tr!("Demande MAX  {demand} MW visés") } else { tr!("Demande  {} MW", demand) };
+            ui.label(egui::RichText::new(demand).color(theme::SOFT));
         });
     }
 }
@@ -161,14 +167,14 @@ mod tests {
     fn garde_dix_minutes_a_un_point_par_seconde() {
         let mut trend = Trend::default();
         for i in 0..20_000 {
-            trend.add(0.1, Some(800.0 + f64::from(i % 7)), Some(800.0));
+            trend.add(0.1, Some(800.0 + f64::from(i % 7)), Some(800.0), false);
         }
         assert!((595..=602).contains(&trend.samples.len()), "{}", trend.samples.len());
         assert!(trend.clock - trend.samples[0].t <= SPAN_S + STEP_S);
         // Valeur illisible : pas de point, et l'horloge avance.
         let (n, clock) = (trend.samples.len(), trend.clock);
-        trend.add(0.5, Some(f64::NAN), None);
-        trend.add(0.4, None, None);
+        trend.add(0.5, Some(f64::NAN), None, false);
+        trend.add(0.4, None, None, false);
         assert!(trend.samples.len() == n && trend.clock > clock);
     }
 
@@ -177,7 +183,7 @@ mod tests {
         let mut trend = Trend::default();
         assert_eq!(trend.scale(), (0.0, 100.0, 50.0));
         for power in [20.0, 21.5, 19.0] {
-            trend.add(2.0, Some(power), Some(20.0));
+            trend.add(2.0, Some(power), Some(20.0), false);
         }
         let (low, high, step) = trend.scale();
         assert!(low <= 17.0 && high >= 23.5 && low >= 0.0 && step > 0.0, "{low} {high} {step}");
@@ -185,7 +191,7 @@ mod tests {
         // Production nulle : l'échelle reste valable.
         let mut stopped = Trend::default();
         for _ in 0..3 {
-            stopped.add(2.0, Some(0.0), Some(0.0));
+            stopped.add(2.0, Some(0.0), Some(0.0), false);
         }
         let (low, high, _) = stopped.scale();
         assert!(low == 0.0 && high > 0.0);

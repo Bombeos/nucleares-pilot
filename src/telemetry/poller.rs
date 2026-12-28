@@ -47,6 +47,7 @@ use super::journal::{Journal, JournalMonitor, JournalStatus};
 use super::logbook::Logbook;
 use super::values::BatchData;
 use crate::config::Config;
+use crate::control::inventory::Inventory;
 use crate::control::plant::{ValvePanel, num, parse_resistor_banks, parse_valve_panel};
 use crate::control::wear::WearReport;
 use crate::control::{Alert, Command, ComponentBook, CoreModel, Level, Outcome, Pilot, PilotReport, Settings, Subsystem};
@@ -59,7 +60,8 @@ pub const MIN_PERIOD: Duration = Duration::from_millis(40);
 const PAUSED_PERIOD: Duration = Duration::from_millis(500);
 /// Intervalle de relecture de l'état des vannes (VALVE_PANEL_JSON, réponse volumineuse).
 const VALVE_PANEL_INTERVAL: Duration = Duration::from_secs(5);
-/// Intervalle de relecture de l'usure des composants (MAINTENANCE_REPORT_HTML), qui change lentement.
+/// Intervalle de relecture de l'usure des composants (MAINTENANCE_REPORT_HTML) et de l'inventaire
+/// (INVENTORY_HTML), qui changent lentement.
 const WEAR_INTERVAL: Duration = Duration::from_secs(30);
 /// Intervalle de relecture de l'état des bancs de résistances (RESISTOR_BANKS_JSON, petite réponse) :
 /// après une manœuvre d'un interrupteur, la carte suit en une seconde au lieu de cinq.
@@ -697,6 +699,7 @@ impl ValveReader {
                 let mut panel_asked: Option<Instant> = None;
                 let mut wear: Option<WearReport> = None;
                 let mut wear_asked: Option<Instant> = None;
+                let mut inventory: Option<Inventory> = None;
                 loop {
                     if let Some(client) = &target {
                         if panel_asked.is_none_or(|at| at.elapsed() >= VALVE_PANEL_INTERVAL) {
@@ -710,9 +713,15 @@ impl ValveReader {
                         if wear_asked.is_none_or(|at| at.elapsed() >= WEAR_INTERVAL) {
                             wear_asked = Some(Instant::now());
                             wear = client.get_text("MAINTENANCE_REPORT_HTML", None).ok().and_then(|body| WearReport::parse(&body));
+                            // Une lecture ratée garde la précédente : sans elle, la capacité des
+                            // transformateurs retomberait sur le réglage de secours.
+                            if let Some(fresh) = client.get_text("INVENTORY_HTML", None).ok().and_then(|body| Inventory::parse(&body)) {
+                                inventory = Some(fresh);
+                            }
                         }
                         if let Some(panel) = &mut panel {
                             panel.wear = wear.clone();
+                            panel.inventory = inventory.clone();
                             // Bancs de résistances : petite réponse, relue à chaque tour (une illisible
                             // est notée absente, jamais remplacée par l'ancienne).
                             panel.resistor_banks =
@@ -733,6 +742,7 @@ impl ValveReader {
                             panel_asked = None;
                             wear = None;
                             wear_asked = None;
+                            inventory = None;
                         }
                         Ok(ValveMessage::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                     }

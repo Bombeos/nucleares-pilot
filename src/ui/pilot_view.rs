@@ -104,13 +104,22 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
                  classe et les améliorations de tes bancs. Ce réglage ne sert que tant qu'aucun banc n'est branché. Classe A 90, \
                  B 120, C 250 MW, +10 % par amélioration achetée"),
             );
-            ui.label(tr!("Transformateurs installés")).on_hover_text(
-                tr!("Le jeu ne donne rien sur les transformateurs (ni nombre, ni classe) : règle-les ici à chaque achat. Sert à \
-                 estimer leur charge et à plafonner la Demande totale (0 = pas d'estimation)"),
+            ui.label(tr!("Transformateurs (secours)")).on_hover_text(
+                tr!("Le pilote lit dans l'inventaire du jeu le nombre de transformateurs et la capacité de chacun, améliorations \
+                 comprises. Ce réglage ne sert que si le jeu ne les donne pas (0 = pas d'estimation de leur charge, ni de limite \
+                 pour la Demande totale)"),
             );
-            ui.add(egui::DragValue::new(&mut g.transformer_count).range(0..=3));
+            ui.add(egui::DragValue::new(&mut g.transformer_fallback_count).range(0..=3));
             ui.end_row();
-            row(ui, tr!("Capacité d'un transformateur"), &mut g.transformer_mw, 1.0..=10_000.0, 1.0, " MW", tr!("Classe A 150, B 250, C 350 MW, +10 % par amélioration achetée"));
+            row(
+                ui,
+                tr!("Capacité d'un transformateur (secours)"),
+                &mut g.transformer_fallback_mw,
+                1.0..=10_000.0,
+                1.0,
+                " MW",
+                tr!("Classe A 150, B 250, C 350 MW, +10 % par amélioration achetée"),
+            );
             ui.label(tr!("Disjoncteurs, transformateurs"));
             ui.label(RichText::new(tr!("à manœuvrer dans le jeu : l'API ne les commande pas")).small().color(theme::MUTED));
             ui.end_row();
@@ -395,8 +404,8 @@ fn total_demand(ui: &mut egui::Ui, s: &mut Settings) {
             1.0,
             tr!(" %"),
             tr!("Puissance installée : POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW (base des primes du jeu). Chaque alternateur va \
-             au plus à ce % de couple, jamais moins de 100 % ; au-delà de 100 %, le jeu l'use plus vite. Toujours sous la \
-             capacité des transformateurs réglée sur la page du poste électrique"),
+             au plus à ce % de couple, jamais moins de 100 % ; au-delà de 100 %, le jeu l'use plus vite. C'est la limite des \
+             turbines ; celle des transformateurs, lue dans le jeu, est à part : le pilote s'arrête à la plus basse des deux"),
         );
         row(
             ui,

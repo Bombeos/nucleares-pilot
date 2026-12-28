@@ -57,6 +57,7 @@ fn handle(mut stream: TcpStream, sim: &Mutex<Sim>, log_commands: bool) -> io::Re
                 "WEBSERVER_LIST_VARIABLES" => (200, "text/plain", sim.list_variables()),
                 "VALVE_PANEL_JSON" => (200, "application/json", sim.valve_panel_json()),
                 "MAINTENANCE_REPORT_HTML" => (200, "text/html", sim.maintenance_report()),
+                "INVENTORY_HTML" => (200, "text/html", sim.inventory()),
                 "RESISTOR_BANKS_JSON" => (200, "application/json", sim.resistor_banks_json()),
                 name => match sim.values().get(name) {
                     Some(value) => (200, "text/plain", value.to_string()),

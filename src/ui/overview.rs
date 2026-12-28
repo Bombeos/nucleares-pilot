@@ -13,6 +13,7 @@ use super::widgets::{self, Bar, CARD_MARGIN, Dial, GAP, METRIC_HEIGHT, Metric, n
 use super::{cells_view, icons, theme};
 use crate::control::{
     CoreOrder, CoreProgram, KeyValues, Level, LoopState, MaintenanceTarget, Mode, Phase, PilotReport, SUBSYSTEMS, Settings, Subsystem, SubsystemReport,
+    TotalDemandGauge,
 };
 
 /// Ordre des éléments, du plus important au moins important : le cœur et la production en tête,
@@ -195,7 +196,9 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.vertical(|ui| {
                     ui.add_space(8.0);
+                    let event = k.and_then(|k| k.total_demand);
                     let (text, color) = match (power, demand) {
+                        (Some(p), _) if event.is_some() => total_demand(p, event),
                         (Some(p), Some(d)) => gap(p, d, k.and_then(|k| k.grid.absorbed_mw)),
                         _ => ("—".to_string(), theme::MUTED),
                     };
@@ -206,9 +209,18 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
                             // Le trait gris de la courbe, en guise de légende.
                             let (mark, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                             ui.painter().hline(mark.x_range(), mark.center().y, Stroke::new(1.4, theme::SOFT));
-                            ui.label(RichText::new(tr!("Demande {} MW", number(demand, 0))).size(13.0).color(theme::SOFT));
+                            let demand = if event.is_some() { tr!("Demande MAX").to_string() } else { tr!("Demande {} MW", number(demand, 0)) };
+                            ui.label(RichText::new(demand).size(13.0).color(theme::SOFT));
                         });
-                        ui.label(RichText::new(text).size(13.0).family(theme::medium()).color(color));
+                        let line = ui.label(RichText::new(text).size(13.0).family(theme::medium()).color(color));
+                        if let Some(event) = event {
+                            line.on_hover_text(tr!(
+                                "Demande totale : la ville achète tout ce que tu produis. Les turbines couplées peuvent donner {} MW, \
+                                 les transformateurs en porter {} : le pilote s'arrête à la plus basse des deux limites.",
+                                number(Some(event.turbines_mw), 0),
+                                number(event.transformers_mw, 0)
+                            ));
+                        }
                     });
                 });
             });
@@ -227,6 +239,20 @@ fn gap(power: f64, demand: f64, absorbed: Option<f64>) -> (String, Color32) {
         return (tr!("surplus {surplus:.0} MW, aux bancs"), theme::SOFT);
     }
     (gap_text(power, demand), gap_color(power, demand))
+}
+
+/// Pendant la Demande totale : le maximum visé et ce qui le fixe, à la place de l'écart à la demande
+/// habituelle. Vert une fois ce maximum presque atteint (la vanne avance par crans entiers).
+fn total_demand(power: f64, event: Option<TotalDemandGauge>) -> (String, Color32) {
+    let Some((event, max)) = event.and_then(|e| Some((e, e.max_mw?))) else {
+        return (tr!("le pilote ne pousse pas la production").to_string(), theme::AMBER);
+    };
+    let text = if event.limited_by_transformers() {
+        tr!("max {max:.0} MW (transformateurs)")
+    } else {
+        tr!("max {max:.0} MW (turbines)")
+    };
+    (text, if power >= 0.9 * max { theme::GREEN } else { theme::GOLD })
 }
 
 fn signed(x: f64) -> String {
@@ -691,7 +717,7 @@ pub fn metrics(sub: Subsystem, settings: &Settings, report: Option<&PilotReport>
                 Metric::new(tr!("Transformateurs"), number(grid.transformer_load_pct, 0), "%", tr!("≈ {} / {} MW", number(grid.to_grid_mw, 0), number(grid.transformer_capacity_mw, 0)))
                     .bar(Bar::percent(grid.transformer_load_pct))
                     .color(alarm(grid.transformer_load_pct, settings.grid.transformer_alert_pct, 80.0))
-                    .hint(tr!("Charge estimée d'après la capacité réglée sur la page du poste électrique (le jeu ne la donne pas)")),
+                    .hint(tr!("Charge estimée d'après la capacité des transformateurs lue dans le jeu : ce qu'ils peuvent porter, pas ce que les turbines peuvent produire")),
             ]
         }
         Subsystem::Boron => {
@@ -805,6 +831,19 @@ mod tests {
         assert_eq!(gap(400.0, 300.0, Some(20.0)).1, theme::RED);
         assert_eq!(gap(280.0, 300.0, Some(0.0)), ("écart -20 MW (-6.7 %)".to_string(), theme::AMBER));
         assert_eq!(gap(300.2, 300.0, Some(0.2)), ("à la demande".to_string(), theme::GREEN));
+    }
+
+    #[test]
+    fn demande_totale_montre_le_maximum_pas_l_ecart_a_la_demande() {
+        // Partie de l'auteur du 28/12 : 148 MW pour 37 MW de demande habituelle, « écart +299 % » en rouge.
+        let mut event = TotalDemandGauge { max_mw: Some(150.3), turbines_mw: 400.0, transformers_mw: Some(150.3) };
+        assert_eq!(total_demand(148.0, Some(event)), ("max 150 MW (transformateurs)".to_string(), theme::GREEN));
+        assert_eq!(total_demand(90.0, Some(event)).1, theme::GOLD);
+        event.transformers_mw = Some(1050.0);
+        event.max_mw = Some(400.0);
+        assert_eq!(total_demand(395.0, Some(event)), ("max 400 MW (turbines)".to_string(), theme::GREEN));
+        event.max_mw = None;
+        assert_eq!(total_demand(38.0, Some(event)).0, "le pilote ne pousse pas la production");
     }
 
     #[test]

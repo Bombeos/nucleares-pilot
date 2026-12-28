@@ -109,6 +109,7 @@
 use std::collections::VecDeque;
 
 use crate::lang::{Joined, Text, text};
+use super::grid::{TRANSFORMER_DAMAGE_PCT, is_transformer_overload_alarm};
 use super::phase::{Phase, PhaseInfo};
 use super::plant::{LOOPS, Plant};
 use super::reactor::CoreProgram;
@@ -341,6 +342,9 @@ const TD_ALARM_MARGIN_C: f64 = 10.0;
 /// Montée suspendue si la pression d'un GV en charge passe à moins de ça (bar) au-dessus du seuil
 /// « admission bloquée », production réduite en dessous.
 const TD_GV_MARGIN_BAR: f64 = 5.0;
+/// Marge (% de la puissance des alternateurs couplés) au-dessus du plafond appris de l'alarme des
+/// transformateurs : au-delà, la production est encore en train de baisser, l'alarme ne dit rien de neuf.
+const TD_CEILING_MARGIN_PCT: f64 = 2.0;
 /// Fin de l'événement : la production redescend à cette vitesse (% de la puissance des alternateurs
 /// couplés par seconde, soit 8 MW/s pour un alternateur de 400 MW), car le jeu renvoie aussitôt le
 /// surplus aux bancs de résistances (et à la ville ce qu'ils ne prennent pas).
@@ -506,6 +510,9 @@ struct TotalDemand {
     forced_normal: DriftWatch,
     /// Consigne de production de la centrale pendant l'événement (MW), en rampe.
     sp: Option<f64>,
+    /// Plafond appris de l'alarme « transformateurs surchargés » du jeu, jusqu'à la fin de l'événement.
+    ceiling: Option<TransformerCeiling>,
+    gauge: Option<TotalDemandGauge>,
     /// Fin de l'événement (ou du mode forcé) : baisse rapide jusqu'à la visée habituelle.
     unwinding: bool,
     unwinding_since: f64,
@@ -513,7 +520,58 @@ struct TotalDemand {
     note: Option<(Text, f64, Level)>,
 }
 
+/// Le jeu a allumé son alarme : les transformateurs portaient plus de 120 % de leur capacité, qui est
+/// donc plus basse que ce que le pilote croyait (levier baissé, construction, réglage de secours faux…).
+#[derive(Debug, Clone, Copy)]
+struct TransformerCeiling {
+    /// Puissance vers le réseau à ne pas dépasser (MW).
+    mw: f64,
+    /// Dernier instant où la production dépassait encore ce plafond.
+    since: f64,
+    /// Capacité des transformateurs à ce moment (MW) : si elle augmente, le plafond ne vaut plus.
+    capacity: Option<f64>,
+}
+
+/// Événement « Demande totale » repéré en cours, pour l'écran : la ville prend tout ce que la centrale
+/// produit, sa demande habituelle ne veut plus rien dire.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TotalDemandGauge {
+    /// Production la plus haute que le pilote vise (MW) ; `None` s'il ne la pousse pas (mode Non,
+    /// turbines sur OFF, cœur pas en puissance).
+    pub max_mw: Option<f64>,
+    /// Ce que donnent les turbines couplées (MW), dans la limite réglée.
+    pub turbines_mw: f64,
+    /// Production que les transformateurs peuvent porter (MW).
+    pub transformers_mw: Option<f64>,
+}
+
+impl TotalDemandGauge {
+    /// Le maximum vient des transformateurs, et pas des turbines.
+    pub fn limited_by_transformers(&self) -> bool {
+        self.transformers_mw.is_some_and(|mw| mw < self.turbines_mw)
+    }
+}
+
 impl TotalDemand {
+    /// Suit l'alarme de surcharge des transformateurs. `to_grid` : puissance vers le réseau (MW) ;
+    /// `margin` : écart toléré au-dessus du plafond (MW).
+    fn watch_transformers(&mut self, overloaded: bool, to_grid: f64, margin: f64, capacity: Option<f64>, clock: f64) {
+        if self.ceiling.is_some_and(|c| capacity.unwrap_or(0.0) > c.capacity.unwrap_or(0.0) + 1.0) {
+            self.ceiling = None;
+        }
+        if let Some(c) = &mut self.ceiling
+            && to_grid > c.mw + margin
+        {
+            c.since = clock;
+        }
+        // Le jeu mesure la charge avec du retard : tant que la baisse n'a pas pu se voir, l'alarme encore
+        // allumée ne prouve pas que le plafond est trop haut.
+        if overloaded && self.ceiling.is_none_or(|c| clock - c.since >= TD_LAG_S) {
+            let mw = to_grid.max(0.0) / (TRANSFORMER_DAMAGE_PCT / 100.0);
+            self.ceiling = Some(TransformerCeiling { mw, since: clock, capacity });
+        }
+    }
+
     /// Met à jour le repérage avec ce que dit la dérivation à ce cycle.
     fn observe(&mut self, sign: &EventSign, clock: f64) {
         match sign {
@@ -974,6 +1032,11 @@ impl TurbineLoop {
         self.total.sp
     }
 
+    /// Événement en cours et maximum visé, pour l'écran ; `None` hors événement.
+    pub fn total_demand_gauge(&self) -> Option<TotalDemandGauge> {
+        self.total.gauge
+    }
+
     pub fn step(&mut self, ctx: &mut Ctx, active: bool, phase: &PhaseInfo, core: Option<CoreProgram>) -> SubsystemReport {
         let settings = ctx.settings;
         let s = &settings.turbine;
@@ -1056,13 +1119,22 @@ impl TurbineLoop {
         let td_torque_cap = s.total_demand_limit_pct.max(100.0);
         // Montée de la Demande totale (MW/s) : en % des alternateurs couplés (1 MW/s pour 400 MW au réglage d'origine).
         let td_rise_mw_s = s.total_demand_rise_pct_s / 100.0 * fleet_mw;
-        // Transformateurs (réglés sur la carte du transformateur) : le jeu les abîme au-delà de 120 % ; la
-        // consommation de la centrale ne passe pas par eux.
-        let transfo_cap = {
-            let g = &settings.grid;
-            (g.transformer_count > 0 && g.transformer_mw > 0.0)
-                .then(|| g.transformer_count as f64 * g.transformer_mw * g.transformer_alert_pct.clamp_safe(10.0, 100.0) / 100.0 + consumption)
-        };
+        // Transformateurs (lus dans le jeu) : il les abîme au-delà de 120 % ; la consommation de la centrale
+        // ne passe pas par eux. Si son alarme s'allume quand même, elle a raison contre le calcul.
+        if td_on {
+            let overloaded = p.game_alarms.iter().any(|alarm| is_transformer_overload_alarm(alarm));
+            let margin = TD_CEILING_MARGIN_PCT / 100.0 * fleet_mw;
+            self.total.watch_transformers(overloaded, power.unwrap_or(0.0) - consumption, margin, cap.transformers_mw(), clock);
+        } else {
+            self.total.ceiling = None;
+        }
+        let transfo_cap = cap
+            .transformers_mw()
+            .map(|mw| mw * settings.grid.transformer_alert_pct.clamp_safe(10.0, 100.0) / 100.0)
+            .into_iter()
+            .chain(self.total.ceiling.map(|c| c.mw))
+            .reduce(f64::min)
+            .map(|mw| mw + consumption);
         let installed_limit = installed.map(|m| m * s.total_demand_limit_pct / 100.0);
         let td_limit = installed_limit.unwrap_or(f64::INFINITY).min(transfo_cap.unwrap_or(f64::INFINITY));
         let loaded_now: Vec<usize> =
@@ -1077,6 +1149,14 @@ impl TurbineLoop {
                 .iter()
                 .map(|&i| self.units[i].total_demand_cap(p.loops[i].rpm.unwrap_or(0.0), s.sync_rpm, td_torque_cap))
                 .sum::<f64>();
+        // Les deux limites, à part : les turbines couplées (au réglage près) et les transformateurs.
+        let turbines_mw = achievable.min(installed_limit.unwrap_or(f64::INFINITY));
+        let by_transformers = transfo_cap.is_some_and(|mw| mw < turbines_mw);
+        self.total.gauge = self.total.seen.then(|| {
+            let max = turbines_mw.min(transfo_cap.unwrap_or(f64::INFINITY)).max(base_total.unwrap_or(0.0));
+            let max_mw = (td_on && !loaded_now.is_empty()).then_some(max);
+            TotalDemandGauge { max_mw, turbines_mw, transformers_mw: transfo_cap }
+        });
         // Ce qui suspend la montée (hold) ou fait baisser la production (back).
         let mut td_hold: Vec<Text> = Vec::new();
         let mut td_back: Vec<Text> = Vec::new();
@@ -1271,8 +1351,29 @@ impl TurbineLoop {
             ctx.alerts.push(super::Alert {
                 level: Level::Info,
                 subsystem: Subsystem::Turbine,
+                message: if by_transformers {
+                    text!(
+                        "Demande totale en cours : production poussée vers {td_limit:.0} MW, le maximum des transformateurs (les \
+                         turbines couplées pourraient donner {turbines_mw:.0} MW)"
+                    )
+                } else {
+                    text!(
+                        "Demande totale en cours : production poussée vers {td_limit:.0} MW (visée {sp:.0} MW), réglable sur la carte des turbines"
+                    )
+                },
+            });
+        }
+        // Pas si la ville demande déjà plus : la production suit alors la demande (voir l'alerte du poste).
+        if let Some(ceiling) = self.total.ceiling
+            && ceiling.mw + consumption > base_total.unwrap_or(0.0)
+        {
+            ctx.alerts.push(super::Alert {
+                level: Level::Warning,
+                subsystem: Subsystem::Turbine,
                 message: text!(
-                    "Demande totale en cours : production poussée vers {td_limit:.0} MW (visée {sp:.0} MW), réglable sur la carte des turbines"
+                    "Alarme de surcharge des transformateurs pendant la Demande totale : production limitée à {:.0} MW vers le \
+                     réseau. Un transformateur est peut-être débranché, en construction ou abîmé",
+                    ceiling.mw
                 ),
             });
         }
@@ -2321,7 +2422,13 @@ impl TurbineLoop {
             ctx.alerts.push(super::Alert {
                 level: Level::Info,
                 subsystem: Subsystem::Turbine,
-                message: if td_on {
+                message: if td_on && by_transformers {
+                    text!(
+                        "Contournement ouvert à {dump_open:.0} % pendant la Demande totale : les transformateurs sont à leur \
+                         maximum, le reste de la vapeur part au condenseur (un transformateur de plus, ou amélioré, \
+                         laisserait produire davantage)"
+                    )
+                } else if td_on {
                     text!(
                         "Contournement ouvert à {dump_open:.0} % pendant la Demande totale : les turbines couplées sont à \
                          leur maximum, le reste de la vapeur part au condenseur (une turbine de plus en produirait davantage)"

@@ -780,8 +780,8 @@ pub struct TurbineSettings {
     /// Pendant l'événement, production visée au plus à ce pourcentage de la puissance installée
     /// (POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW, la base des primes du jeu), et chaque alternateur au plus
     /// à ce pourcentage de couple, jamais moins de 100 % (au-delà de 100 % de couple, le jeu use
-    /// l'alternateur plus vite, en proportion). Toujours sous la capacité des transformateurs réglée
-    /// sur la carte du transformateur.
+    /// l'alternateur plus vite, en proportion). Toujours sous la capacité des transformateurs, lue dans
+    /// le jeu.
     pub total_demand_limit_pct: f64,
     /// Montée de la production pendant l'événement, en % de la puissance des alternateurs couplés par
     /// seconde (0,25 %/s = 1 MW/s pour un alternateur de 400 MW, 3 MW/s pour trois) ; la baisse à la fin
@@ -1129,8 +1129,9 @@ impl ComponentSettings {
 }
 
 /// Poste électrique : bancs de résistances et transformateurs. Le jeu donne la capacité branchée des
-/// bancs, ce qu'ils absorbent et l'état de chaque banc, mais pas leur capacité nominale ni rien des
-/// transformateurs : ces valeurs-là sont des réglages, pour afficher le maximum et estimer la charge.
+/// bancs, ce qu'ils absorbent et l'état de chaque banc ; la capacité nominale des bancs et des
+/// transformateurs est lue dans son inventaire ([`super::inventory`]). Les capacités réglées ici ne
+/// servent qu'en secours, tant que le jeu ne les a pas données.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GridSettings {
@@ -1144,10 +1145,12 @@ pub struct GridSettings {
     pub rearm_attempts: u32,
     /// Alerte si les bancs absorbent plus que ce pourcentage de leur capacité branchée pendant 20 s.
     pub load_alert_pct: f64,
-    /// Transformateurs installés (0 : pas d'estimation de leur charge).
-    pub transformer_count: u32,
-    /// Capacité d'un transformateur (MW) : classe A 150, B 250, C 350, +10 % par amélioration.
-    pub transformer_mw: f64,
+    /// Transformateurs installés, en secours (0 : ni estimation de leur charge, ni limite). D'origine, le
+    /// transformateur du début d'une partie. Remplace `transformer_count` et `transformer_mw`, qui ne
+    /// sont plus lus : leur valeur d'origine (3 × 350 MW) laissait surcharger une petite centrale.
+    pub transformer_fallback_count: u32,
+    /// Capacité d'un transformateur (MW), en secours : classe A 150, B 250, C 350, +10 % par amélioration.
+    pub transformer_fallback_mw: f64,
     /// Alerte si la charge estimée des transformateurs dépasse ce pourcentage pendant 30 s (le jeu
     /// les abîme au-delà de 120 %).
     pub transformer_alert_pct: f64,
@@ -1161,8 +1164,8 @@ impl Default for GridSettings {
             rearm_after_s: 10.0,
             rearm_attempts: 2,
             load_alert_pct: 90.0,
-            transformer_count: 3,
-            transformer_mw: 350.0,
+            transformer_fallback_count: 1,
+            transformer_fallback_mw: 150.0,
             transformer_alert_pct: 100.0,
         }
     }
@@ -1377,8 +1380,9 @@ impl Settings {
         g.rearm_after_s = if g.rearm_after_s.is_finite() { g.rearm_after_s.clamp(2.0, 600.0) } else { 10.0 };
         g.rearm_attempts = g.rearm_attempts.min(10);
         g.load_alert_pct = if g.load_alert_pct.is_finite() { g.load_alert_pct.clamp(10.0, 200.0) } else { 90.0 };
-        g.transformer_count = g.transformer_count.min(3);
-        g.transformer_mw = if g.transformer_mw.is_finite() { g.transformer_mw.clamp(1.0, 10_000.0) } else { 350.0 };
+        g.transformer_fallback_count = g.transformer_fallback_count.min(3);
+        g.transformer_fallback_mw =
+            if g.transformer_fallback_mw.is_finite() { g.transformer_fallback_mw.clamp(1.0, 10_000.0) } else { 150.0 };
         g.transformer_alert_pct = if g.transformer_alert_pct.is_finite() { g.transformer_alert_pct.clamp(10.0, 200.0) } else { 100.0 };
         let k = &mut self.components;
         for a in [&mut k.sg_pumps, &mut k.turbines, &mut k.primary_pumps, &mut k.dosing, &mut k.filter] {
