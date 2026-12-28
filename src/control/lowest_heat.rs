@@ -25,7 +25,7 @@ const DROP: f64 = 0.15;
 const DROP_S: f64 = 1.5;
 /// Marge gardée au-dessus de la limite (CORE_FACTOR), et la même pendant que le bore change : une dose de
 /// 20 ppm retire 0,04 de chaleur, le temps que les barres la rattrapent.
-const MARGIN: f64 = 0.04;
+const MARGIN: f64 = 0.05;
 const MARGIN_BORON: f64 = 0.12;
 /// Vitesses (CORE_FACTOR par s de jeu) : recherche de la limite, retour vers une limite connue, remontée.
 const SEEK_RATE: f64 = 0.002;
@@ -45,11 +45,13 @@ const AGAIN_MIN_S: f64 = 1200.0;
 const AGAIN_RAISED_S: f64 = 600.0;
 const AGAIN_MAX_S: f64 = 4800.0;
 const SAME_EDGE: f64 = 0.03;
-/// Le bore change s'il a bougé de plus que cela (ppm) depuis moins de [`BORON_CALM_S`] (s de jeu).
+/// Le bore change s'il a bougé de plus que cela (ppm) depuis moins de [`BORON_CALM_S`] (s de jeu) : plus
+/// que l'attente entre deux doses, sinon les barres rentreraient et ressortiraient à chacune.
 const BORON_MOVED: f64 = 3.0;
-const BORON_CALM_S: f64 = 60.0;
-/// Barres immobiles depuis tout ce temps (s de jeu) : la chaleur lue est bien celle de leur position.
-const SETTLED_S: f64 = 2.0;
+const BORON_CALM_S: f64 = 150.0;
+/// Au-dessus de sa plage, la température garde cette marge (°C) avant que le PID ne reprenne : quelques
+/// dixièmes de trop se règlent en baissant doucement la chaleur, sans à-coup des barres.
+const TOO_HOT: f64 = 0.7;
 
 /// Ce que la recherche lit à chaque cycle.
 #[derive(Debug, Clone, Copy)]
@@ -64,6 +66,8 @@ pub struct Reading {
     pub asked: f64,
     /// Position des barres (% d'extraction).
     pub extraction: f64,
+    /// Les barres sont arrivées où elles devaient, et la chaleur lue est bien celle de leur position.
+    pub settled: bool,
     pub ppm: f64,
 }
 
@@ -83,15 +87,14 @@ pub struct LowestHeat {
     wait: f64,
     /// Dernière remontée : heure et hauteur.
     raised: Option<(f64, f64)>,
-    /// Le PID réchauffe le cœur jusqu'à sa plage.
+    /// Le PID réchauffe le cœur jusqu'à sa plage, ou le refroidit.
     warming: bool,
+    cooling: bool,
     /// Bore de référence (ppm) et dernière fois qu'il a changé (horloge du pilote).
     boron: Option<f64>,
     boron_moved: Option<f64>,
     /// Dernière chaleur lue avec des barres immobiles : position (% d'extraction) et CORE_FACTOR.
     settled: Option<(f64, f64)>,
-    still: DriftWatch,
-    last_extraction: Option<f64>,
 }
 
 impl LowestHeat {
@@ -125,7 +128,12 @@ impl LowestHeat {
         } else if r.temp >= r.setpoint - r.above {
             self.warming = false;
         }
-        if self.warming || r.temp > r.setpoint + r.above {
+        if r.temp > r.setpoint + r.above + TOO_HOT {
+            self.cooling = true;
+        } else if r.temp <= r.setpoint + r.above {
+            self.cooling = false;
+        }
+        if self.warming || self.cooling {
             self.pause();
             return None;
         }
@@ -187,8 +195,8 @@ impl LowestHeat {
         Some(held - bias)
     }
 
-    /// Suit le bore, et la chaleur lue quand les barres sont immobiles (elle suit leur mouvement avec un
-    /// cycle de retard).
+    /// Suit le bore, et la chaleur lue quand les barres sont arrivées : le jeu montre la nouvelle chaleur
+    /// avant la nouvelle position, et comparer les deux entre-temps fausserait l'écart du modèle.
     fn watch(&mut self, r: &Reading, clock: f64) {
         match self.boron {
             Some(ppm) if (r.ppm - ppm).abs() < BORON_MOVED => {}
@@ -198,9 +206,7 @@ impl LowestHeat {
             }
             None => self.boron = Some(r.ppm),
         }
-        let still = self.last_extraction.is_some_and(|x| (x - r.extraction).abs() < 0.01);
-        self.last_extraction = Some(r.extraction);
-        if self.still.check(still, clock, SETTLED_S) {
+        if r.settled {
             self.settled = Some((r.extraction, r.factor));
         }
     }
@@ -230,7 +236,7 @@ mod tests {
     }
 
     fn reading(core: &Core, factor: f64, ppm: f64) -> Reading {
-        Reading { temp: core.temp, setpoint: 350.0, above: 0.3, factor, asked: factor, extraction: factor, ppm }
+        Reading { temp: core.temp, setpoint: 350.0, above: 0.3, factor, asked: factor, extraction: factor, settled: true, ppm }
     }
 
     /// Fait tourner la recherche `seconds` secondes ; la chaleur demandée est servie au cycle suivant.
@@ -292,7 +298,7 @@ mod tests {
             factor = saver.step(reading(&core, factor, 1500.0 + f64::from(i)), |x| x, 0.8, clock).unwrap();
         }
         assert!((factor - edge - MARGIN_BORON).abs() < 1e-6, "{factor:.3} pour une limite à {edge:.3}");
-        hold(&mut core, &mut saver, &mut factor, &mut clock, 120.0);
+        hold(&mut core, &mut saver, &mut factor, &mut clock, 210.0);
         assert!((factor - calm).abs() < 0.03, "{factor:.3} pour {calm:.3}");
     }
 
@@ -300,8 +306,10 @@ mod tests {
     fn hors_de_la_plage_le_pid_a_la_main() {
         let core = |temp| Core { temp, steam: 0.2 };
         let mut saver = LowestHeat::default();
-        assert_eq!(saver.step(reading(&core(350.4), 3.6, 0.0), |x| x, 0.8, 0.8), None, "trop chaud");
+        assert_eq!(saver.step(reading(&core(351.1), 3.6, 0.0), |x| x, 0.8, 0.8), None, "trop chaud");
+        assert_eq!(saver.step(reading(&core(350.6), 3.6, 0.0), |x| x, 0.8, 0.8), None, "le PID finit de refroidir");
         assert!(saver.step(reading(&core(350.2), 3.6, 0.0), |x| x, 0.8, 1.6).is_some());
+        assert!(saver.step(reading(&core(350.6), 3.6, 0.0), |x| x, 0.8, 1.6).is_some(), "un peu trop chaud : il baisse doucement");
         assert_eq!(saver.step(reading(&core(348.4), 3.6, 0.0), |x| x, 0.8, 2.4), None, "trop froid");
         assert_eq!(saver.step(reading(&core(349.0), 3.6, 0.0), |x| x, 0.8, 3.2), None, "le PID finit de réchauffer");
         assert!(saver.step(reading(&core(349.8), 3.6, 0.0), |x| x, 0.8, 4.0).is_some());

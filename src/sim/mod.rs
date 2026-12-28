@@ -679,6 +679,8 @@ pub struct Sim {
     /// Chaleur et température comme dans le jeu ([`Sim::with_game_heat`]) : température au début du cycle en
     /// cours, et ce qu'il en reste (s).
     steady: Option<(f64, f64)>,
+    /// Lectures en retard, comme dans le jeu ([`Sim::with_game_readings`]).
+    readings: Option<Readings>,
     /// Minute de jeu de la dernière dose de bore, pendant une injection.
     dose_minute: Option<f64>,
     /// Interrupteur de l'alimentation externe, manœuvré par le joueur seulement (comme le jeu).
@@ -710,6 +712,19 @@ pub struct Sim {
     /// Usure (%) du cœur, des turbines et de la pompe à vide dans le rapport d'entretien.
     pub wear: [f64; 3],
 }
+
+/// Ce que l'API montre avec retard (journaux de l'auteur du 28/12/2026, vitesse ×4) : la chaleur suit un
+/// ordre des barres en 1 à 1,6 s de jeu, mais leur position se lit jusqu'à 5 s après. Et une lecture de temps en temps tombe au milieu du calcul de la température,
+/// [`BLIP`] °C trop haut.
+#[derive(Debug, Clone)]
+struct Readings {
+    banks: [Option<f64>; FUEL_BAYS],
+    refresh_s: f64,
+    refresh_at: f64,
+    blip: bool,
+}
+const BLIP: f64 = 0.28;
+const BLIP_EVERY_S: f64 = 18.0;
 
 impl Default for Sim {
     fn default() -> Self {
@@ -821,6 +836,7 @@ impl Sim {
             rate_filtered: 0.0,
             game_cooling: None,
             steady: None,
+            readings: None,
             dose_minute: None,
             external_supply: true,
             blackout_s: 0.0,
@@ -920,6 +936,13 @@ impl Sim {
     pub fn with_game_heat(mut self) -> Self {
         self.gc.mw_per_factor = GAME_MW_PER_FACTOR;
         self.steady = Some((self.core_temp, self.gc.cycle_s));
+        self
+    }
+
+    /// Position des barres et température lues comme dans le jeu (voir [`Readings`]) : la position est relue
+    /// toutes les `refresh_s` secondes de jeu, 4 au plus à vitesse ×4.
+    pub fn with_game_readings(mut self, refresh_s: f64) -> Self {
+        self.readings = Some(Readings { banks: self.banks_pos(), refresh_s, refresh_at: self.time, blip: false });
         self
     }
 
@@ -1166,6 +1189,14 @@ impl Sim {
             banks.step(decoupled + surplus, dt);
         }
         self.show_banks(decoupled);
+        let (now, banks) = (self.time, self.banks_pos());
+        if let Some(r) = &mut self.readings {
+            if now >= r.refresh_at {
+                r.banks = banks;
+                r.refresh_at += r.refresh_s;
+            }
+            r.blip = now % BLIP_EVERY_S < dt;
+        }
     }
 
     /// Puissance absorbée annoncée par l'API, comme dans le jeu : relue toutes les [`BANKS_REFRESH_S`],
@@ -1533,7 +1564,8 @@ impl Sim {
         let mut n = |name: &str, x: f64| {
             v.insert(name.to_string(), Value::Number(x));
         };
-        n("CORE_TEMP", self.core_temp);
+        let blip = self.readings.as_ref().is_some_and(|r| r.blip);
+        n("CORE_TEMP", self.core_temp + if blip { BLIP } else { 0.0 });
         if let Some(banks) = &self.banks {
             n("RES_ABSORPTION_CAPACITY_MW", self.resistor_capacity_mw.unwrap_or_else(|| banks.capacity()));
             n("RES_EFFECTIVELY_DERIVED_ENERGY_MW", banks.shown_mw);
@@ -1552,7 +1584,7 @@ impl Sim {
         n("CORE_PRESSURE_MAX", 320.0);
         n("COOLANT_CORE_VESSEL_TEMPERATURE", self.core_temp);
         // Comme le jeu : la moyenne de toutes les barres, puis chaque banc.
-        let banks = self.banks_pos();
+        let banks = self.readings.as_ref().map_or_else(|| self.banks_pos(), |r| r.banks);
         let installed = banks.iter().flatten().count();
         n("RODS_POS_ACTUAL", banks.iter().flatten().sum::<f64>() / installed as f64);
         n("RODS_QUANTITY", 8.0 * installed as f64);

@@ -133,3 +133,85 @@ fn dose_avant_l_allumage_puis_demarrage() {
         }
     });
 }
+
+/// Mouvements des barres en vitesse accélérée.
+#[derive(Debug, Clone, Copy)]
+struct Clicks {
+    /// Ordres par minute réelle à ×4 (240 s de jeu), et course totale (%).
+    per_min: f64,
+    travel: f64,
+    low: f64,
+    high: f64,
+    factor: f64,
+    peaks: u32,
+}
+
+/// La partie du 28/12 au soir pendant deux heures et demie de jeu (≈ 5 min réelles à ×4), lue tous les
+/// `dt` s de jeu.
+fn clicks(name: &str, dt: f64, tune: impl Fn(&mut Sim, &mut Settings)) -> Clicks {
+    let (mut sim, mut settings, mut pilot) = partie_28_12(1554.0, 66.0, 64.0);
+    tune(&mut sim, &mut settings);
+    run(&mut sim, &mut pilot, &settings, 300.0, dt, |_, _| {});
+    let (mut orders, mut last, start) = (0u32, sim.rods_ordered, sim.time);
+    let mut c = Clicks { per_min: 0.0, travel: 0.0, low: f64::MAX, high: f64::MIN, factor: 0.0, peaks: 0 };
+    run(&mut sim, &mut pilot, &settings, 2.5 * HOUR, dt, |sim, _| {
+        if (sim.rods_ordered - last).abs() > 1e-6 {
+            orders += 1;
+            c.travel += (sim.rods_ordered - last).abs();
+            last = sim.rods_ordered;
+        }
+        (c.low, c.high) = (c.low.min(sim.core_temp), c.high.max(sim.core_temp));
+    });
+    c.per_min = f64::from(orders) / ((sim.time - start) / 240.0);
+    (c.factor, c.peaks) = (sim.gc.factor, sim.gc.peaks);
+    eprintln!("{name} : {c:.2?}, bore {:.0} ppm, insertion {:.1} %", sim.boron_ppm, sim.rods_pos);
+    c
+}
+
+#[test]
+fn barres_calmes_avec_les_lectures_du_jeu() {
+    // Le défaut signalé le 28/12 au soir : 38 mouvements par minute ici, 33 dans la vraie partie. Le jeu
+    // montre la chaleur avant la position des barres, et parfois une température 0,3 °C trop haute.
+    std::thread::scope(|scope| {
+        // Pas de lecture (s de jeu) et retard de la position : ×1, ×4, et plus vite encore.
+        for (speed, dt, refresh) in [("×1", 0.4, 2.0), ("×4", 0.65, 4.0), ("plus vite", 1.3, 11.0)] {
+            for lowest in [true, false] {
+                for above in [0.0, 0.36] {
+                    scope.spawn(move || {
+                        let c = clicks(&format!("{speed}, chaleur au plus juste {lowest}, départ +{above} °C"), dt, |sim, s| {
+                            sim.set_core_temp(s.rods.target_temp + above);
+                            *sim = std::mem::take(sim).with_game_heat().with_game_readings(refresh);
+                            s.rods.lowest_heat = lowest;
+                        });
+                        assert!(c.per_min <= 2.0 && c.travel < 10.0, "{speed} : les barres claquent, {c:?}");
+                        assert!(c.low > 301.0 && c.high < 304.5, "{speed} : {c:?}");
+                        assert!(c.peaks == 0 && (!lowest || c.factor < 3.6), "{speed} : {c:?}");
+                    });
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn barres_calmes_quand_le_bore_et_la_demande_changent() {
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let c = clicks("bore qui monte", 0.65, |sim, _| {
+                *sim = std::mem::take(sim).with_game_readings(4.0);
+                sim.boron_ppm = 1300.0;
+                let chem = sim.gc.chemistry(1300.0, 64.0);
+                sim.set_all_rods(88.0 - 3.65 / 1.04 / chem);
+            });
+            // Un mouvement par dose de bore, pas d'aller-retour.
+            assert!(c.per_min <= 4.0 && c.low > 301.0 && c.high < 304.5 && c.peaks == 0, "{c:?}");
+        });
+        scope.spawn(|| {
+            let c = clicks("demande qui change", 0.65, |sim, _| {
+                *sim = std::mem::take(sim).with_game_readings(4.0);
+                sim.demand_profile = vec![(0.0, 150.0), (500.0, 350.0), (900.0, 60.0), (1300.0, 150.0)];
+            });
+            assert!(c.per_min <= 6.0 && c.low > 299.0 && c.high < 306.0 && c.peaks == 0, "{c:?}");
+        });
+    });
+}

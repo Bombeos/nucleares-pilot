@@ -61,9 +61,11 @@
 //! Toutes les positions sont exprimées en % d'extraction (0 = barres enfoncées à fond). Dans le
 //! jeu, 100 % = barres enfoncées : 40 % d'extraction = 60 % d'insertion affichée par le jeu.
 
+use std::collections::VecDeque;
+
 use crate::lang::{Joined, Text, text};
 use super::cells;
-use super::core_model::{Chemistry, CoreView};
+use super::core_model::{Chemistry, CoreView, READING_LAG_S};
 use super::lowest_heat::{self, LowestHeat};
 use super::phase::{Phase, PhaseInfo, SHUTDOWN_EXTRACTION};
 use super::plant::{FUEL_BAYS, Plant, pump_running};
@@ -266,6 +268,12 @@ pub struct RodsLoop {
     hold_lit: bool,
     /// Maintien : la chaleur la plus basse qui tient la température.
     lowest: LowestHeat,
+    /// Maintien : température des dernières lectures (heure, °C), et barres arrivées où le dernier ordre
+    /// les envoie.
+    temps: VecDeque<(f64, f64)>,
+    arrived: DriftWatch,
+    /// Pour l'ordre de ce cycle, si la température est tenue : l'effet du précédent est visible.
+    calm: Option<bool>,
     /// Numéro du dernier ordre du joueur déjà traité.
     last_request: u64,
     /// Phase vue au cycle précédent (pour repérer un arrêt imprévu).
@@ -302,6 +310,9 @@ impl Default for RodsLoop {
             realign: false,
             hold_lit: true,
             lowest: LowestHeat::default(),
+            temps: VecDeque::new(),
+            arrived: DriftWatch::default(),
+            calm: None,
             last_request: 0,
             last_phase: Phase::Unknown,
             drift: DriftWatch::default(),
@@ -925,7 +936,11 @@ impl RodsLoop {
     ///
     /// Une sortie est de plus plafonnée à `max_up` (%) par mouvement : pas de pic de puissance.
     /// `steepness` : sensibilité des barres, en nombre de fois celle d'un cœur à une cellule.
+    ///
+    /// Température tenue (`calm`) : les barres attendent d'avoir vu l'effet de l'ordre précédent, et rien ne
+    /// presse assez pour passer outre.
     fn rod_order(&mut self, want: f64, s: &RodsSettings, deadband: f64, clock: f64, max_up: f64, steepness: f64) -> f64 {
+        let calm = self.calm.take();
         let Some(last) = self.last_cmd else {
             self.last_cmd = Some(want);
             self.moved_at = Some(clock);
@@ -935,8 +950,10 @@ impl RodsLoop {
         let reverse = self.moved_dir * delta < 0.0;
         // (Pas de pénalité en montée en température : la chaleur demandée y varie lentement, et il
         // faut pouvoir la réduire à temps en arrivant à la cible.)
-        let band = if reverse && self.step != Step::HeatUp { REVERSE_BAND * deadband } else { deadband };
-        if delta.abs() < band.max(1e-6) {
+        // (Ni pour ressortir quand la température tenue commence à céder.)
+        let free = self.step == Step::HeatUp || (calm.is_some() && delta > 0.0);
+        let band = if reverse && !free { REVERSE_BAND * deadband } else { deadband };
+        if delta.abs() < band.max(1e-6) || calm == Some(false) {
             return last;
         }
         let firm_insertion = delta <= -(5.0 * deadband).max(0.5 / steepness);
@@ -956,6 +973,28 @@ impl RodsLoop {
         want
     }
 
+    /// Température confirmée : une lecture tombe parfois au milieu du calcul du jeu, 0,3 °C trop haut. Une
+    /// hausse compte dès qu'elle dure [`CONFIRM_S`], ou tout de suite si elle est franche ; une baisse, toujours.
+    fn confirmed_temp(&mut self, temp: f64, clock: f64) -> f64 {
+        self.temps.push_back((clock, temp));
+        // (La plus récente des lectures assez vieilles reste : il y en a toujours une d'avant.)
+        while self.temps.get(1).is_some_and(|(at, _)| clock - at >= CONFIRM_S) {
+            self.temps.pop_front();
+        }
+        let low = self.temps.iter().map(|(_, t)| *t).fold(temp, f64::min);
+        if temp - low > CONFIRM_MAX { temp } else { low }
+    }
+
+    /// Les barres sont où le dernier ordre les envoie, depuis assez longtemps pour que la chaleur lue soit
+    /// celle de cette position. Des barres qui n'arrivent pas (banc bloqué) ne retiennent pas la conduite.
+    fn rods_settled(&mut self, ext: f64, speed: f64, clock: f64) -> bool {
+        let there = self.last_cmd.is_none_or(|cmd| (cmd - ext).abs() <= ARRIVED);
+        let lag = READING_LAG_S * speed.max(1.0);
+        let arrived = self.arrived.check(there, clock, FISSION_CYCLE_S);
+        let since = self.moved_at.map_or(f64::INFINITY, |t| clock - t);
+        since >= ORDER_SEEN_S.max(lag) && (arrived || since >= STUCK_LAGS * ORDER_SEEN_S.max(lag))
+    }
+
     /// Température tenue par le PID ; la consigne suit une rampe (chauffe, baisse ou changement de
     /// cible) qui attend le cœur s'il ne suit pas. La sortie du PID est la chaleur demandée au cœur
     /// (CORE_FACTOR), que le modèle traduit en position des barres.
@@ -966,6 +1005,8 @@ impl RodsLoop {
         let core = ctx.core;
         let inserted_100 = settings.commands.rods_100_is_inserted;
         let clock = ctx.clock;
+        let temp = if self.step == Step::Regulate { self.confirmed_temp(temp, clock) } else { temp };
+        let settled = self.rods_settled(ext, p.sim_speed.unwrap_or(1.0), clock);
         let heatup_rate = settings.startup().heatup_rate;
         let (target, rate_up, rate_down) = match self.step {
             Step::HeatUp => (s.target_temp, heatup_rate, s.temp_ramp),
@@ -1059,6 +1100,7 @@ impl RodsLoop {
                     factor,
                     asked: equivalent,
                     extraction: ext,
+                    settled,
                     ppm: core.chemistry.ppm,
                 };
                 self.lowest.step(reading, |x| core.signed_factor_at(x), ctx.dt, clock)
@@ -1119,11 +1161,18 @@ impl RodsLoop {
         // Resserrée aussi avec plusieurs cellules : un mouvement ne doit pas faire un pic de puissance.
         let max_up = max_withdrawal(ctx);
         let mut deadband = (REL_DEADBAND * demand.max(MIN_LIT) / core.slope.max(0.05)).min(s.rod_deadband).min(max_up);
-        if frugal.is_some() {
-            // Au plus juste, la marge est de quelques centièmes : les barres la suivent de plus près.
-            deadband = deadband.min(LOWEST_HEAT_STEP / core.slope.max(0.05));
+        // Température tenue : peu de mouvements francs plutôt que beaucoup de petits (chacun s'entend dans
+        // le jeu), et jamais avant d'avoir vu l'effet du précédent.
+        let held = self.step == Step::Regulate
+            && !self.realign
+            && demand >= HELD_MIN
+            && (sp - target).abs() < 0.05
+            && (temp - sp).abs() <= HELD_BAND;
+        if held {
+            deadband = deadband.max(HELD_STEP / core.slope.max(0.05)).min(max_up);
         }
         rep.line(text!("Zone morte"), text!("{deadband:.2} % de barres, {:.1} °C de température", s.temp_deadband));
+        self.calm = held.then_some(settled);
         let mut out = self.rod_order(want, s, deadband, clock, max_up, core.steepness());
         if let Some(cap) = ov.rods_max_extraction
             && out > cap
@@ -1972,8 +2021,21 @@ const LANDING_S: f64 = 40.0;
 const REVERSE_BAND: f64 = 2.0;
 /// À faible puissance, la zone morte des barres ne dépasse pas cette part de la chaleur demandée.
 const REL_DEADBAND: f64 = 0.3;
-/// Chaleur au plus juste : les barres suivent la chaleur demandée à cela près (CORE_FACTOR).
-const LOWEST_HEAT_STEP: f64 = 0.015;
+/// La température est « tenue » à moins de cet écart de sa consigne (°C) ; les barres suivent alors la
+/// chaleur demandée à cela près (CORE_FACTOR) : le jeu garde la température immobile sur ≈ 0,4.
+/// Pas à très faible puissance (moins de [`HELD_MIN`]) : quelques centièmes y sont toute la chaleur.
+const HELD_BAND: f64 = 1.5;
+const HELD_MIN: f64 = 0.5;
+const HELD_STEP: f64 = 0.03;
+/// Température tenue : temps laissé à un ordre pour se voir dans la chaleur et la position lues (s de jeu ;
+/// plus long quand le jeu va plus vite que ×4), et nombre de fois ce temps au-delà duquel des barres qui
+/// n'arrivent pas (à [`ARRIVED`] % près) ne sont plus attendues.
+const ORDER_SEEN_S: f64 = 6.0;
+const STUCK_LAGS: f64 = 4.0;
+const ARRIVED: f64 = 0.05;
+/// Une hausse de température compte si elle dure ce temps (s de jeu), ou si elle dépasse cela (°C).
+const CONFIRM_S: f64 = 1.5;
+const CONFIRM_MAX: f64 = 1.0;
 const MAX_PULSE_SCALE: f64 = 6.0;
 
 /// Bore qui mettrait les barres à `target` % d'extraction à chaleur égale, d'après le modèle du cœur

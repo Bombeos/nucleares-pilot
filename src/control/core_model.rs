@@ -52,8 +52,13 @@ const DEFAULT_ROD_WORTH: f64 = FULL_CELL / (100.0 - DEFAULT_ONSET_EXTRACTION);
 pub const BORON_WORTH_PPM: f64 = 3500.0;
 /// CORE_FACTOR au-delà duquel le cœur est « allumé » (réactif, lueur bleue sur la caméra).
 pub const LIT: f64 = 0.02;
-/// Barres immobiles depuis ce temps : CORE_FACTOR correspond à leur position (2 cycles et la lecture).
-const STILL_S: f64 = 2.5;
+/// Barres et chaleur immobiles depuis ce temps (s de jeu) : CORE_FACTOR correspond à leur position. Le jeu
+/// montre la nouvelle chaleur jusqu'à 1,2 s réelle avant la nouvelle position ([`READING_LAG_S`]).
+const STILL_S: f64 = 5.0;
+/// Retard de lecture de la position des barres sur la chaleur, au pire (s réelles), journaux du 28/12/2026.
+pub const READING_LAG_S: f64 = 1.25;
+/// Une chaleur qui change de plus que cela d'une lecture à l'autre (CORE_FACTOR) suit un mouvement des barres.
+const FACTOR_MOVED: f64 = 0.004;
 /// Un point immobile est pris en compte au plus une fois par cet intervalle (s de jeu).
 const SAMPLE_EVERY_S: f64 = 4.0;
 /// Un point à moins de cette distance de l'allumage (% d'extraction) règle la position d'allumage :
@@ -339,7 +344,8 @@ pub struct CoreTracker {
     model: CoreModel,
     reset_seq: u64,
     last_ext: Option<f64>,
-    /// Barres immobiles depuis (s de jeu).
+    last_factor: Option<f64>,
+    /// Barres et chaleur immobiles depuis (s de jeu).
     still_for: f64,
     /// Dernier point pris en compte (horloge).
     last_sample: Option<f64>,
@@ -443,7 +449,8 @@ impl CoreTracker {
             self.last_ext = None;
             return;
         };
-        if self.last_ext.is_some_and(|last| (ext - last).abs() < 0.02) {
+        let steady = self.last_factor.replace(cf).is_some_and(|last| (cf - last).abs() < FACTOR_MOVED);
+        if steady && self.last_ext.is_some_and(|last| (ext - last).abs() < 0.02) {
             self.still_for += dt;
         } else {
             self.still_for = 0.0;
@@ -481,7 +488,8 @@ impl CoreTracker {
         self.was_lit = lit;
 
         let due = self.last_sample.is_none_or(|t| clock - t >= SAMPLE_EVERY_S);
-        if self.still_for < STILL_S || !due || chem <= 0.05 || !aligned(plant, ext) {
+        let still = STILL_S.max(READING_LAG_S * plant.sim_speed.unwrap_or(1.0));
+        if self.still_for < still || !due || chem <= 0.05 || !aligned(plant, ext) {
             return;
         }
         self.last_sample = Some(clock);
