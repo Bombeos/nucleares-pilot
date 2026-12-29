@@ -196,8 +196,10 @@ pub fn dial(ui: &mut egui::Ui, size: Vec2, dial: &Dial<'_>) -> Response {
     let value_size = (radius * 0.44).clamp(18.0, 38.0);
     let color = if dial.color == theme::GOLD { theme::IVORY } else { dial.color };
     let value = number(dial.value, dial.decimals);
-    // Un nombre long (« 164.6 ») rétrécit pour ne pas toucher l'arc.
-    let width = text_width(&painter, &value, FontId::new(value_size, theme::display()));
+    // Un nombre long (« 348.25 ») rétrécit pour ne pas toucher l'arc. Mesuré avec des zéros : sa taille ne
+    // dépend que du nombre de chiffres, elle ne bouge pas quand ils changent.
+    let widest = value.replace(|c: char| c.is_ascii_digit(), "0");
+    let width = text_width(&painter, &widest, FontId::new(value_size, theme::display()));
     let size_to_fit = value_size * ((track - 9.0) * 1.80 / width.max(1.0)).min(1.0);
     painter.text(center - vec2(0.0, 2.0), Align2::CENTER_CENTER, value, FontId::new(size_to_fit, theme::display()), color);
     painter.text(center + vec2(0.0, value_size * 0.62 + 5.0), Align2::CENTER_CENTER, dial.unit, FontId::new(12.0, theme::medium()), theme::MUTED);
@@ -483,6 +485,26 @@ mod tests {
         assert_eq!(number(Some(-0.02), 2), "-0.02");
         assert_eq!(number(None, 1), "—");
         assert_eq!(number(Some(f64::NAN), 1), "—");
+    }
+
+    #[test]
+    fn les_chiffres_qui_changent_ne_deplacent_pas_la_valeur() {
+        // La température du cœur change au centième plusieurs fois par seconde.
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))), ..Default::default() };
+        for _ in 0..2 {
+            ctx.run_ui(input.clone(), |ui| {
+                let font = FontId::new(30.0, theme::display());
+                let width = |text: &str| text_width(ui.painter(), text, font.clone());
+                let all = width("000.00");
+                assert!(all > 60.0, "police chargée : {all}");
+                for text in ["348.25", "111.11", "347.71", "349.99", "404.17"] {
+                    assert!((width(text) - all).abs() < 0.01, "{text} : {} px au lieu de {all}", width(text));
+                }
+            })
+            .drop_without_applying_deltas();
+        }
     }
 
     #[test]

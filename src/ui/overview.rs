@@ -379,7 +379,7 @@ fn instruments(ui: &mut egui::Ui, rect: Rect, settings: &Settings, report: Optio
         label: tr!("Température du cœur"),
         short: tr!("Cœur"),
         value: k.core_temp,
-        decimals: 0,
+        decimals: 2,
         unit: "°C",
         note: match k.core_program {
             _ if k.holds_temp() => tr!("visée {:.0} °C", settings.rods.target_temp),
