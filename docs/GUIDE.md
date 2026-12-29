@@ -188,7 +188,7 @@ from different players can be compared.
 
 | System | In AUTO |
 |---|---|
-| Core (rods) | Moves the rods (`RODS_ALL_POS_ORDERED`) like in a real plant: **start-up** and **shutdown** on your orders (buttons on the card, see below), and **in production** a PID holds the target temperature (350 °C by default) while the turbines draw the steam. The controllers ask for an amount of **heat** (`CORE_FACTOR`), which the **core model** translates into a rod position (see "Core model" below): boron, xenon and iodine are taken into account automatically. Against rod chatter and hunting: a dead band (0.1% of rod travel, tighter at low power; 0.3 °C when holding temperature), at least 3 s between two moves (except for a firm insertion), and twice the dead band to change direction. While the temperature is held (within 1.5 °C of the setpoint), the rods make a few clear moves (about 0.4%) instead of many small ones, and wait to see the effect of the last one: when the game runs fast, it shows the new heat before the new rod position. A temperature that is too high for a single reading is ignored. Against power spikes (which produce xenon): the requested heat never rises by more than 0.25 per second, nor by more than 60% of the game's threshold in one move (threshold +0.5 per cycle on Normal difficulty, +0.2 above). The rods never go lower than just before the ignition position (any lower and they have no effect). |
+| Core (rods) | Moves the rods (`RODS_ALL_POS_ORDERED`) like in a real plant: **start-up** and **shutdown** on your orders (buttons on the card, see below), and **in production** a PID holds the target temperature (350 °C by default) while the turbines draw the steam. The controllers ask for an amount of **heat** (`CORE_FACTOR`), which the **core model** translates into a rod position (see "Core model" below): boron, xenon and iodine are taken into account automatically. Against rod chatter and hunting: no move smaller than 0.1% (less at low power), no correction while the held temperature is within 0.3 °C of the setpoint, at least 3 s between two moves (except for a firm insertion), and twice the smallest move to change direction. While the temperature is held (within 1.5 °C of the setpoint), the rods make a few clear moves (about 0.4%) instead of many small ones, and wait to see the effect of the last one: when the game runs fast, it shows the new heat before the new rod position. A temperature that is too high for a single reading is ignored. Against power spikes (which produce xenon): the requested heat never rises by more than 0.25 per second, nor by more than 60% of the game's threshold in one move (threshold +0.5 per cycle on Normal difficulty, +0.2 above). The rods never go lower than just before the ignition position (any lower and they have no effect). |
 | Boron | Follows the plant phase (see below), like in a real plant: **in shutdown**, it prepares, by continuous injection, the boron dose with which the core will last the longest; **during start-up**, it dilutes in small pulses as long as the rods are high (insertion < 20%) and the core is not heating, and stops as soon as it heats; **at power**, it brings the boron to the best level in small doses (see "Lasting as long as possible against xenon" below); if you untick that setting, or on Advanced difficulty, the shutdown dose is fixed (700 ppm by default) and the boron keeps the rods in the ideal range (30-40% insertion): small injections if they are too far in (> 60%), without waiting for the core to be stable (unless it is already cooling fast), small dilutions if they are too far out (< 20%), but only when the core has been stable for 1 min, which makes up for the xenon over the hours; **emergency boration**, in every phase except shutdown: continuous injection as soon as the core goes above the alarm (390 °C) without coming back down, or the rods are at their lowest and the core is still heating (more than 5 °C above the setpoint, or heating twice too fast), until things are back to normal; **during power reduction**, it does nothing, then restores the dose (reboration) once the rods are fully in. |
 | SGs | Feeds each steam generator through its secondary pump (`COOLANT_SEC_CIRCULATION_PUMP_x_ORDERED_SPEED`), like in a real PWR (see "Steam generators" below): target level depending on the phase, three-element control (steam out, water in, level), low and high level backups, vents and drain. |
 | Production | Runs the turbines like in a real plant (see "Turbines and production" below): steam is admitted only if the condenser has its vacuum, **run-up** to 3,060 rpm, then **you synchronize** the generator (synchroscope + breaker); after that the MSCV valves follow the grid demand (+2% margin) in a ramp, at the tightest 1% notch **above demand**, the bypass holds the SG pressure while giving up its share to the MSCV in advance, and on shutdown the load comes down before you open the breaker. Overspeed is monitored. |
@@ -278,8 +278,8 @@ pressurizer heating, the pumps and the supply are up to you.
   restarts by itself**.
 - An order given while the core is OFF is forgotten. In TEST, the procedure is calculated and logged, and
   nothing is sent.
-- Settings: heating rate on the card; approach, dead bands, cooldown after the rods, heat-up
-  and hold PIDs, whether primary pumps are required, whether filled SGs and condenser circulation are required,
+- Settings: heating rate on the card; approach, tolerated deviations, cooldown once the rods are inserted,
+  heating rate and temperature corrections (PID), whether primary pumps are required, whether filled SGs and condenser circulation are required,
   and the core model in "Advanced settings".
 
 #### Start-up profiles
@@ -294,7 +294,7 @@ default). You can change the profile at any time, even during a heat-up.
 | Fast | ×3 (0.15%/s) | ×3 (0.75 °C/s) | 30 s wait | ≈ 8.5 min |
 
 - **Slow** applies the settings on the card as they are: it is the start-up from before the profiles. Medium
-  and Fast multiply the "Heating rate (Slow profile)" and the "Fine approach (Slow profile)" that you have set.
+  and Fast multiply the "Heating rate (Slow profile)" and the "Fine approach to ignition (Slow profile)" that you have set.
 - Fast is capped at 40% of the safety insertion threshold (0.8 °C/s for 2 °C/s), and is never slower than Slow.
 - What **does not change**, on purpose: the limit on how fast the requested heat rises (no power spike, so no
   surplus of iodine and then xenon), the safety thresholds, the shutdown boron dose (boron does not move the
@@ -557,7 +557,7 @@ In the order of the game's start-up procedure (read from its code):
      bypass closed, nothing reaches the ejector ("motive steam 0") and the vacuum is never made: that was the
      failure of December 17 at 22:44, when the turbines in AUTO kept the bypass closed while waiting for a
      vacuum that could not be made. Now, as long as the SMSI is open, **the turbines in AUTO open the bypass**
-     to at least 25% for a fully open SMSI (in proportion otherwise, "bypass for the SMSI" setting), even
+     to at least 25% for a fully open SMSI (in proportion otherwise, "SMSI ejector: min bypass opening" setting), even
      without vacuum. With the turbines OFF, the condenser card tells you to open the bypass if the motive steam
      stays at 0;
    - the vacuum pump then starts in `STARTUP` down to **0.1 bar** (the game's operational vacuum), then
@@ -851,8 +851,9 @@ After an incident on the core, `coeur.csv` is useful too (it is replaced at the 
 - The PID gains were only tuned on the mock game: start with one system at a time, watching the curve in the game.
 - Core: first do a start-up with the core in TEST (the log shows the positions the pilot would send), then in AUTO,
   with boron and safety in AUTO as well (boron is what slows things down if the rods reach their lowest). Watch the
-  heating rate and the "The core ignites at" line on the card: if the rate oscillates, lower the "Heat-up PID"; if the
-  rods still move too often, widen the rod dead band (advanced settings). The gains were only tuned on the mock game,
+  heating rate and the "The core ignites at" line on the card: if the rate oscillates, lower the "Strength of the
+  correction (Kp)" of the "Heating rate correction (PID)"; if the rods still move too often, raise the "Smallest rod
+  movement" (advanced settings). The gains were only tuned on the mock game,
   which imitates the game's core from its code and a session log.
 - SGs: put them in TEST first and compare in the log what the pilot would send. To be confirmed:
   `STEAM_GEN_x_VENT_SWITCH` at `True` does mean "vent open" (it is so in cold shutdown in the reference game);

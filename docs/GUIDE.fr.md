@@ -206,7 +206,7 @@ langue, pour comparer les parties d'un joueur à l'autre.
 
 | Élément | En AUTO |
 |---|---|
-| Cœur (barres) | Conduit les barres (`RODS_ALL_POS_ORDERED`) comme dans une vraie centrale : **démarrage** et **mise à l'arrêt** sur tes ordres (boutons sur la carte, voir plus bas), et **en production** un PID tient la température visée (350 °C par défaut) pendant que les turbines tirent la vapeur. Les régulateurs demandent une **chaleur** (`CORE_FACTOR`), que le **modèle du cœur** traduit en position des barres (voir « Modèle du cœur » plus bas) : le bore, le xénon et l'iode sont pris en compte tout seuls. Contre le « claquement » et le yo-yo : zone morte (0,1 % de barres, resserrée à faible puissance ; 0,3 °C de température en maintien), 3 s au moins entre deux mouvements (sauf pour enfoncer franchement), le double de la zone morte pour changer de sens. Quand la température est tenue (à moins de 1,5 °C de la consigne), les barres font peu de mouvements francs (environ 0,4 %) au lieu de beaucoup de petits, et attendent de voir l'effet du précédent : en vitesse accélérée, le jeu montre la nouvelle chaleur avant la nouvelle position des barres. Une température trop haute pendant une seule lecture est ignorée. Contre les pics de puissance (qui font produire du xénon) : la chaleur demandée ne monte pas de plus de 0,25 par seconde, ni de plus de 60 % du seuil du jeu en un mouvement (seuil +0,5 par cycle en difficulté Normale, +0,2 au-delà). Les barres ne descendent jamais plus bas qu'un peu avant la position d'allumage (plus bas, elles n'ont plus d'effet). |
+| Cœur (barres) | Conduit les barres (`RODS_ALL_POS_ORDERED`) comme dans une vraie centrale : **démarrage** et **mise à l'arrêt** sur tes ordres (boutons sur la carte, voir plus bas), et **en production** un PID tient la température visée (350 °C par défaut) pendant que les turbines tirent la vapeur. Les régulateurs demandent une **chaleur** (`CORE_FACTOR`), que le **modèle du cœur** traduit en position des barres (voir « Modèle du cœur » plus bas) : le bore, le xénon et l'iode sont pris en compte tout seuls. Contre le « claquement » et le yo-yo : pas de mouvement plus petit que 0,1 % (moins à faible puissance), pas de correction tant que la température tenue est à moins de 0,3 °C de la consigne, 3 s au moins entre deux mouvements (sauf pour enfoncer franchement), le double du plus petit mouvement pour changer de sens. Quand la température est tenue (à moins de 1,5 °C de la consigne), les barres font peu de mouvements francs (environ 0,4 %) au lieu de beaucoup de petits, et attendent de voir l'effet du précédent : en vitesse accélérée, le jeu montre la nouvelle chaleur avant la nouvelle position des barres. Une température trop haute pendant une seule lecture est ignorée. Contre les pics de puissance (qui font produire du xénon) : la chaleur demandée ne monte pas de plus de 0,25 par seconde, ni de plus de 60 % du seuil du jeu en un mouvement (seuil +0,5 par cycle en difficulté Normale, +0,2 au-delà). Les barres ne descendent jamais plus bas qu'un peu avant la position d'allumage (plus bas, elles n'ont plus d'effet). |
 | Bore | Suit la phase de la centrale (voir plus bas), comme dans une vraie centrale : **à l'arrêt**, il prépare par injection continue la dose de bore avec laquelle le cœur tiendra le plus longtemps ; **au démarrage**, il dilue par petits à-coups tant que les barres sont hautes (insertion < 20 %) et que le cœur ne chauffe pas, et s'arrête dès qu'il chauffe ; **en puissance**, il amène le bore au meilleur niveau par petites doses (voir « Tenir le plus longtemps au xénon » plus bas) ; si tu décoches ce réglage, ou en difficulté Avancée, la dose à l'arrêt est fixe (700 ppm par défaut) et le bore garde les barres dans la plage idéale (insertion 30-40 %) : petites injections si elles sont trop enfoncées (> 60 %), sans attendre que le cœur soit stable (sauf s'il refroidit déjà vite), petites dilutions si elles sont trop sorties (< 20 %) mais seulement quand le cœur est stable depuis 1 min, ce qui compense le xénon au fil des heures ; **borication d'urgence**, dans toutes les phases sauf l'arrêt : injection continue dès que le cœur dépasse l'alarme (390 °C) sans redescendre, ou que les barres sont au plus bas et que le cœur chauffe encore (plus de 5 °C au-dessus de la consigne, ou chauffe deux fois trop vite), jusqu'au retour à la normale ; **en baisse de puissance**, il ne fait rien, puis remet la dose (reborication) une fois les barres enfoncées à fond. |
 | GV | Pilote l'alimentation de chaque générateur de vapeur par sa pompe secondaire (`COOLANT_SEC_CIRCULATION_PUMP_x_ORDERED_SPEED`), comme dans un vrai REP (voir « Générateurs de vapeur » plus bas) : niveau visé selon la phase, régulation à trois éléments (vapeur sortante, eau entrante, niveau), sauvegardes niveau bas / haut, évents et purge. |
 | Production | Conduit les turbines comme dans une vraie centrale (voir « Turbines et production » plus bas) : vapeur admise seulement si le condenseur a son vide, **montée en vitesse** jusqu'à 3 060 tr/min, puis **c'est toi qui couples** l'alternateur (synchroscope + disjoncteur) ; ensuite les vannes MSCV suivent la demande du réseau (+2 % de marge) en rampe, au cran de 1 % le plus juste **au-dessus de la demande**, le contournement tient la pression des GV en laissant d'avance sa place à l'admission, et à l'arrêt la charge baisse avant que tu découples. Survitesse surveillée. |
@@ -298,8 +298,8 @@ jamais de lui-même. À la fin, le chauffage du pressuriseur, les pompes et l'al
   et **ne redémarre jamais tout seul**.
 - Un ordre donné pendant que le cœur est sur OFF est oublié. En ESSAI, la procédure est calculée
   et notée dans le journal, rien n'est envoyé.
-- Réglages : vitesse de chauffe sur la carte ; approche, zones mortes, refroidissement
-  après les barres, PID de la chauffe et du maintien, exigence des pompes primaires, exigence
+- Réglages : vitesse de chauffe sur la carte ; approche, écarts tolérés, refroidissement une fois
+  les barres enfoncées, correction de la vitesse de chauffe et de la température (PID), exigence des pompes primaires, exigence
   des GV remplis et de la circulation du condenseur, modèle du cœur dans « Réglages avancés ».
 
 #### Profils de démarrage
@@ -315,7 +315,7 @@ les réglages ; Lent par défaut). Le profil se change à tout moment, même pen
 
 - **Lent** applique les réglages de la carte tels quels : c'est le démarrage d'avant les profils.
   Moyen et Rapide multiplient la « Vitesse de chauffe (profil Lent) » et l'« Approche fine
-  (profil Lent) » que tu as réglées.
+  de l'allumage (profil Lent) » que tu as réglées.
 - Rapide est plafonné à 40 % du seuil de l'insertion de sécurité (0,8 °C/s pour 2 °C/s), et
   jamais plus lent que Lent.
 - Ce qui **ne change pas**, exprès : la limite de hausse de la chaleur demandée (pas de pic de
@@ -597,8 +597,8 @@ Dans l'ordre de la procédure de démarrage du jeu (lue dans son code) :
      (« vapeur motrice 0 ») et le vide ne se fait jamais : c'était la panne du 17/12 à 22h44, où les
      turbines en AUTO gardaient le contournement fermé en attendant un vide qui ne pouvait pas se
      faire. Désormais, tant que la SMSI est ouverte, **les turbines en AUTO ouvrent le contournement**
-     au moins à 25 % pour une SMSI grande ouverte (au prorata sinon, réglage « contournement pour la
-     SMSI »), même sans vide. Turbines sur OFF : la carte du condenseur te dit d'ouvrir le
+     au moins à 25 % pour une SMSI grande ouverte (au prorata sinon, réglage « Éjecteur SMSI :
+     ouverture min du contournement »), même sans vide. Turbines sur OFF : la carte du condenseur te dit d'ouvrir le
      contournement si la vapeur motrice reste à 0 ;
    - la pompe à vide démarre alors en `STARTUP` jusqu'à **0,1 bar** (vide opérationnel du jeu), puis
      passe en `OPERATIONAL` ;
@@ -922,8 +922,9 @@ les 5 précédents sont gardés en `coeur-1.csv`…).
 - Cœur : fais d'abord un démarrage avec le cœur en ESSAI (le journal montre les positions que le
   pilote enverrait), puis en AUTO, avec le bore et les sécurités en AUTO aussi (c'est le bore qui
   freine si les barres arrivent au plus bas). Surveille la vitesse de chauffe et la ligne « Le cœur
-  s'allume à » sur la carte : si la vitesse oscille, baisse le « PID de la chauffe » ; si les barres
-  bougent encore trop souvent, élargis la zone morte des barres (réglages avancés). Les gains n'ont
+  s'allume à » sur la carte : si la vitesse oscille, baisse la « Force de la correction (Kp) » de
+  la « Correction de la vitesse de chauffe (PID) » ; si les barres bougent encore trop souvent, augmente le
+  « Plus petit mouvement des barres » (réglages avancés). Les gains n'ont
   été réglés que sur le faux jeu, qui imite le cœur du jeu d'après son code et un journal de partie.
 - GV : mets-les d'abord en ESSAI et compare dans le journal ce que le pilote enverrait.
   Points à confirmer : `STEAM_GEN_x_VENT_SWITCH` à `True` veut bien dire « évent ouvert » (c'est

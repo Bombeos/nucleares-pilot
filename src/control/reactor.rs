@@ -1225,7 +1225,7 @@ impl RodsLoop {
         if held {
             deadband = deadband.max(HELD_STEP / core.slope.max(0.05)).min(max_up);
         }
-        rep.line(text!("Zone morte"), text!("{deadband:.2} % de barres, {:.1} °C de température", s.temp_deadband));
+        rep.line(text!("Écarts tolérés"), text!("{deadband:.2} % de barres, {:.1} °C de température", s.temp_deadband));
         self.calm = held.then_some(settled);
         let mut out = self.rod_order(want, s, deadband, clock, max_up, core.steepness());
         if let Some(cap) = ov.rods_max_extraction

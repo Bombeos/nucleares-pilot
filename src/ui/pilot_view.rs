@@ -44,13 +44,14 @@ fn grid(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, contents:
     egui::Grid::new(id).num_columns(2).spacing([COLUMN_GAP, 4.0]).max_col_width(max_cell).show(ui, contents);
 }
 
-fn gains(ui: &mut egui::Ui, title: &str, g: &mut PidGains) {
-    ui.label(group(title));
+/// Force d'un régulateur PID. `unit` : ce que vaut Kp, dit en survolant le titre.
+fn gains(ui: &mut egui::Ui, title: &str, unit: &str, g: &mut PidGains) {
+    ui.label(group(title)).on_hover_text(tr!("Régulateur PID. Unité de la force de correction : {unit}"));
     ui.end_row();
-    row(ui, tr!("  Kp (proportionnel)"), &mut g.kp, 0.0..=1000.0, 0.01, "", tr!("Réaction immédiate à l'écart"));
-    row(ui, tr!("  Ki (intégral, par s)"), &mut g.ki, 0.0..=100.0, 0.001, "", tr!("Rattrape l'écart qui dure"));
-    row(ui, tr!("  Kd (dérivé, × s)"), &mut g.kd, 0.0..=1000.0, 0.05, "", tr!("Freine quand la mesure bouge vite"));
-    row(ui, tr!("  Filtre de la dérivée"), &mut g.d_filter_s, 0.0..=60.0, 0.1, " s", "");
+    row(ui, tr!("  Force de la correction (Kp)"), &mut g.kp, 0.0..=1000.0, 0.01, "", tr!("Plus haut : le pilote corrige plus fort dès qu'il y a un écart. Trop haut : la mesure oscille"));
+    row(ui, tr!("  Rattrapage d'un écart qui dure (Ki)"), &mut g.ki, 0.0..=100.0, 0.001, "", tr!("Plus haut : un petit écart qui reste disparaît plus vite. Trop haut : la mesure dépasse la cible, puis oscille"));
+    row(ui, tr!("  Freinage quand la mesure bouge vite (Kd)"), &mut g.kd, 0.0..=1000.0, 0.05, "", tr!("Évite de dépasser la cible. 0 = pas de freinage"));
+    row(ui, tr!("  Lissage du freinage"), &mut g.d_filter_s, 0.0..=60.0, 0.1, " s", tr!("Plus haut : le freinage réagit moins aux petites secousses de la mesure. Sans effet si le freinage est à 0"));
 }
 
 /// Une ligne de grille pour un seuil de barres stocké en % d'extraction mais affiché comme dans
@@ -157,7 +158,7 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
             );
             row(
                 ui,
-                tr!("Insertion de sécurité au-dessus de"),
+                tr!("Barres enfoncées par sécurité au-dessus de"),
                 &mut s.safety.action_temp,
                 50.0..=700.0,
                 1.0,
@@ -186,9 +187,9 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
             let inv = s.commands.rods_100_is_inserted;
             // Une phrase entière par sens : elle se traduit mieux que des morceaux.
             let (inject, from, to, dilute) = if inv {
-                (tr!("Bore si insertion au-dessus de"), tr!("Insertion idéale : de"), tr!("Insertion idéale : à"), tr!("Dilution si insertion sous"))
+                (tr!("Ajouter du bore si l'insertion dépasse"), tr!("Insertion idéale : de"), tr!("Insertion idéale : à"), tr!("Retirer du bore si l'insertion passe sous"))
             } else {
-                (tr!("Bore si extraction sous"), tr!("Extraction idéale : de"), tr!("Extraction idéale : à"), tr!("Dilution si extraction au-dessus de"))
+                (tr!("Ajouter du bore si l'extraction passe sous"), tr!("Extraction idéale : de"), tr!("Extraction idéale : à"), tr!("Retirer du bore si l'extraction dépasse"))
             };
             // Ces réglages ne servent pas quand le pilote choisit le niveau de bore.
             let chosen = s.boron.auto_level && report.is_some_and(|r| r.key.boron_chosen);
@@ -222,15 +223,15 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
             row(ui, tr!("Vitesse des pompes"), &mut s.primary.speed, 0.0..=100.0, 0.5, tr!(" %"), tr!("Au-delà de 50 %, peu utile d'après les joueurs"));
         }
         Subsystem::Pressurizer => {
-            row(ui, tr!("Aspersion au-delà de service +"), &mut s.pressurizer.spray_open_above, 0.0..=100.0, 0.5, " bar", tr!("Vanne de refroidissement"));
-            row(ui, tr!("Évent au-delà de service +"), &mut s.pressurizer.vent_open_above, 0.0..=100.0, 0.5, " bar", tr!("Vanne de purge"));
+            row(ui, tr!("Aspersion ouverte à"), &mut s.pressurizer.spray_open_above, 0.0..=100.0, 0.5, tr!(" bar au-delà du service"), tr!("Vanne de refroidissement, qui fait baisser la pression. « Service » : la pression normale, donnée par le jeu"));
+            row(ui, tr!("Évent ouvert à"), &mut s.pressurizer.vent_open_above, 0.0..=100.0, 0.5, tr!(" bar au-delà du service"), tr!("Vanne de purge, quand l'aspersion ne suffit pas"));
         }
         Subsystem::SteamGen => {
             let x = &mut s.steam_gen;
             row(ui, tr!("Niveau visé en puissance"), &mut x.target_power, 5.0..=95.0, 0.5, tr!(" %"), tr!("Bande normale du jeu 60-70 % (le jeu vise 65 %)"));
             row(
                 ui,
-                tr!("au démarrage"),
+                tr!("Niveau visé au démarrage"),
                 &mut x.target_startup,
                 5.0..=95.0,
                 0.5,
@@ -239,15 +240,15 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
             );
             row(
                 ui,
-                tr!("en baisse / mise à l'arrêt"),
+                tr!("Niveau visé en baisse et à la mise à l'arrêt"),
                 &mut x.target_lowering,
                 5.0..=95.0,
                 0.5,
                 tr!(" %"),
                 tr!("Un peu plus haut : quand la vapeur se coupe, l'eau se tasse, et il faut de quoi évacuer la chaleur résiduelle"),
             );
-            row(ui, tr!("à l'arrêt"), &mut x.target_shutdown, 5.0..=95.0, 0.5, tr!(" %"), tr!("GV des circuits en service remplis avant le démarrage"));
-            row(ui, tr!("Démarrage du réacteur à partir de"), &mut x.ready_level, 0.0..=100.0, 0.5, tr!(" %"), tr!("Niveau des GV en service exigé avant de sortir les barres (60 % dans la procédure du jeu)"));
+            row(ui, tr!("Niveau visé à l'arrêt"), &mut x.target_shutdown, 5.0..=95.0, 0.5, tr!(" %"), tr!("GV des circuits en service remplis avant le démarrage"));
+            row(ui, tr!("Niveau exigé pour démarrer le réacteur"), &mut x.ready_level, 0.0..=100.0, 0.5, tr!(" %"), tr!("Niveau des GV en service exigé avant de sortir les barres (60 % dans la procédure du jeu)"));
             row(
                 ui,
                 tr!("Limite basse"),
@@ -270,7 +271,7 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
             ui.end_row();
         }
         Subsystem::Turbine => {
-            ui.label(tr!("Consigne"));
+            ui.label(tr!("Puissance à produire"));
             ui.checkbox(&mut s.turbine.follow_demand, tr!("suivre la demande du réseau"));
             ui.end_row();
             if s.turbine.follow_demand {
@@ -316,26 +317,26 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
         Subsystem::Condenser => {
             let x = &mut s.condenser;
             row(ui, tr!("Température visée"), &mut x.temp_target, 10.0..=90.0, 0.5, " °C", tr!("Plus froid = meilleur vide ; la circulation ralentit si le condenseur est froid"));
-            row(ui, tr!("Circulation minimale"), &mut x.circ_min_speed, 0.0..=100.0, 0.5, tr!(" %"), tr!("Dès qu'un circuit est en service : 33 % dans la procédure du jeu (étape P6)"));
+            row(ui, tr!("Vitesse min de la pompe de circulation"), &mut x.circ_min_speed, 0.0..=100.0, 0.5, tr!(" %"), tr!("Dès qu'un circuit est en service : 33 % dans la procédure du jeu (étape P6)"));
             row(ui, tr!("Vide établi à"), &mut x.vacuum_ready_pressure, 0.01..=1.0, 0.005, " bar", tr!("Vide opérationnel du jeu (0,1 bar) : pompe en OPERATIONAL, turbines autorisées"));
-            ui.label(tr!("Train de vide"));
-            ui.checkbox(&mut x.ejectors, tr!("éjecteurs (SMSI / OMSI) pilotés")).on_hover_text(
+            ui.label(tr!("Éjecteurs de vapeur"));
+            ui.checkbox(&mut x.ejectors, tr!("conduits par le pilote (SMSI et OMSI)")).on_hover_text(
                 tr!("Ils remplissent le réservoir de rétention dont la pompe à vide tire son eau : SMSI à 100 % jusqu'à 45 %, \
                  pompe à vide ensuite, puis rétention tenue à 50 % (SMSI jusqu'à 50 %, OMSI 15-30 %)."),
             );
             ui.end_row();
             row(ui, tr!("Pompe à vide démarrée à"), &mut x.retention_start, 1.0..=99.0, 0.5, tr!(" % de rétention"), tr!("45 % dans la procédure du jeu (étape P12_C2)"));
-            row(ui, tr!("Rétention tenue à"), &mut x.retention_target, 1.0..=99.0, 0.5, tr!(" %"), tr!("50 % dans le régulateur du jeu"));
+            row(ui, tr!("Réservoir de rétention tenu à"), &mut x.retention_target, 1.0..=99.0, 0.5, tr!(" %"), tr!("50 % dans le régulateur du jeu"));
             ui.label(tr!("Niveau d'eau"));
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut x.makeup_enabled, tr!("appoint auto"));
                 ui.checkbox(&mut x.purge_enabled, tr!("purge auto"));
             });
             ui.end_row();
-            row(ui, tr!("Appoint : marche sous"), &mut x.makeup_on_below, 0.0..=100.0, 0.5, tr!(" %"), tr!("Plus tôt quand les GV se remplissent depuis le condenseur"));
-            row(ui, tr!("arrêt au-dessus de"), &mut x.makeup_off_above, 0.0..=100.0, 0.5, tr!(" %"), "");
-            row(ui, tr!("Purge : ouverte au-dessus de"), &mut x.purge_open_above, 0.0..=100.0, 0.5, tr!(" %"), tr!("Vanne VALVULA_PURGA_C2_01"));
-            row(ui, tr!("refermée sous"), &mut x.purge_close_below, 0.0..=100.0, 0.5, tr!(" %"), "");
+            row(ui, tr!("Appoint d'eau en marche sous"), &mut x.makeup_on_below, 0.0..=100.0, 0.5, tr!(" %"), tr!("Plus tôt quand les GV se remplissent depuis le condenseur"));
+            row(ui, tr!("Appoint d'eau arrêté au-dessus de"), &mut x.makeup_off_above, 0.0..=100.0, 0.5, tr!(" %"), "");
+            row(ui, tr!("Purge ouverte au-delà de"), &mut x.purge_open_above, 0.0..=100.0, 0.5, tr!(" %"), tr!("Vanne VALVULA_PURGA_C2_01"));
+            row(ui, tr!("Purge refermée sous"), &mut x.purge_close_below, 0.0..=100.0, 0.5, tr!(" %"), "");
         }
     });
 }
@@ -417,18 +418,18 @@ fn total_demand(ui: &mut egui::Ui, s: &mut Settings) {
     if s.turbine.total_demand != TotalDemandMode::Off {
         row(
             ui,
-            tr!("Limite (% de la puissance installée)"),
+            tr!("Demande totale : production max"),
             &mut s.turbine.total_demand_limit_pct,
             10.0..=150.0,
             1.0,
-            tr!(" %"),
+            tr!(" % de l'installé"),
             tr!("Puissance installée : POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW (base des primes du jeu). Chaque alternateur va \
              au plus à ce % de couple, jamais moins de 100 % ; au-delà de 100 %, le jeu l'use plus vite. C'est la limite des \
              turbines ; celle des transformateurs, lue dans le jeu, est à part : le pilote s'arrête à la plus basse des deux"),
         );
         row(
             ui,
-            tr!("Montée pendant l'événement"),
+            tr!("Demande totale : vitesse de montée"),
             &mut s.turbine.total_demand_rise_pct_s,
             0.01..=10.0,
             0.01,
@@ -480,12 +481,12 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
     grid(ui, ("avance_grille", sub.index()), |ui| match sub {
         Subsystem::Safety => {
             let x = &mut s.safety;
-            row(ui, tr!("Action si le cœur monte de plus de"), &mut x.temp_rate_act, 0.1..=50.0, 0.05, " °C/s", "");
-            row(ui, tr!("Palier d'insertion"), &mut x.insert_step, 0.5..=50.0, 0.5, tr!(" %"), "");
-            row(ui, tr!("Intervalle entre paliers"), &mut x.insert_interval_s, 1.0..=600.0, 1.0, " s", "");
-            row(ui, tr!("Décharge pressuriseur : service +"), &mut x.relief_open_above, 1.0..=150.0, 0.5, " bar", "");
-            row(ui, tr!("relâchée sous service +"), &mut x.relief_close_below, -50.0..=150.0, 0.5, " bar", "");
-            row(ui, tr!("GV forcé à 100 % sous"), &mut x.sg_low_level, 0.0..=100.0, 0.5, tr!(" %"), "");
+            row(ui, tr!("Enfoncer les barres si le cœur chauffe de plus de"), &mut x.temp_rate_act, 0.1..=50.0, 0.05, " °C/s", "");
+            row(ui, tr!("Barres enfoncées à chaque pas de"), &mut x.insert_step, 0.5..=50.0, 0.5, tr!(" %"), "");
+            row(ui, tr!("Attente entre deux pas"), &mut x.insert_interval_s, 1.0..=600.0, 1.0, " s", "");
+            row(ui, tr!("Décharge du pressuriseur ouverte à"), &mut x.relief_open_above, 1.0..=150.0, 0.5, tr!(" bar au-delà du service"), "");
+            row(ui, tr!("Décharge du pressuriseur refermée à"), &mut x.relief_close_below, -50.0..=150.0, 0.5, tr!(" bar au-delà du service"), "");
+            row(ui, tr!("Pompe d'un GV à fond si son niveau passe sous"), &mut x.sg_low_level, 0.0..=100.0, 0.5, tr!(" %"), "");
             row(ui, tr!("Alerte pression du cœur au-delà de"), &mut x.core_pressure_alert, 1.0..=500.0, 1.0, " bar", tr!("Rouge au-dessus de 256 bar sur le cadran"));
         }
         Subsystem::Grid => {
@@ -507,13 +508,13 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
         }
         Subsystem::Rods => {
             let x = &mut s.rods;
-            row(ui, tr!("Rampe de la consigne en puissance"), &mut x.temp_ramp, 0.01..=10.0, 0.01, " °C/s", tr!("Quand tu changes la température visée"));
+            row(ui, tr!("Vitesse de changement de la température visée"), &mut x.temp_ramp, 0.01..=10.0, 0.01, " °C/s", tr!("En puissance, quand tu changes la température visée, le pilote y va à cette vitesse"));
             ui.label(group(tr!("Démarrage")));
             ui.end_row();
             let inv = s.commands.rods_100_is_inserted;
             row(
                 ui,
-                tr!("  Sortie rapide jusqu'à"),
+                tr!("  Sortie rapide des barres jusqu'à"),
                 &mut x.approach_margin,
                 0.0..=20.0,
                 0.1,
@@ -524,7 +525,7 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             row(ui, tr!("  Vitesse de la sortie rapide"), &mut x.approach_fast_rate, 0.05..=20.0, 0.05, " %/s", tr!("Le jeu limite de toute façon la vitesse des barres"));
             row(
                 ui,
-                tr!("  Approche fine (profil Lent)"),
+                tr!("  Approche fine de l'allumage (profil Lent)"),
                 &mut x.approach_rate,
                 0.005..=5.0,
                 0.005,
@@ -534,23 +535,23 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             );
             row(
                 ui,
-                tr!("  Sans CORE_FACTOR : paliers de"),
+                tr!("  Secours : barres sorties par pas de"),
                 &mut x.approach_increment,
                 0.2..=50.0,
                 0.1,
                 tr!(" %"),
-                tr!("Secours si le jeu ne donne pas CORE_FACTOR : retrait par paliers, puis observation du cœur"),
+                tr!("Sert seulement si le jeu ne donne pas la chaleur du cœur (CORE_FACTOR) : les barres sortent pas à pas, et le pilote regarde après chaque pas si le cœur chauffe"),
             );
-            row(ui, tr!("  Observation après chaque palier"), &mut x.approach_wait_s, 0.0..=600.0, 1.0, " s", tr!("Secours sans CORE_FACTOR : le temps de voir si le cœur se met à chauffer"));
-            row(ui, tr!("  Vitesse de sortie entre deux paliers"), &mut x.withdraw_rate, 0.01..=20.0, 0.05, " %/s", tr!("Secours sans CORE_FACTOR"));
+            row(ui, tr!("  Secours : attente après chaque pas"), &mut x.approach_wait_s, 0.0..=600.0, 1.0, " s", tr!("Secours sans CORE_FACTOR : le temps de voir si le cœur se met à chauffer"));
+            row(ui, tr!("  Secours : vitesse des barres pendant un pas"), &mut x.withdraw_rate, 0.01..=20.0, 0.05, " %/s", tr!("Secours sans CORE_FACTOR"));
             row(
                 ui,
-                tr!("  Consigne jamais à plus de"),
+                tr!("  Température demandée : jamais à plus de"),
                 &mut x.ramp_lead,
                 1.0..=100.0,
                 0.5,
                 tr!(" °C du cœur"),
-                tr!("Pendant une rampe (chauffe ou baisse), la consigne attend le cœur s'il ne suit pas"),
+                tr!("Pendant une montée ou une baisse, le pilote demande une température qui avance peu à peu. Si le cœur ne suit pas, elle l'attend"),
             );
             ui.label(tr!("  Pompes primaires"));
             ui.checkbox(&mut x.require_primary_pumps, tr!("exiger une pompe en marche avant de sortir les barres"));
@@ -559,18 +560,18 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             ui.checkbox(&mut x.require_steam_loops, tr!("exiger GV remplis (pompes secondaires allumées) et circulation du condenseur"))
                 .on_hover_text(tr!("Comme la procédure du jeu : pour chaque circuit en service, pompe secondaire en marche et GV au niveau de démarrage"));
             ui.end_row();
-            gains(ui, tr!("  PID de la chauffe (CORE_FACTOR par °C/s)"), &mut x.heatup_power_gains);
+            gains(ui, tr!("  Correction de la vitesse de chauffe (PID)"), "CORE_FACTOR / (°C/s)", &mut x.heatup_power_gains);
             ui.label(group(tr!("Mise à l'arrêt")));
             ui.end_row();
-            ui.label(tr!("  Après les barres"));
+            ui.label(tr!("  Une fois les barres enfoncées"));
             ui.checkbox(&mut x.cool_down, tr!("refroidir le cœur jusqu'à froid")).on_hover_text(cooling_hint());
             ui.end_row();
-            ui.label(group(tr!("Régulateur")));
+            ui.label(group(tr!("Conduite des barres")));
             ui.end_row();
-            gains(ui, tr!("PID de la température (CORE_FACTOR par °C)"), &mut x.power_gains);
+            gains(ui, tr!("Correction de la température (PID)"), "CORE_FACTOR / °C", &mut x.power_gains);
             row(
                 ui,
-                tr!("Hausse max de la chaleur demandée"),
+                tr!("Vitesse max de hausse de la chaleur"),
                 &mut x.power_ramp,
                 0.005..=10.0,
                 0.005,
@@ -578,8 +579,8 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
                 tr!("CORE_FACTOR par seconde. Le jeu compte un pic de puissance (plus d'iode, puis de xénon) au-delà de +0,5 \
                  d'un cycle de ~0,8 s à l'autre (+0,2 en difficulté avancée)"),
             );
-            row(ui, tr!("Zone morte des barres"), &mut x.rod_deadband, 0.0..=5.0, 0.01, tr!(" %"), tr!("Nouvel ordre seulement si la position voulue a bougé de plus (le double pour changer de sens)"));
-            row(ui, tr!("Zone morte en température"), &mut x.temp_deadband, 0.0..=10.0, 0.05, " °C", tr!("En maintien, pas de correction tant que le cœur est à moins de cet écart de sa consigne"));
+            row(ui, tr!("Plus petit mouvement des barres"), &mut x.rod_deadband, 0.0..=5.0, 0.01, tr!(" %"), tr!("Le pilote ne bouge pas les barres pour moins que cela (le double pour changer de sens). Plus haut : barres plus calmes, température un peu moins juste"));
+            row(ui, tr!("Écart de température toléré"), &mut x.temp_deadband, 0.0..=10.0, 0.05, " °C", tr!("Quand la température est tenue, le pilote ne touche pas aux barres tant que le cœur est à moins de cet écart de la température demandée"));
             row(
                 ui,
                 tr!("Attente entre deux mouvements"),
@@ -589,25 +590,25 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
                 " s",
                 tr!("Contre le claquement des barres ; sauf pour enfoncer franchement"),
             );
-            row(ui, tr!("Écart max ordre / position réelle"), &mut x.max_lead, 0.1..=20.0, 0.1, tr!(" %"), tr!("Les barres sont lentes : on ne demande jamais beaucoup plus loin"));
+            row(ui, tr!("Avance max de l'ordre sur les barres"), &mut x.max_lead, 0.1..=20.0, 0.1, tr!(" %"), tr!("Les barres sont lentes : le pilote ne demande jamais une position plus loin que cela de leur position réelle"));
             row(
                 ui,
-                tr!("Plancher : au-delà de l'allumage de"),
+                tr!("En marche, barres enfoncées au plus à"),
                 &mut x.onset_margin,
                 0.1..=20.0,
                 0.1,
-                tr!(" % d'insertion"),
-                tr!("Plus enfoncées que la position d'allumage, les barres n'ont plus d'effet : le régulateur s'arrête à cette marge"),
+                tr!(" % au-delà de l'allumage"),
+                tr!("Plus enfoncées que la position d'allumage, les barres n'ont plus d'effet : le pilote s'arrête un peu après cette position"),
             );
             rods_row(
                 ui,
-                if inv { tr!("Insertion maximale absolue") } else { tr!("Extraction minimale absolue") },
+                if inv { tr!("En marche, insertion jamais au-dessus de") } else { tr!("En marche, extraction jamais sous") },
                 &mut x.regulation_floor,
                 inv,
-                tr!("Plancher absolu du régulateur : 99 % d'insertion par défaut. Au-delà, seuls la sécurité et l'ordre d'arrêt enfoncent les barres"),
+                tr!("Limite fixe, même si l'allumage est plus loin (99 % d'insertion par défaut). Au-delà, seuls la sécurité et l'ordre d'arrêt enfoncent les barres"),
             );
-            row(ui, tr!("Extraction maximale"), &mut x.max_extraction, 0.0..=100.0, 0.5, tr!(" %"), "");
-            row(ui, tr!("Alerte de dérive au-delà de"), &mut x.drift_alert, 1.0..=200.0, 0.5, " °C", "");
+            row(ui, tr!("Barres sorties au plus à"), &mut x.max_extraction, 0.0..=100.0, 0.5, tr!(" %"), tr!("100 % = sorties à fond. 95 % de sortie, c'est 5 % d'insertion dans le jeu"));
+            row(ui, tr!("Alerte si l'écart de température dépasse"), &mut x.drift_alert, 1.0..=200.0, 0.5, " °C", tr!("Écart entre le cœur et la température demandée, pendant 30 s"));
             ui.label(group(tr!("Modèle du cœur")));
             ui.end_row();
             ui.label(tr!("  Apprentissage"));
@@ -633,13 +634,13 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             row(ui, tr!("Dilution : vitesse du filtre"), &mut x.dilute_speed, 0.0..=100.0, 0.5, tr!(" %"), tr!("CHEM_BORON_FILTER_ORDERED_SPEED pendant un à-coup"));
             row(ui, tr!("Dilution : durée d'un à-coup"), &mut x.dilute_pulse_s, 0.5..=600.0, 0.5, " s", "");
             row(ui, tr!("Attente entre deux à-coups"), &mut x.wait_s, 0.0..=3600.0, 1.0, " s", "");
-            row(ui, tr!("Filtre au repos"), &mut x.filter_idle, 0.0..=100.0, 0.5, tr!(" %"), "");
+            row(ui, tr!("Vitesse du filtre hors dilution"), &mut x.filter_idle, 0.0..=100.0, 0.5, tr!(" %"), "");
             row(ui, tr!("Bore maximal"), &mut x.max_ppm, 0.0..=20000.0, 10.0, " ppm", "");
-            row(ui, tr!("Cœur jugé stable sous"), &mut x.max_temp_rate, 0.01..=10.0, 0.01, " °C/s", "");
+            row(ui, tr!("Température jugée stable sous"), &mut x.max_temp_rate, 0.01..=10.0, 0.01, " °C/s", tr!("Le bore attend que la température du cœur varie moins vite que cela"));
             ui.label(group(tr!("À l'arrêt")));
             ui.end_row();
             row(ui, tr!("  Débit d'injection"), &mut x.shutdown_inject_rate, 0.0..=100.0, 0.5, " g/min", tr!("Injection continue, barres enfoncées à fond"));
-            row(ui, tr!("  Reprise sous la dose de"), &mut x.shutdown_band, 0.0..=500.0, 1.0, " ppm", "");
+            row(ui, tr!("  Reprendre l'injection s'il manque"), &mut x.shutdown_band, 0.0..=500.0, 1.0, " ppm", "");
             ui.label(group(tr!("Au démarrage")));
             ui.end_row();
             row(ui, tr!("  Durée d'un à-coup de dilution"), &mut x.startup_pulse_s, 0.5..=600.0, 0.5, " s", "");
@@ -652,64 +653,64 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
                 " s",
                 tr!("Le temps de voir si le cœur se met à chauffer. Profil Moyen : 75 % de cette attente, Rapide : la moitié"),
             );
-            row(ui, tr!("  Jamais sous"), &mut x.startup_min_ppm, 0.0..=20000.0, 5.0, " ppm", "");
+            row(ui, tr!("  Ne jamais diluer sous"), &mut x.startup_min_ppm, 0.0..=20000.0, 5.0, " ppm", "");
             let ph = &mut s.phase;
             ui.label(group(tr!("Phases (communes à tout le pilote)")));
             ui.end_row();
             row(
                 ui,
-                tr!("  Puissance : cœur au-dessus de consigne −"),
+                tr!("  En puissance à partir de"),
                 &mut ph.power_margin,
                 0.0..=500.0,
                 1.0,
-                " °C",
+                tr!(" °C sous la cible"),
                 tr!("En dessous, on est au démarrage (ou en baisse si l'on vient de la puissance)"),
             );
-            row(ui, tr!("  On quitte la puissance encore"), &mut ph.power_hysteresis, 0.0..=200.0, 1.0, tr!(" °C plus bas"), tr!("Évite les allers-retours"));
+            row(ui, tr!("  Fin de la phase puissance"), &mut ph.power_hysteresis, 0.0..=200.0, 1.0, tr!(" °C plus bas"), tr!("Évite les allers-retours"));
             row(ui, tr!("  Puissance stable après"), &mut ph.stable_delay_s, 0.0..=3600.0, 1.0, " s", tr!("Le bore ne corrige les barres qu'une fois stable"));
             row(ui, tr!("  Le cœur « chauffe » au-delà de"), &mut ph.heating_rate, 0.0..=10.0, 0.01, " °C/s", "");
         }
         Subsystem::Primary => {
-            row(ui, tr!("Rampe"), &mut s.primary.ramp, 0.1..=50.0, 0.1, " %/s", "");
+            row(ui, tr!("Changement max de la vitesse des pompes"), &mut s.primary.ramp, 0.1..=50.0, 0.1, " %/s", "");
         }
         Subsystem::Pressurizer => {
             let x = &mut s.pressurizer;
-            row(ui, tr!("Aspersion refermée sous service +"), &mut x.spray_close_below, -50.0..=100.0, 0.5, " bar", "");
-            row(ui, tr!("Évent refermé sous service +"), &mut x.vent_close_below, -50.0..=100.0, 0.5, " bar", "");
-            row(ui, tr!("Alerte pression basse : service −"), &mut x.low_alert, 0.0..=200.0, 0.5, " bar", "");
-            row(ui, tr!("Alerte pression haute : service +"), &mut x.high_alert, 0.0..=200.0, 0.5, " bar", "");
-            row(ui, tr!("Pression de service par défaut"), &mut x.default_operative, 1.0..=400.0, 1.0, " bar", tr!("Utilisée si le jeu ne donne pas PRESSURIZER_PRESSURE_OPERATIVE"));
+            row(ui, tr!("Aspersion refermée à"), &mut x.spray_close_below, -50.0..=100.0, 0.5, tr!(" bar au-delà du service"), "");
+            row(ui, tr!("Évent refermé à"), &mut x.vent_close_below, -50.0..=100.0, 0.5, tr!(" bar au-delà du service"), "");
+            row(ui, tr!("Alerte de pression basse à"), &mut x.low_alert, 0.0..=200.0, 0.5, tr!(" bar sous le service"), "");
+            row(ui, tr!("Alerte de pression haute à"), &mut x.high_alert, 0.0..=200.0, 0.5, tr!(" bar au-delà du service"), "");
+            row(ui, tr!("Pression de service (secours)"), &mut x.default_operative, 1.0..=400.0, 1.0, " bar", tr!("Utilisée si le jeu ne donne pas PRESSURIZER_PRESSURE_OPERATIVE"));
         }
         Subsystem::SteamGen => {
             let x = &mut s.steam_gen;
-            row(ui, tr!("Capacité d'un GV"), &mut x.capacity, 1000.0..=1_000_000.0, 100.0, "", tr!("Secours seulement : le pilote prend le volume maximal de chaque GV donné par le jeu (VALVE_PANEL_JSON, 60 000 au départ) dès qu'il l'a lu"));
-            ui.label(tr!("Anticipation (trois éléments)"));
-            ui.checkbox(&mut x.feedforward, tr!("la pompe suit la vapeur qui sort"))
+            row(ui, tr!("Capacité d'un GV (secours)"), &mut x.capacity, 1000.0..=1_000_000.0, 100.0, "", tr!("Secours seulement : le pilote prend le volume maximal de chaque GV donné par le jeu (VALVE_PANEL_JSON, 60 000 au départ) dès qu'il l'a lu"));
+            ui.label(tr!("Suivi de la vapeur"));
+            ui.checkbox(&mut x.feedforward, tr!("la pompe envoie autant d'eau qu'il sort de vapeur"))
                 .on_hover_text(tr!("Comme dans un vrai REP : autant d'eau que de vapeur, le PID corrige le niveau. Décoché : le niveau seul commande."));
             ui.end_row();
-            row(ui, tr!("  Coefficient"), &mut x.ff_gain, 0.0..=3.0, 0.01, "", tr!("1 = autant d'eau que de vapeur"));
+            row(ui, tr!("  Eau envoyée pour la vapeur qui sort"), &mut x.ff_gain, 0.0..=3.0, 0.01, "", tr!("1 = autant d'eau que de vapeur"));
             row(
                 ui,
-                tr!("  Pleine au-delà de"),
+                tr!("  Suivi complet au-delà de"),
                 &mut x.ff_full_above_steam_pct,
                 1.0..=100.0,
                 0.5,
                 tr!(" % de vapeur"),
                 tr!("En % du débit de vapeur nominal d'un GV (50 dans le jeu de base) : la même quantité de vapeur quelle que soit la \
-                 pompe (améliorée ou pas). En dessous (peu de vapeur, démarrage), elle entre en jeu progressivement"),
+                 pompe (améliorée ou pas). En dessous (peu de vapeur, démarrage), le suivi entre en jeu progressivement"),
             );
-            gains(ui, tr!("PID niveau → pompe secondaire (% par %)"), &mut x.gains);
+            gains(ui, tr!("Correction du niveau d'eau (PID)"), "% / %", &mut x.gains);
             row(ui, tr!("Vitesse min des pompes"), &mut x.min_speed, 0.0..=100.0, 0.5, tr!(" %"), "");
             row(ui, tr!("Vitesse max des pompes"), &mut x.max_speed, 0.0..=100.0, 0.5, tr!(" %"), "");
-            row(ui, tr!("Remplissage à l'arrêt : pompes limitées à"), &mut x.fill_max_speed, 0.0..=100.0, 0.5, tr!(" %"), tr!("Les sauvegardes passent outre"));
-            row(ui, tr!("En puissance, jamais sous"), &mut x.power_min_speed, 0.0..=100.0, 0.5, tr!(" %"), tr!("Tant que de la vapeur sort, sauf GV trop plein"));
-            row(ui, tr!("Variation max"), &mut x.rate, 0.1..=100.0, 0.1, " %/s", "");
+            row(ui, tr!("Remplissage à l'arrêt : pompes limitées à"), &mut x.fill_max_speed, 0.0..=100.0, 0.5, tr!(" %"), tr!("Sauf si un GV manque d'eau : sa pompe peut alors aller jusqu'à 100 %"));
+            row(ui, tr!("Vitesse min des pompes en puissance"), &mut x.power_min_speed, 0.0..=100.0, 0.5, tr!(" %"), tr!("Tant que de la vapeur sort, sauf GV trop plein"));
+            row(ui, tr!("Changement max de la vitesse des pompes"), &mut x.rate, 0.1..=100.0, 0.1, " %/s", "");
             row(ui, tr!("Évent refermé sous"), &mut x.vent_close_below, 0.0..=300.0, 0.5, " bar", "");
-            row(ui, tr!("Pression visée (repère)"), &mut x.pressure_target, 1.0..=300.0, 0.5, " bar", tr!("Tenue par le cœur et les turbines"));
+            row(ui, tr!("Pression visée (affichage seulement)"), &mut x.pressure_target, 1.0..=300.0, 0.5, " bar", tr!("Tenue par le cœur et les turbines"));
             row(ui, tr!("Alerte pression basse sous"), &mut x.pressure_low_alert, 0.0..=300.0, 0.5, " bar", tr!("En puissance : il manque de vapeur"));
             row(ui, tr!("Alerte pression haute au-delà de"), &mut x.high_pressure_alert, 0.0..=300.0, 0.5, " bar", "");
             row(ui, tr!("Purge ouverte au-delà de"), &mut x.drain_above, 0.0..=100.0, 0.5, tr!(" %"), "");
-            row(ui, tr!("refermée sous"), &mut x.drain_below, 0.0..=100.0, 0.5, tr!(" %"), "");
+            row(ui, tr!("Purge refermée sous"), &mut x.drain_below, 0.0..=100.0, 0.5, tr!(" %"), "");
             ui.label(tr!("Vannes du circuit"));
             ui.checkbox(&mut x.open_loop_valves, tr!("ouvrir celles du circuit en service si elles sont fermées"))
                 .on_hover_text(tr!("VALVULA_SALIDA_CONDENSADOR_0x et VALVULA_ENTRADA_CONDENSADOR_0x, comme le fait le jeu à l'étape P11"));
@@ -721,53 +722,53 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             ui.end_row();
             row(ui, tr!("Lancement si GV au-dessus de"), &mut x.roll_pressure, 0.0..=300.0, 0.5, " bar", tr!("Pression du GV de la turbine (et condenseur prêt, réacteur en puissance)"));
             row(ui, tr!("Vitesse de synchro"), &mut x.sync_rpm, 100.0..=5000.0, 1.0, tr!(" tr/min"), tr!("3 060 tr/min dans le jeu"));
-            row(ui, tr!("Prête à coupler à ±"), &mut x.sync_band, 1.0..=200.0, 0.5, tr!(" tr/min"), "");
+            row(ui, tr!("Écart de vitesse permis pour coupler"), &mut x.sync_band, 1.0..=200.0, 0.5, tr!(" tr/min"), "");
             row(ui, tr!("Accélération"), &mut x.roll_rate, 0.1..=200.0, 0.5, tr!(" tr/min/s"), tr!("Plus doux sur les 200 derniers tr/min"));
-            row(ui, tr!("Admission max"), &mut x.roll_max_opening, 1.0..=100.0, 0.5, tr!(" %"), tr!("Pendant la montée en vitesse"));
-            row(ui, tr!("Variation max"), &mut x.roll_valve_rate, 0.05..=50.0, 0.05, " %/s", tr!("Pendant la montée en vitesse"));
+            row(ui, tr!("Ouverture max de l'admission (MSCV)"), &mut x.roll_max_opening, 1.0..=100.0, 0.5, tr!(" %"), tr!("Pendant la montée en vitesse"));
+            row(ui, tr!("Vitesse max de la vanne d'admission"), &mut x.roll_valve_rate, 0.05..=50.0, 0.05, " %/s", tr!("Pendant la montée en vitesse"));
             row(ui, tr!("Couple max"), &mut x.roll_torque_max, 5.0..=100.0, 0.5, tr!(" %"), tr!("Découplée, la turbine produit déjà ≈ alternateur (400 MW de base) × couple × vitesse / 3 060, qui ne vont que dans les bancs de résistances : plus bas = moins de MW, mais montée plus lente. Jamais sous 5 % (le pilote tient 4 % au moins, le jeu fait ralentir la turbine sous 2 %)"));
             row(ui, tr!("Part des bancs de résistances"), &mut x.resistor_share_pct, 10.0..=100.0, 1.0, tr!(" %"), tr!("Puissance découplée permise pendant la montée, en % de la capacité des bancs annoncée par le jeu (RES_ABSORPTION_CAPACITY_MW), partagée entre les turbines découplées. L'admission est bridée sur les MW mesurés. Bancs à 0 MW : pas de montée ; bancs trop petits pour deux : une turbine à la fois"));
-            gains(ui, tr!("PID vitesse → admission (% par tr/min)"), &mut x.roll_gains);
-            ui.label(group(tr!("En charge")));
+            gains(ui, tr!("Correction de la vitesse de la turbine (PID)"), &format!("% /{}", tr!(" tr/min")), &mut x.roll_gains);
+            ui.label(group(tr!("Une fois couplée")));
             ui.end_row();
-            row(ui, tr!("Rampe de la consigne"), &mut x.ramp_pct_s, 0.01..=20.0, 0.05, " %/s", tr!("Par turbine couplée, en % de son alternateur par seconde (0,5 %/s = 2 MW/s pour 400 MW, 2,8 MW/s pour 560 MW), en montée comme en baisse : la centrale suit la demande aussi vite quelle que soit sa taille. L'alternateur vient de la puissance installée annoncée par le jeu"));
+            row(ui, tr!("Vitesse de changement de la puissance"), &mut x.ramp_pct_s, 0.01..=20.0, 0.05, " %/s", tr!("Par turbine couplée, en % de son alternateur par seconde (0,5 %/s = 2 MW/s pour 400 MW, 2,8 MW/s pour 560 MW), en montée comme en baisse : la centrale suit la demande aussi vite quelle que soit sa taille. L'alternateur vient de la puissance installée annoncée par le jeu"));
             row(ui, tr!("Charge minimale"), &mut x.min_load_mw, 0.0..=500.0, 0.5, " MW", tr!("Par turbine couplée (garde-fou). Le pilote garde de toute façon 4 % de couple de l'alternateur annoncé par le jeu ou mesuré (≈ 16 MW pour 400 MW, 22 MW pour 560 MW) : sous 2 %, le jeu fait ralentir l'alternateur"));
-            gains(ui, tr!("PID puissance → admission (% par MW)"), &mut x.power_gains);
-            row(ui, tr!("Admission max"), &mut x.max_opening, 1.0..=100.0, 0.5, tr!(" %"), "");
-            row(ui, tr!("Variation max"), &mut x.rate, 0.1..=100.0, 0.1, " %/s", "");
+            gains(ui, tr!("Correction de la puissance (PID)"), "% / MW", &mut x.power_gains);
+            row(ui, tr!("Ouverture max de l'admission (MSCV)"), &mut x.max_opening, 1.0..=100.0, 0.5, tr!(" %"), "");
+            row(ui, tr!("Vitesse max de la vanne d'admission"), &mut x.rate, 0.1..=100.0, 0.1, " %/s", "");
             row(ui, tr!("Admission bloquée sous"), &mut x.min_steam_pressure, 0.0..=300.0, 0.5, " bar", tr!("Pression d'un GV trop basse : il manque de vapeur"));
-            row(ui, tr!("Alerte d'écart au-delà de"), &mut x.drift_alert_pct, 1.0..=100.0, 0.5, tr!(" %"), "");
+            row(ui, tr!("Alerte si l'écart de puissance dépasse"), &mut x.drift_alert_pct, 1.0..=100.0, 0.5, tr!(" %"), "");
             ui.label(tr!("Contournement (bypass)"));
             ui.checkbox(&mut x.bypass_control, tr!("piloté : tient la pression des GV")).on_hover_text(
                 tr!("Vers le condenseur, seulement s'il a son vide. Décoché, le contournement est laissé au joueur."),
             );
             ui.end_row();
-            row(ui, tr!("Pression vapeur max"), &mut x.steam_pressure_max, 1.0..=300.0, 0.5, " bar", tr!("Au-delà, le contournement s'ouvre"));
-            gains(ui, tr!("PID pression → contournement"), &mut x.bypass_gains);
+            row(ui, tr!("Contournement ouvert au-delà de"), &mut x.steam_pressure_max, 1.0..=300.0, 0.5, " bar", tr!("Pression d'un GV : au-delà, la vapeur en trop part au condenseur"));
+            gains(ui, tr!("Correction de la pression par le contournement (PID)"), "% / bar", &mut x.bypass_gains);
             ui.label(group(tr!("Survitesse")));
             ui.end_row();
             row(ui, tr!("Admission fermée au-delà de"), &mut x.overspeed_rpm, 100.0..=6000.0, 1.0, tr!(" tr/min"), tr!("Turbine découplée"));
-            ui.label(tr!("Déclenchement"));
+            ui.label(tr!("Arrêt d'urgence des turbines"));
             ui.checkbox(&mut x.trip_enabled, tr!("STEAM_TURBINE_TRIP en dernier recours"))
                 .on_hover_text(tr!("Seule utilisation de cette commande : si une turbine dépasse le seuil ci-dessous malgré l'admission fermée"));
             ui.end_row();
-            row(ui, tr!("au-delà de"), &mut x.trip_rpm, 100.0..=6000.0, 1.0, tr!(" tr/min"), "");
+            row(ui, tr!("Arrêt d'urgence au-delà de"), &mut x.trip_rpm, 100.0..=6000.0, 1.0, tr!(" tr/min"), "");
         }
         Subsystem::Condenser => {
             let x = &mut s.condenser;
-            gains(ui, tr!("PID température → pompe de circulation"), &mut x.circ_gains);
+            gains(ui, tr!("Correction de la température (PID)"), "% / °C", &mut x.circ_gains);
             ui.label(tr!("Pompe à vide"));
             ui.checkbox(&mut x.vacuum_pump_bool, tr!("commande True / False au lieu de START / STOP"))
                 .on_hover_text(tr!("À cocher si le journal montre la commande START refusée ou sans effet"));
             ui.end_row();
             row(ui, tr!("Vide perdu au-delà de"), &mut x.vacuum_lost_pressure, 0.01..=1.0, 0.005, " bar", tr!("Pompe à vide de nouveau en STARTUP"));
             row(ui, tr!("Pompe à vide arrêtée sous"), &mut x.retention_stop, 0.0..=99.0, 0.5, tr!(" % de rétention"), tr!("Elle tournerait à sec ; relancée au seuil de démarrage"));
-            row(ui, tr!("SMSI : vapeur des GV min"), &mut x.smsi_steam_min, 0.0..=300.0, 0.5, " bar", tr!("Pression d'un GV en service nécessaire pour l'alimenter"));
-            row(ui, tr!("ouverture pour remplir la rétention"), &mut x.smsi_fill_opening, 0.0..=100.0, 1.0, tr!(" %"), tr!("Pompe à vide arrêtée (100 % dans le jeu)"));
-            row(ui, tr!("ouverture max en régulation"), &mut x.smsi_max, 0.0..=100.0, 1.0, tr!(" %"), tr!("50 % dans le jeu"));
+            row(ui, tr!("Éjecteur SMSI : pression min des GV"), &mut x.smsi_steam_min, 0.0..=300.0, 0.5, " bar", tr!("Pression d'un GV en service nécessaire pour l'alimenter"));
+            row(ui, tr!("Éjecteur SMSI : ouverture pour remplir la rétention"), &mut x.smsi_fill_opening, 0.0..=100.0, 1.0, tr!(" %"), tr!("Pompe à vide arrêtée (100 % dans le jeu)"));
+            row(ui, tr!("Éjecteur SMSI : ouverture max ensuite"), &mut x.smsi_max, 0.0..=100.0, 1.0, tr!(" %"), tr!("50 % dans le jeu"));
             row(
                 ui,
-                tr!("contournement pour la SMSI"),
+                tr!("Éjecteur SMSI : ouverture min du contournement"),
                 &mut x.smsi_bypass_opening,
                 0.0..=100.0,
                 1.0,
@@ -775,12 +776,12 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
                 tr!("La SMSI prend sa vapeur sur la ligne du contournement : les turbines en AUTO l'ouvrent au moins à cette valeur \
                  (SMSI grande ouverte, au prorata sinon), même sans vide"),
             );
-            row(ui, tr!("OMSI : base"), &mut x.omsi_base, 0.0..=100.0, 1.0, tr!(" %"), tr!("30 % dans le jeu (étape P12_C5)"));
-            row(ui, tr!("min"), &mut x.omsi_min, 0.0..=100.0, 1.0, tr!(" %"), tr!("15 % dans le jeu"));
-            row(ui, tr!("max sans vide"), &mut x.omsi_max, 0.0..=100.0, 1.0, tr!(" %"), tr!("60 % dans le jeu"));
-            gains(ui, tr!("PID rétention → vapeur motrice"), &mut x.retention_gains);
-            row(ui, tr!("Rétention : capacité"), &mut x.retention_capacity, 1.0..=1_000_000.0, 10.0, "", tr!("Secours seulement : le pilote prend le volume maximal donné par le jeu (VALVE_PANEL_JSON, 2 000 au départ) dès qu'il l'a lu"));
-            row(ui, tr!("Capacité du condenseur"), &mut x.capacity, 1000.0..=10_000_000.0, 1000.0, "", tr!("Secours seulement : le pilote prend le volume maximal donné par le jeu (VALVE_PANEL_JSON, 360 000 au départ) dès qu'il l'a lu"));
+            row(ui, tr!("Éjecteur OMSI : ouverture normale"), &mut x.omsi_base, 0.0..=100.0, 1.0, tr!(" %"), tr!("30 % dans le jeu (étape P12_C5)"));
+            row(ui, tr!("Éjecteur OMSI : ouverture min"), &mut x.omsi_min, 0.0..=100.0, 1.0, tr!(" %"), tr!("15 % dans le jeu"));
+            row(ui, tr!("Éjecteur OMSI : ouverture max sans vide"), &mut x.omsi_max, 0.0..=100.0, 1.0, tr!(" %"), tr!("60 % dans le jeu"));
+            gains(ui, tr!("Correction du niveau de rétention (PID)"), "% / %", &mut x.retention_gains);
+            row(ui, tr!("Capacité du réservoir de rétention (secours)"), &mut x.retention_capacity, 1.0..=1_000_000.0, 10.0, "", tr!("Secours seulement : le pilote prend le volume maximal donné par le jeu (VALVE_PANEL_JSON, 2 000 au départ) dès qu'il l'a lu"));
+            row(ui, tr!("Capacité du condenseur (secours)"), &mut x.capacity, 1000.0..=10_000_000.0, 1000.0, "", tr!("Secours seulement : le pilote prend le volume maximal donné par le jeu (VALVE_PANEL_JSON, 360 000 au départ) dès qu'il l'a lu"));
             row(ui, tr!("Alerte vide faible sous"), &mut x.vacuum_low_alert, 0.0..=100.0, 0.5, tr!(" %"), tr!("Quand les turbines produisent ; elles se déchargent s'il y reste"));
             row(ui, tr!("Alerte niveau sous"), &mut x.level_low_alert, 0.0..=100.0, 0.5, tr!(" %"), "");
             row(ui, tr!("Alerte niveau au-dessus de"), &mut x.level_high_alert, 0.0..=100.0, 0.5, tr!(" %"), "");
