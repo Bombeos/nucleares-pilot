@@ -840,6 +840,9 @@ After an incident on the core, `coeur.csv` is useful too (it is replaced at the 
   speed of the pump, and leaves it at 0% when there is nothing to filter: you can leave the switch on. It tells you what
   is missing: a pump that does not start, or a closed valve. While the pump does not start, it asks for 1% so as to see
   it run as soon as you switch it on.
+- Boron injection needs nothing done by hand: the dosing pump has no switch, the requested dose turns it on. The game
+  takes up to about 2 s of real time to power it, at any game speed: an injection only counts down once the pump runs.
+  The pilot warns you if the pump does not start within 5 s of real time (6 s at ×1).
 - The PID gains were only tuned on the mock game: start with one system at a time, watching the curve in the game.
 - Core: first do a start-up with the core in TEST (the log shows the positions the pilot would send), then in AUTO,
   with boron and safety in AUTO as well (boron is what slows things down if the rods reach their lowest). Watch the

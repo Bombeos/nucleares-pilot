@@ -908,6 +908,9 @@ les 5 précédents sont gardés en `coeur-1.csv`…).
   chimie). Le pilote ne règle que la vitesse de la pompe, et la laisse à 0 % quand il n'a rien à filtrer : tu peux
   laisser l'interrupteur sur marche. Il dit ce qui manque : pompe qui ne démarre pas, ou vanne fermée. Tant que la
   pompe ne démarre pas, il lui demande 1 % pour la voir repartir dès que tu l'allumes.
+- L'injection de bore ne demande rien à la main : la pompe de dosage n'a pas d'interrupteur, c'est la dose demandée
+  qui l'allume. Le jeu met jusqu'à 2 s réelles environ à lui donner du courant, à toute vitesse : une injection ne se
+  décompte qu'une fois la pompe en marche. Le pilote prévient si elle ne démarre pas en 5 s réelles (6 s en ×1).
 - Les gains des PID n'ont été réglés que sur le faux jeu : commence un élément à la fois, en
   regardant la courbe dans le jeu.
 - Cœur : fais d'abord un démarrage avec le cœur en ESSAI (le journal montre les positions que le

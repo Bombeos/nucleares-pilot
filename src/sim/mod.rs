@@ -536,10 +536,12 @@ pub struct Sim {
     /// manœuvrés par le joueur seulement. Comme le jeu : la pompe tourne même vannes fermées.
     pub filter_switch: bool,
     pub column_valves: [SimValve; 2],
-    /// Temps réel (s) que le jeu met à montrer une pompe de bore en marche, et temps de marche demandé
-    /// (s de jeu) au dosage et au filtre.
+    /// Temps réel (s) que le jeu met à donner du courant à une pompe de bore, donc à la mettre en marche,
+    /// et temps de marche demandé (s de jeu) au dosage et au filtre.
     pub boron_pump_lag_s: f64,
     pub boron_pumps_on_s: [f64; 2],
+    /// La pompe de dosage peut avoir du courant (elle n'a pas d'interrupteur).
+    pub dosing_power: bool,
     pub xenon: f64,
     /// Iode et xénon qui évoluent comme dans le vrai jeu (voir [`IODINE_GAIN`]) au lieu du xénon
     /// simplifié du faux jeu. Se règle avec [`Sim::with_game_poison`].
@@ -765,6 +767,7 @@ impl Sim {
             column_valves: [SimValve::opened(), SimValve::opened()],
             boron_pump_lag_s: 0.0,
             boron_pumps_on_s: [0.0; 2],
+            dosing_power: true,
             xenon: 0.805,
             game_poison: false,
             prim_ordered: [50.0; LOOPS],
@@ -971,7 +974,7 @@ impl Sim {
     /// Bore versé à ce pas (ppm), comme par le jeu : une dose d'un coup par minute de jeu, et une petite dès
     /// que la pompe démarre (journaux de l'auteur : 4 ppm puis 20 par minute, pour 20 g/min commandés).
     fn game_dose(&mut self) -> f64 {
-        if self.dosage_rate <= 0.0 {
+        if !self.dosing_runs() {
             self.dose_minute = None;
             return 0.0;
         }
@@ -1330,7 +1333,13 @@ impl Sim {
 
         // Chimie et xénon.
         let up = self.upgrades;
-        let dosed = if self.steady.is_some() { self.game_dose() } else { self.dosage_rate / 100.0 * 4.0 * up.dosing_pump * dt };
+        let dosed = if self.steady.is_some() {
+            self.game_dose()
+        } else if self.dosing_runs() {
+            self.dosage_rate / 100.0 * 4.0 * up.dosing_pump * dt
+        } else {
+            0.0
+        };
         let [dosing, filtering] = [self.dosage_rate > 0.0, self.filter_on()];
         for (on_s, on) in self.boron_pumps_on_s.iter_mut().zip([dosing, filtering]) {
             *on_s = if on { *on_s + dt } else { 0.0 };
@@ -1634,10 +1643,9 @@ impl Sim {
         n("CHEM_BORON_DOSAGE_ORDERED", self.dosage_rate);
         n("CHEM_BORON_FILTER_ORDERED", self.filter_speed);
         n("CHEMICAL_DOSING_PUMP_DRY_STATUS", 4.0);
-        let lag = self.boron_pump_lag_s * self.speed;
-        let status = |on: bool, on_s: f64| if on && on_s >= lag { 2.0 } else { 0.0 };
-        n("CHEMICAL_FILTER_PUMP_STATUS", status(self.filter_on(), self.boron_pumps_on_s[1]));
-        n("CHEMICAL_DOSING_PUMP_STATUS", status(self.dosage_rate > 0.0, self.boron_pumps_on_s[0]));
+        let status = |runs: bool| if runs { 2.0 } else { 0.0 };
+        n("CHEMICAL_FILTER_PUMP_STATUS", status(self.filter_on() && self.boron_pumps_on_s[1] >= self.boron_pump_lag()));
+        n("CHEMICAL_DOSING_PUMP_STATUS", status(self.dosing_runs()));
         n("CORE_FACTOR", self.core_factor());
         n("CORE_XENON_CUMULATIVE", self.xenon_pct());
         n("CORE_IODINE_CUMULATIVE", self.gc.iodine_pct);
@@ -1798,6 +1806,16 @@ impl Sim {
         self.filter_switch && self.filter_speed >= 1.0
     }
 
+    /// Temps (s de jeu) avant qu'une pompe de bore ait du courant.
+    fn boron_pump_lag(&self) -> f64 {
+        self.boron_pump_lag_s * self.speed
+    }
+
+    /// La pompe de dosage tourne : une dose demandée, et du courant.
+    fn dosing_runs(&self) -> bool {
+        self.dosage_rate > 0.0 && self.dosing_power && self.boron_pumps_on_s[0] >= self.boron_pump_lag()
+    }
+
     fn valves(&self) -> [(&'static str, SimValve); 21] {
         // Vannes d'entrée des éjecteurs et de retour : le faux jeu suppose que ce sont les mêmes que
         // les vannes STEAM_EJECTOR_* (le tableau montre leur position).
@@ -1843,7 +1861,8 @@ impl Sim {
         });
         let filter = ("BC_0_QUIMICA_CIRCULACION_QUIMICA".to_string(), "BOMBA_Q2_FILTRADO".to_string(), self.filter_on());
         let mut pumps = Map::new();
-        for (key, id, on) in loops.chain([filter]) {
+        let dosing = ("BC_0_QUIMICA_DOSIFICADORA".to_string(), "BOMBA_Q1_DOSIFICADORA".to_string(), self.dosing_runs());
+        for (key, id, on) in loops.chain([filter, dosing]) {
             // Comme le jeu : « EnergySufficent » est faux dès que la pompe ne tourne pas.
             let state = json!({ "Active": on, "Dry": false, "Overload": false, "SetSpeedReached": true,
                 "EnergySufficent": on, "MaintenanceRequired": false, "UnderConstruction": false,

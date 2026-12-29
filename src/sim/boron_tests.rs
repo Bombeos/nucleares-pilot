@@ -216,25 +216,37 @@ fn barres_calmes_quand_le_bore_et_la_demande_changent() {
     });
 }
 
-/// Pilote face à la partie du 28/12, avec trop de bore (barres trop sorties : il faut filtrer), à la
-/// vitesse `speed` du jeu. Les pompes de bore y mettent `lag` s réelles à se montrer en marche.
-struct Filtering {
+/// Pilote face à la partie du 28/12, à la vitesse `speed` du jeu. Les pompes de bore y mettent `lag` s
+/// réelles à démarrer.
+struct BoronPumps {
     sim: Sim,
     settings: Settings,
     pilot: Pilot,
+    /// Début des alertes suivies.
+    watched: &'static str,
 }
 
-impl Filtering {
-    fn new(speed: f64, lag: f64) -> Self {
-        let (mut sim, mut settings, pilot) = partie_28_12(2600.0, 66.0, 64.0);
-        settings.boron.auto_level = false;
-        sim.speed = speed;
-        sim.boron_pump_lag_s = lag;
-        Self { sim, settings, pilot }
+impl BoronPumps {
+    /// Trop de bore, barres trop sorties : il faut filtrer.
+    fn filtering(speed: f64, lag: f64) -> Self {
+        let mut game = Self::with(partie_28_12(2600.0, 66.0, 64.0), speed, lag, "La filtration n");
+        game.settings.boron.auto_level = false;
+        game
     }
 
-    /// `seconds` s de jeu, lues toutes les 0,16 s réelles comme dans son journal ; renvoie les alertes de
-    /// filtration vues (une fois chacune).
+    /// Trop peu de bore pour que le cœur dure : le pilote injecte par à-coups.
+    fn dosing(speed: f64, lag: f64) -> Self {
+        Self::with(partie_28_12(732.0, 5.0, 0.5), speed, lag, "L'injection de bore ne démarre pas")
+    }
+
+    fn with((mut sim, settings, pilot): (Sim, Settings, Pilot), speed: f64, lag: f64, watched: &'static str) -> Self {
+        sim.speed = speed;
+        sim.boron_pump_lag_s = lag;
+        Self { sim, settings, pilot, watched }
+    }
+
+    /// `seconds` s de jeu, lues toutes les 0,16 s réelles comme dans son journal ; renvoie les alertes
+    /// suivies qui sont apparues (une fois chacune).
     fn run(&mut self, seconds: f64) -> Vec<(crate::control::Level, String)> {
         const READ_S: f64 = 0.16;
         let mut seen = Vec::new();
@@ -254,9 +266,19 @@ impl Filtering {
         seen
     }
 
+    /// Laisse tourner jusqu'à ce que `reached` soit vrai ; renvoie les alertes suivies qui sont apparues.
+    fn run_until(&mut self, reached: impl Fn(&Sim) -> bool) -> Vec<(crate::control::Level, String)> {
+        let (mut seen, end) = (Vec::new(), self.sim.time + 900.0);
+        while !reached(&self.sim) {
+            assert!(self.sim.time < end, "toujours rien après 900 s de jeu");
+            seen.extend(self.run(0.5));
+        }
+        seen
+    }
+
     fn alerts(&self) -> Vec<(crate::control::Level, String)> {
         let alerts = &self.pilot.report().alerts;
-        alerts.iter().filter(|a| a.message.contains("La filtration n")).map(|a| (a.level, a.message.to_string())).collect()
+        alerts.iter().filter(|a| a.message.contains(self.watched)).map(|a| (a.level, a.message.to_string())).collect()
     }
 }
 
@@ -265,7 +287,7 @@ fn filtration_sans_alerte_quand_tout_est_pret() {
     // La pompe met jusqu'à 2 s réelles à se montrer en marche : 8 s de jeu en ×4, plus que les 6 s de jeu
     // qu'attendait l'ancienne alerte.
     for (speed, lag) in [(1.0, 2.0), (4.0, 0.9), (4.0, 2.0)] {
-        let mut game = Filtering::new(speed, lag);
+        let mut game = BoronPumps::filtering(speed, lag);
         let ppm = game.sim.boron_ppm;
         let alerts = game.run(900.0);
         assert!(game.sim.boron_ppm < ppm - 20.0, "×{speed} : bore {ppm:.0} → {:.0} ppm", game.sim.boron_ppm);
@@ -279,7 +301,7 @@ fn filtration_pompe_eteinte_vannes_ouvertes() {
     // accusait les vannes, et restait affichée après la mise en marche.
     use crate::control::Level;
     for speed in [1.0, 4.0] {
-        let mut game = Filtering::new(speed, 0.5);
+        let mut game = BoronPumps::filtering(speed, 0.5);
         game.sim.filter_switch = false;
         let ppm = game.sim.boron_ppm;
         let alerts = game.run(900.0);
@@ -303,7 +325,7 @@ fn filtration_pompe_eteinte_vannes_ouvertes() {
 #[test]
 fn filtration_pompe_eteinte_carte_sur_off() {
     // Le pilote demandait 1 % pour voir l'interrupteur : sur OFF, il ne laisse pas cet ordre derrière lui.
-    let mut game = Filtering::new(4.0, 0.5);
+    let mut game = BoronPumps::filtering(4.0, 0.5);
     game.sim.filter_switch = false;
     game.run(900.0);
     assert!(game.sim.filter_speed >= 1.0);
@@ -317,7 +339,7 @@ fn filtration_pompe_eteinte_carte_sur_off() {
 fn filtration_vannes_fermees() {
     // Vannes fermées, le jeu montre quand même la pompe en marche : le pilote ne le voyait pas.
     for closed in [[true, false], [false, true], [true, true]] {
-        let mut game = Filtering::new(4.0, 0.5);
+        let mut game = BoronPumps::filtering(4.0, 0.5);
         let ppm = game.sim.boron_ppm;
         for (valve, closed) in game.sim.column_valves.iter_mut().zip(closed) {
             valve.position = if closed { 0.0 } else { 100.0 };
@@ -329,4 +351,69 @@ fn filtration_vannes_fermees() {
         game.run(5.0);
         assert!(game.alerts().is_empty(), "{:?}", game.alerts());
     }
+}
+
+#[test]
+fn injection_sans_fausse_alerte() {
+    injects(1.0, &[0.0, 2.3]);
+}
+
+#[test]
+fn injection_sans_fausse_alerte_en_vitesse_x4() {
+    // La partie de l'auteur du 29/12 : le jeu met jusqu'à 2,3 s réelles à donner du courant à la pompe, et
+    // l'à-coup finissait avant (≈ 1,2 s). Rien n'était injecté et le pilote accusait la pompe.
+    injects(4.0, &[0.0, 1.0, 1.5, 2.3]);
+}
+
+/// Le bore monte par à-coups, sans alerte, quel que soit le temps `lags` que la pompe met à démarrer.
+fn injects(speed: f64, lags: &[f64]) {
+    for &lag in lags {
+        let mut game = BoronPumps::dosing(speed, lag);
+        let ppm = game.sim.boron_ppm;
+        let alerts = game.run(1500.0);
+        assert!(alerts.is_empty(), "×{speed}, {lag} s : {alerts:?}");
+        // ≈ 14 à-coups, qui versent 4 ppm au moins et 44 au plus.
+        let gained = game.sim.boron_ppm - ppm;
+        eprintln!("×{speed}, {lag} s : bore +{gained:.0} ppm en 1500 s de jeu");
+        assert!((50.0..450.0).contains(&gained), "×{speed}, {lag} s : bore +{gained:.0} ppm");
+    }
+}
+
+#[test]
+fn injection_pompe_sans_courant() {
+    // Une vraie panne se voit toujours, à toute vitesse, et l'alerte part quand la pompe redémarre.
+    use crate::control::Level;
+    for speed in [1.0, 4.0] {
+        let mut game = BoronPumps::dosing(speed, 1.0);
+        game.sim.dosing_power = false;
+        let ppm = game.sim.boron_ppm;
+        assert!(game.run_until(|sim| sim.dosage_rate > 0.0).is_empty(), "×{speed} : alerte avant l'injection");
+        let alerts = game.run(100.0);
+        assert!(alerts.len() == 1 && alerts[0].0 == Level::Warning && alerts[0].1.contains("courant"), "×{speed} : {alerts:?}");
+        assert_eq!(game.sim.boron_ppm, ppm);
+        // Entre deux à-coups, l'injection est toujours voulue : l'alerte reste.
+        assert!(!game.alerts().is_empty(), "×{speed} : alerte disparue");
+
+        game.sim.dosing_power = true;
+        game.run_until(|sim| sim.boron_ppm > ppm);
+        game.run(5.0);
+        assert!(game.alerts().is_empty(), "×{speed} : {:?}", game.alerts());
+    }
+}
+
+#[test]
+fn injection_coupure_passagere() {
+    // Le 29/12 à 00:36, la salle chimie a perdu le courant 3,8 s pendant l'injection d'un arrêt en ×4.
+    let mut sim = Sim::cold_touchy_core().with_game_poison(0.0, 0.0).with_game_heat();
+    sim.boron_ppm = 100.0;
+    let mut game = BoronPumps::with((sim, touchy_settings(), Pilot::new()), 4.0, 1.0, "L'injection de bore ne démarre pas");
+    game.run_until(|sim| sim.dosage_rate > 0.0 && sim.boron_pumps_on_s[0] > 4.0);
+    game.sim.dosing_power = false;
+    let mut alerts = game.run(3.8 * 4.0);
+    game.sim.dosing_power = true;
+    alerts.extend(game.run(100.0));
+    assert!(alerts.is_empty(), "{alerts:?}");
+    // La même coupure, mais qui dure.
+    game.sim.dosing_power = false;
+    assert_eq!(game.run(100.0).len(), 1);
 }
