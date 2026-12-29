@@ -248,7 +248,7 @@ ensuite la procédure. La carte du cœur affiche le programme en cours et un bou
 | Arrêt | Rien : les barres restent enfoncées. Bouton **« ▶ Démarrer le réacteur »**. |
 | Démarrage et production | 1. **Vérifications** (ordre du jeu) : au moins une pompe primaire en marche ; pour chaque circuit en service, pompe secondaire allumée et GV rempli à 60 % ; pompe de circulation du condenseur en marche ; dose de bore prête si le bore est en AUTO. 2. **Approche de la criticité** : sortie **rapide** jusqu'un peu avant la position d'allumage prévue par le modèle (0,8 % avant, le double tant que le modèle n'a rien appris), puis approche **fine** (0,05 % par seconde) en surveillant `CORE_FACTOR` ; sans `CORE_FACTOR`, paliers de 1 % avec 20 s d'observation comme avant ; si les barres arrivent au maximum sans que le cœur chauffe, le bore (en AUTO) dilue. 3. **Montée en température** : dès que le cœur s'allume, les barres tiennent une **vitesse de chauffe** (0,25 °C/s ≈ 120 °C par heure de jeu, réglable), en ralentissant à l'approche de la cible. 4. **Maintien** (dès la phase « puissance », cible − 20 °C, pour suivre les turbines qui prennent la vapeur) : PID sur la température ; la puissance suit ce que les turbines prélèvent ; à faible puissance (cœur chaud sans turbines), le cœur reste allumé au minimum tant qu'il ne dépasse pas sa cible de 4 °C. Bouton **« ⏹ Mettre à l'arrêt »**. |
 | Mise à l'arrêt | 1. **Découplage** : les barres tiennent la température pendant que les turbines baissent leur charge, et la carte te dit ce que toi seul peux faire (demander l'arrêt de maintenance à la ville, vérifier l'alimentation externe, ouvrir les disjoncteurs). 2. **Insertion de toutes les barres**, d'un coup, dès que la dernière turbine est découplée. Bouton **« ▶ Annuler et reprendre la production »** ; sur la page du cœur, **« Enfoncer les barres sans attendre »** passe l'étape 1. |
-| Refroidissement | Barres enfoncées : pompes primaires, circulation du condenseur et contournement **à 100 %**, GV gardés à leur niveau, jusqu'à ce que le jeu dise le cœur froid (`CORE_TEMP_RESIDUAL`, 55 °C). Tout revient ensuite à sa vitesse normale et le programme repasse à « Arrêt ». Le bore remet la dose d'arrêt. Bouton **« ▶ Démarrer le réacteur »** pour repartir avant la fin ; sur la page du cœur, **« Arrêter de refroidir »** garde le cœur chaud. |
+| Refroidissement | Barres enfoncées : pompes primaires, circulation du condenseur et contournement **à 100 %**, GV gardés à leur niveau, jusqu'à ce que le jeu dise le cœur froid (`CORE_TEMP_RESIDUAL`, 55 °C). Si le cœur reste allumé barres à fond, le bore finit l'arrêt (voir plus bas). Tout revient ensuite à sa vitesse normale et le programme repasse à « Arrêt ». Le bore remet la dose d'arrêt. Bouton **« ▶ Démarrer le réacteur »** pour repartir avant la fin ; sur la page du cœur, **« Arrêter de refroidir »** garde le cœur chaud. |
 
 **Pourquoi cet ordre.** Il suit l'arrêt automatique du jeu lui-même :
 
@@ -267,6 +267,17 @@ ensuite la procédure. La carte du cœur affiche le programme en cours et un bou
   cœur ne perd presque rien tout seul : ce sont les pompes qui le refroidissent. Sur le faux jeu réglé sur la
   partie de référence (difficulté normale), le cœur est froid 7 min après les barres au lieu de 10 avec un
   circuit, 12 au lieu de 19 avec trois.
+
+**Quand le cœur reste allumé barres à fond.** Des barres usées n'absorbent plus toute la chaleur d'une cellule
+neuve : le cœur chauffe encore un peu et ne passe pas sous 55 °C. Le pilote le voit à `CORE_FACTOR`, qui ne tombe
+pas à zéro. C'est alors une étape de plus de l'arrêt : il te prévient et ajoute du bore, 40 ppm à la fois, juste
+assez pour que le cœur devienne froid et le reste (le bore calme la chaleur, mais ne l'éteint pas tout à fait). S'il
+se réchauffe plus tard, quand le xénon s'en va, il en remet un peu. Pour l'éteindre vraiment : cœur en mode
+SHUTDOWN, remonte la cellule (le jeu ne le permet que sous 60 °C) et change ses barres. D'ici là, garde une pompe
+primaire en marche : le jeu refuse les réparations tant que le cœur est allumé. Tes réglages restent respectés : si
+le bore n'est pas en AUTO, si la dose à l'arrêt est décochée ou si le bore maximal est trop bas, l'alerte dit quoi
+changer et combien de ppm il faut. Sans ordre d'arrêt, le pilote prévient seulement. En difficulté avancée, où le cœur
+ne perd presque rien tout seul, le bore peut ne pas suffire : l'alerte le dit.
 
 **Ce que montre l'écran pendant un arrêt.** En haut de la fenêtre, sur toutes les pages, « Mise à l'arrêt » et ce
 qu'elle attend. Quand il ne manque plus que toi, « à toi : ouvre le disjoncteur, turbine n » s'y affiche en orange, et
@@ -1013,10 +1024,10 @@ cargo run --release
 cargo test --release
 ```
 
-310 tests (308 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
+330 tests (328 dans la bibliothèque, 2 de robustesse), dont des essais en boucle fermée où le pilote conduit le faux jeu (suivi de la demande
 pendant une heure de jeu, bore par phases avec un démarrage complet depuis l'arrêt à froid,
 démarrage et mise à l'arrêt du cœur sur ordre, arrêt complet jusqu'au cœur froid (découplage, barres, pompes à
-fond), avec un ou trois circuits, avec ou sans alimentation externe, annulé, accéléré ou repris après une mise à jour, pas de redémarrage après un SCRAM, préborication
+fond), avec un ou trois circuits, avec ou sans alimentation externe, annulé, accéléré ou repris après une mise à jour, arrêt fini par le bore avec des barres usées, pas de redémarrage après un SCRAM, préborication
 et reborication, dilution, emballement du cœur, cœur qui réagit comme dans le vrai jeu (allumage à 96,46 %
 d'insertion, d'après le code du jeu) démarré sans yo-yo ni pic de puissance à 700 et 2000 ppm et
 tenu à 350 °C, modèle du cœur appris puis réutilisé au démarrage suivant, démarrage sans
@@ -1081,6 +1092,7 @@ src/
     safety.rs          sécurités anti-SCRAM
     reactor.rs         cœur (démarrage, production, mise à l'arrêt) et bore (par phases)
     core_model.rs      modèle du cœur appris (allumage, pente, chimie), data/modele_coeur.json
+    quench.rs          cœur qui reste allumé barres à fond : le bore finit l'arrêt
     cells.rs           cellules de combustible et leurs bancs de barres : chaleur de l'ensemble, bancs qui suivent
     xenon.rs           prévision du xénon (équilibre, délai, barres suffisantes ou bore à filtrer), meilleur niveau de bore
     lowest_heat.rs     chaleur la plus basse qui tient la température du cœur

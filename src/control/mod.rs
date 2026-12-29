@@ -42,6 +42,7 @@ pub mod outbox;
 pub mod phase;
 pub mod plant;
 pub mod primary;
+pub mod quench;
 pub mod reactor;
 pub mod safety;
 pub mod secondary;
@@ -65,6 +66,7 @@ pub use maintenance::{MaintenanceReport, Stage, StepState};
 pub use outbox::{Command, CommandValue, Outbox, ValveAction};
 pub use phase::{Phase, PhaseInfo};
 pub use plant::{Plant, ValvePanel, Values};
+pub use quench::{Care, StillLit};
 pub use reactor::CoreProgram;
 pub use settings::{CoreOrder, MaintenanceTarget, Mode, Modes, SUBSYSTEMS, Settings, Subsystem};
 pub use turbine::{TotalDemandCheck, TotalDemandGauge, TurbineStep};
@@ -184,10 +186,12 @@ pub struct KeyValues {
     pub core_waits_for_breaker: bool,
     /// Mise à l'arrêt : turbines déchargées dont le joueur doit ouvrir le disjoncteur.
     pub breakers_to_open: [bool; plant::LOOPS],
-    /// Le cœur est froid (le jeu le dit, voir [`Plant::core_cold`]).
+    /// Le cœur est froid et le restera (voir [`reactor::RodsLoop::core_cold`]).
     pub core_cold: Option<bool>,
     /// Température sous laquelle il est froid (°C) : le but du refroidissement.
     pub core_cold_temp: f64,
+    /// Cœur encore allumé barres enfoncées à fond.
+    pub still_lit: Option<StillLit>,
     /// Turbines déclenchées (survitesse), en attente du réarmement par le joueur.
     pub turbine_tripped: bool,
     /// Poste électrique : bancs de résistances (max, branché, absorbé) et transformateurs.
@@ -255,6 +259,8 @@ pub struct Ctx<'a> {
     pub cooling: bool,
     /// Dose de bore à préparer à l'arrêt (ppm) : celle du réglage, ou celle que le pilote a choisie.
     pub boron_dose: f64,
+    /// Bore à atteindre pour finir un arrêt que les barres ne finissent pas (ppm, voir [`quench`]).
+    pub quench: Option<f64>,
     pub out: &'a mut Outbox,
     pub alerts: &'a mut Vec<Alert>,
 }
@@ -638,6 +644,7 @@ impl Pilot {
                         capacity: &capacity,
                         cooling: false,
                         boron_dose,
+                        quench: None,
                         out: &mut self.outbox,
                         alerts: &mut alerts,
                     };
@@ -667,6 +674,7 @@ impl Pilot {
                 capacity: &capacity,
                 cooling: false,
                 boron_dose,
+                quench: None,
                 out: &mut self.outbox,
                 alerts: &mut alerts,
             };
@@ -682,6 +690,7 @@ impl Pilot {
         self.rods.cold_needed = self.maintenance.needs_cold_core();
         let rods_report = self.rods.step(&mut ctx, e[Subsystem::Rods.index()], &phase, &overrides_for(Subsystem::Rods));
         ctx.cooling = e[Subsystem::Rods.index()] && self.rods.cooling();
+        ctx.quench = self.rods.quench_dose(settings, &plant);
         let core_stable = temp_rate.is_some_and(|r| r.abs() <= settings.boron.max_temp_rate) && !self.rods.is_waiting();
         let boron_report =
             self.boron.step(&mut ctx, e[Subsystem::Boron.index()], &phase, core_stable, &overrides_for(Subsystem::Boron), &forecast);
@@ -766,7 +775,8 @@ impl Pilot {
             core_program,
             core_waits_for_breaker: core_program == Some(CoreProgram::Stop) && self.rods.waits_for_breaker(),
             breakers_to_open: self.turbine.breakers_to_open(),
-            core_cold: plant.core_cold(),
+            core_cold: self.rods.core_cold(&plant),
+            still_lit: self.rods.still_lit(),
             core_cold_temp: plant.cold_temp(),
             turbine_tripped: e[Subsystem::Turbine.index()] && self.turbine.tripped(),
             grid: self.grid.gauge(),
@@ -842,6 +852,7 @@ impl Pilot {
                     capacity: &capacity,
                     cooling: false,
                     boron_dose: settings.boron.shutdown_ppm,
+                    quench: None,
                     out: &mut self.outbox,
                     alerts: &mut alerts,
                 };

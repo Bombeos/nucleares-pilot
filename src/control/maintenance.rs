@@ -480,6 +480,13 @@ impl Maintenance {
             if program == Some(CoreProgram::Run) {
                 return StepState::Player(text!("le cœur est relancé : appuie sur « Mettre à l'arrêt », ou annule la maintenance"));
             }
+            // Barres usées : le bore tient le cœur froid sans l'éteindre, et le jeu refuse alors les réparations.
+            if program == Some(CoreProgram::Shutdown) && ctx.plant.service.core_lit == Some(true) && ctx.plant.core_temp.is_some_and(|t| t <= limit) {
+                return StepState::Player(text!(
+                    "le cœur est froid mais encore un peu allumé, et le jeu refuse alors les réparations : mets-le en mode SHUTDOWN et \
+                     remonte sa cellule"
+                ));
+            }
             if program == Some(CoreProgram::Shutdown) {
                 return StepState::Player(text!("appuie sur « Refroidir le cœur » : il est à {temp}, il faut {limit:.0} °C au plus"));
             }

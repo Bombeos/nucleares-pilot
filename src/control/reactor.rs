@@ -37,7 +37,8 @@
 //!        automatismes) jusqu'à ce que le jeu dise le cœur froid (CORE_TEMP_RESIDUAL, 55 °C). Le
 //!        réacteur repasse alors en « Arrêt ». Après un SCRAM, le même ordre d'arrêt lance le
 //!        refroidissement seul ; le pilote ne le fait jamais de lui-même (un cœur chaud redémarre plus
-//!        vite), et [`CoreOrder::KeepHot`] l'arrête en route.
+//!        vite), et [`CoreOrder::KeepHot`] l'arrête en route. Des barres usées peuvent laisser le cœur
+//!        allumé même enfoncées à fond : le bore finit alors l'arrêt ([`super::quench`]).
 //!
 //!   Contre le « claquement » des barres : la chaleur demandée monte d'au plus 0,1 par s (le jeu
 //!   compte un pic de puissance, qui fait produire plus d'iode puis de xénon, au-delà de +0,5 d'un
@@ -69,6 +70,7 @@ use super::core_model::{Chemistry, CoreView, READING_LAG_S};
 use super::lowest_heat::{self, LowestHeat};
 use super::phase::{Phase, PhaseInfo, SHUTDOWN_EXTRACTION};
 use super::plant::{FUEL_BAYS, PUMP_MIN_ORDER, Plant, pump_off_short, pump_running};
+use super::quench::{Quench, StillLit};
 use super::safety::Overrides;
 use super::settings::{CoreOrder, CoreRequest, RodsSettings, Settings};
 use super::xenon::Forecast;
@@ -186,6 +188,8 @@ enum Step {
     FinalInsertion,
     /// Barres enfoncées : pompes, condenseur et contournement à fond jusqu'au cœur froid.
     Cooling,
+    /// La même chose, quand les barres ne suffisent pas à éteindre le cœur : le bore s'en charge.
+    Quenching,
 }
 
 impl Step {
@@ -199,6 +203,7 @@ impl Step {
             Step::Unload => text!("température tenue, en attente du découplage des turbines"),
             Step::FinalInsertion => text!("insertion de toutes les barres"),
             Step::Cooling => text!("barres enfoncées, pompes et condenseur à fond"),
+            Step::Quenching => text!("cœur encore allumé barres à fond, il faut du bore pour finir l'arrêt"),
         }
     }
 
@@ -290,6 +295,8 @@ pub struct RodsLoop {
     cool_down: bool,
     /// La maintenance de la centrale attend un cœur froid : il est refroidi même si le réglage ne le veut pas.
     pub cold_needed: bool,
+    /// Cœur resté allumé barres enfoncées à fond.
+    quench: Quench,
     /// Événement à signaler : niveau, message, heure de fin (horloge du pilote).
     note: Option<(Level, Text, f64)>,
 }
@@ -322,6 +329,7 @@ impl Default for RodsLoop {
             cool_from: 0.0,
             cool_down: false,
             cold_needed: false,
+            quench: Quench::default(),
             note: None,
         }
     }
@@ -345,10 +353,26 @@ impl RodsLoop {
     /// contournement et l'eau des GV se mettent alors à fond.
     pub fn cooling(&self) -> bool {
         match self.step {
-            Step::Cooling => true,
+            Step::Cooling | Step::Quenching => true,
             Step::FinalInsertion => self.cool_down,
             _ => false,
         }
+    }
+
+    /// Le cœur est froid et le restera : le jeu le dit froid, et il n'est pas allumé au point de se
+    /// réchauffer (sauf si le pilote s'en occupe déjà). `None` si rien n'est lisible.
+    pub fn core_cold(&self, plant: &Plant) -> Option<bool> {
+        plant.core_cold().map(|cold| cold && (!self.quench.heats_for_sure() || self.quench.led()))
+    }
+
+    /// Cœur encore allumé barres enfoncées à fond.
+    pub fn still_lit(&self) -> Option<StillLit> {
+        self.quench.state()
+    }
+
+    /// Bore à atteindre pour finir l'arrêt (ppm), s'il en faut plus que la dose.
+    pub fn quench_dose(&self, settings: &Settings, plant: &Plant) -> Option<f64> {
+        self.quench.dose(settings, plant.boron_ppm)
     }
 
     /// Mise à l'arrêt en attente du découplage des turbines par le joueur.
@@ -416,12 +440,14 @@ impl RodsLoop {
         let order = self.take_order(s.request);
         let prev_phase = std::mem::replace(&mut self.last_phase, phase.phase);
         let mut rep = SubsystemReport::new(Subsystem::Rods);
+        self.quench.measure(ctx, phase);
 
         if !active {
             self.program = None;
             rep.line(text!("Température cœur"), text!("{} (cible {:.0} °C)", show(p.core_temp, 1, "°C"), s.target_temp));
             rep.line(text!("Barres"), rods_text(p, inserted_100));
             self.check_cells(ctx, &mut rep);
+            self.quench.conclude(ctx, None);
             model_lines(ctx, &mut rep);
             self.apply_safety_only(ctx, ov, &mut rep, LoopState::Manual);
             return rep;
@@ -447,7 +473,8 @@ impl RodsLoop {
 
         // 2. Ordres du joueur.
         self.cool_down = s.cool_down || self.cold_needed;
-        let cold = p.core_cold();
+        // Froid, mais encore assez allumé pour se réchauffer : l'arrêt n'est pas fini.
+        let cold = p.core_cold().map(|cold| cold && !self.quench.heats());
         match (order, program) {
             (Some(CoreOrder::Start), CoreProgram::Shutdown | CoreProgram::Stop | CoreProgram::Cooldown) => {
                 program = CoreProgram::Run;
@@ -484,6 +511,7 @@ impl RodsLoop {
                 self.goto(if cool { Step::Cooling } else { Step::Idle }, temp, ext);
             }
             (Some(CoreOrder::KeepHot), CoreProgram::Cooldown) => {
+                self.quench.release();
                 program = CoreProgram::Shutdown;
                 self.goto(Step::Idle, temp, ext);
             }
@@ -515,12 +543,14 @@ impl RodsLoop {
                 CoreProgram::Cooldown if cold == Some(true) => {
                     program = CoreProgram::Shutdown;
                     self.goto(Step::Idle, temp, ext);
-                    self.notify(
-                        Level::Info,
+                    let done = if self.quench.state().is_some() {
+                        text!("Arrêt à froid terminé : cœur à {temp:.0} °C, encore un peu allumé et tenu froid par le bore. Garde une \
+                         pompe primaire en marche tant que la cellule n'est pas remontée")
+                    } else {
                         text!("Arrêt à froid terminé : cœur à {temp:.0} °C, barres enfoncées. Pompes et condenseur reviennent à \
-                         leur vitesse normale ; tu peux maintenant les éteindre dans le jeu, comme le chauffage du pressuriseur"),
-                        clock,
-                    );
+                         leur vitesse normale ; tu peux maintenant les éteindre dans le jeu, comme le chauffage du pressuriseur")
+                    };
+                    self.notify(Level::Info, done, clock);
                 }
                 _ => {}
             }
@@ -545,6 +575,9 @@ impl RodsLoop {
         if self.step == Step::Unload && (!p.any_coupled() || ov.rods_max_extraction.is_some()) {
             self.goto(Step::FinalInsertion, temp, ext);
         }
+        if matches!(self.step, Step::Cooling | Step::Quenching) {
+            self.step = if self.quench.heats_for_sure() { Step::Quenching } else { Step::Cooling };
+        }
 
         rep.line(text!("Programme"), text!("{} : {}", program.label(), self.step.label()));
         if matches!(self.step, Step::Idle | Step::Checks | Step::Approach | Step::HeatUp) {
@@ -555,7 +588,7 @@ impl RodsLoop {
             );
         }
         let rate = show(ctx.temp_rate, 2, "°C/s");
-        let heat = if matches!(self.step, Step::Idle | Step::FinalInsertion | Step::Cooling) {
+        let heat = if matches!(self.step, Step::Idle | Step::FinalInsertion | Step::Cooling | Step::Quenching) {
             text!("{temp:.1} °C ({rate})")
         } else {
             text!("{temp:.1} °C (cible {:.0} °C, {})", s.target_temp, rate)
@@ -594,12 +627,19 @@ impl RodsLoop {
                 rep.line(text!("Ordre envoyé"), text!("{} (toutes les barres)", pos_text(0.0, inserted_100)));
                 rep.state = LoopState::Active;
             }
-            Step::Cooling => {
+            Step::Cooling | Step::Quenching => {
                 self.cooling_lines(ctx, temp, &mut rep);
                 self.apply_safety_only(ctx, ov, &mut rep, LoopState::Active);
             }
         }
         self.check_cells(ctx, &mut rep);
+        self.quench.conclude(ctx, self.program);
+        if let Some(lit) = self.quench.state() {
+            rep.line(
+                text!("Cœur encore allumé"),
+                text!("chaleur {}, il en faut {} au plus pour qu'il reste froid", short3(lit.factor), short3(lit.goal)),
+            );
+        }
         model_lines(ctx, &mut rep);
 
         if let Some((level, message, until)) = self.note.clone() {
@@ -695,7 +735,9 @@ impl RodsLoop {
         let goal = p.cold_temp();
         // Le cœur perd sa chaleur d'autant moins vite qu'il est froid : pas de durée annoncée.
         let done = (100.0 * (self.cool_from - temp) / (self.cool_from - goal).max(1.0)).clamp(0.0, 100.0);
-        rep.line(text!("Refroidissement"), text!("{temp:.0} °C → {goal:.0} °C ({done:.0} %), {}", show(ctx.temp_rate, 2, "°C/s")));
+        if temp > goal {
+            rep.line(text!("Refroidissement"), text!("{temp:.0} °C → {goal:.0} °C ({done:.0} %), {}", show(ctx.temp_rate, 2, "°C/s")));
+        }
         // Les éléments laissés sur OFF ne suivent pas : le joueur les règle lui-même.
         let by_hand: Vec<Text> = [
             (Subsystem::Primary, text!("pompes primaires à 100 %")),
@@ -1788,6 +1830,16 @@ impl BoronLoop {
         let Some(ppm) = ctx.plant.boron_ppm else {
             return Plan::idle(s.filter_idle, text!("aucune"), Some(text!("concentration de bore illisible")));
         };
+        // Barres à fond et cœur encore allumé : plus de bore que la dose, jusqu'à ce qu'il reste froid.
+        if let Some(goal) = ctx.quench {
+            self.dosing_to_target = true;
+            return Plan {
+                dosage: s.shutdown_inject_rate,
+                filter: s.filter_idle,
+                action: text!("cœur encore allumé barres à fond : {ppm:.0} → {goal:.0} ppm pour finir l'arrêt"),
+                waiting: None,
+            };
+        }
         let target = ctx.boron_dose;
         if ppm < target - s.shutdown_band {
             self.dosing_to_target = true;

@@ -689,6 +689,9 @@ pub struct Sim {
     /// Chaleur et température comme dans le jeu ([`Sim::with_game_heat`]) : température au début du cycle en
     /// cours, et ce qu'il en reste (s).
     steady: Option<(f64, f64)>,
+    /// Part de l'écart avec l'air que le cœur perd par cycle dans ce cas : 100 fois moins en difficulté Avancée, où
+    /// le jeu ne stabilise pas non plus la température.
+    pub passive_loss: f64,
     /// Lectures en retard, comme dans le jeu ([`Sim::with_game_readings`]).
     readings: Option<Readings>,
     /// Minute de jeu de la dernière dose de bore, pendant une injection.
@@ -853,6 +856,7 @@ impl Sim {
             rate_filtered: 0.0,
             game_cooling: None,
             steady: None,
+            passive_loss: PASSIVE_LOSS,
             readings: None,
             dose_minute: None,
             external_supply: true,
@@ -1401,10 +1405,10 @@ impl Sim {
         }
         if let Some((start, left)) = &mut self.steady {
             let heat = DEGREES_PER_FACTOR * (self.power_th - q_total) / self.gc.mw_per_factor;
-            self.core_temp += (heat - PASSIVE_LOSS * (self.core_temp - 20.0)) / self.gc.cycle_s * dt;
+            self.core_temp += (heat - self.passive_loss * (self.core_temp - 20.0)) / self.gc.cycle_s * dt;
             *left -= dt;
             if *left <= 0.0 {
-                if self.core_temp > STEADY_ABOVE && (self.core_temp - *start).abs() < STEADY_DEGREES {
+                if self.passive_loss >= PASSIVE_LOSS && self.core_temp > STEADY_ABOVE && (self.core_temp - *start).abs() < STEADY_DEGREES {
                     self.core_temp = *start;
                 }
                 *start = self.core_temp;
@@ -1607,6 +1611,7 @@ impl Sim {
         n("EMERGENCY_GENERATOR_POWER_OUTPUT_KW", 0.0);
         n("CORE_TEMP_MAX", 550.0);
         n("CORE_TEMP_MIN", 55.0);
+        n("AMBIENT_TEMPERATURE", 20.0);
         n("CORE_PRESSURE", self.pz_pressure);
         n("CORE_PRESSURE_MAX", 320.0);
         n("COOLANT_CORE_VESSEL_TEMPERATURE", self.core_temp);
@@ -2212,6 +2217,8 @@ mod tests;
 mod maintenance_tests;
 #[cfg(test)]
 mod cells_tests;
+#[cfg(test)]
+mod quench_tests;
 
 #[cfg(test)]
 mod boron_tests;

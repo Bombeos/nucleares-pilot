@@ -229,7 +229,7 @@ shows the current program and a button.
 | Shutdown | Nothing: the rods stay in. **"▶ Start the reactor"** button. |
 | Start-up and production | 1. **Checks** (in the game's order): at least one primary pump running; for each loop in service, secondary pump on and SG filled to 60%; condenser circulation pump running; boron dose ready if boron is in AUTO. 2. **Approach to criticality**: **fast** withdrawal until just before the ignition position predicted by the model (0.8% before, twice that until the model has learned something), then a **fine** approach (0.05% per second) while watching `CORE_FACTOR`; without `CORE_FACTOR`, 1% steps with 20 s of observation as before; if the rods reach their maximum without the core heating, boron (in AUTO) dilutes. 3. **Heat-up**: as soon as the core ignites, the rods hold a **heating rate** (0.25 °C/s ≈ 120 °C per game hour, adjustable), slowing down close to the target. 4. **Hold** (from the "power" phase, target − 20 °C, to follow the turbines as they take steam): PID on temperature; power follows what the turbines draw; at low power (hot core without turbines), the core stays lit at the minimum as long as it is no more than 4 °C above its target. **"⏹ Shut down"** button. |
 | Shutdown in progress | 1. **Off the grid**: the rods hold the temperature while the turbines reduce their load, and the card tells you what only you can do (ask the city for the maintenance shutdown, check the external supply, open the breakers). 2. **Insertion of all the rods** at once, as soon as the last turbine is off the grid. **"▶ Cancel and resume production"** button; on the core page, **"Insert the rods without waiting"** skips step 1. |
-| Cooldown | Rods inserted: primary pumps, condenser circulation and bypass **at 100%**, SGs kept at their level, until the game says the core is cold (`CORE_TEMP_RESIDUAL`, 55 °C). Everything then goes back to its normal speed and the program returns to "Shutdown". Boron restores the shutdown dose. **"▶ Start the reactor"** button to start again before the end; on the core page, **"Stop cooling"** keeps the core hot. |
+| Cooldown | Rods inserted: primary pumps, condenser circulation and bypass **at 100%**, SGs kept at their level, until the game says the core is cold (`CORE_TEMP_RESIDUAL`, 55 °C). If the core stays lit with the rods fully in, boron finishes the shutdown (see below). Everything then goes back to its normal speed and the program returns to "Shutdown". Boron restores the shutdown dose. **"▶ Start the reactor"** button to start again before the end; on the core page, **"Stop cooling"** keeps the core hot. |
 
 **Why this order.** It follows the game's own automatic shutdown:
 
@@ -247,6 +247,17 @@ shows the current program and a button.
   that heat; the speed of the primary pumps changes little. On advanced difficulty, the core loses almost
   nothing by itself: the pumps are what cools it. On the mock game set up like the reference game (normal
   difficulty), the core is cold 7 min after the rods instead of 10 with one loop, 12 instead of 19 with three.
+
+**When the core stays lit with the rods fully in.** Worn rods no longer absorb all the heat of a new cell: the core
+keeps heating a little and does not go below 55 °C. The pilot sees it from `CORE_FACTOR`, which does not drop to
+zero. This is then one more step of the shutdown: it warns you and adds boron, 40 ppm at a time, just enough for the
+core to become cold and stay cold (boron calms the heat, but does not put it out completely). If it heats up again
+later, as the xenon goes away, it adds a little more. To really put it out: core in SHUTDOWN mode, raise the cell (the
+game only allows it below 60 °C) and change its rods. Until then, keep a primary pump running; the game refuses
+repairs as long as the core is lit. Your settings are respected: if the boron is not in AUTO, if the shutdown dose is
+unticked or if the maximum boron is too low, the alert says what to change and how many ppm are needed. Without a
+shutdown order, the pilot only warns. On advanced difficulty, where the core loses almost nothing by itself, boron
+may not be enough: the alert says so.
 
 **What the screen shows during a shutdown.** At the top of the window, on every page, "Shutdown in progress" and
 what it is waiting for. When only you are missing, "your turn: open the breaker, turbine n" shows there in orange, and
@@ -929,11 +940,11 @@ cargo run --release
 cargo test --release
 ```
 
-310 tests (308 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
+330 tests (328 in the library, 2 for robustness). Many are closed-loop runs in which the pilot operates the mock game:
 
 - **Core and boron**: complete start-up from cold shutdown and shutdown on order, full shutdown down to a cold core (off
   the grid, rods, pumps at full speed), with one or three loops, with or without the external supply, cancelled, sped up or resumed after an
-  update, no restart after a SCRAM, preboration,
+  update, shutdown finished by boron with worn rods, no restart after a SCRAM, preboration,
   reboration and dilution, runaway core, start-up without hunting or power spikes at 700 and 2,000 ppm then holding
   350 °C, core model learned then reused, start-up without `CORE_FACTOR`, start-up with 2, 3, 7 and 9 cells and one hour of
   production with 3 and 9, cell added at full power, cell without rods, rod bank not switched on, steady rods without boron, emergency boration
@@ -995,6 +1006,7 @@ src/
     safety.rs          anti-SCRAM safety
     reactor.rs         core (start-up, production, shutdown) and boron (by phase)
     core_model.rs      learned core model (ignition, slope, chemistry), data/modele_coeur.json
+    quench.rs          core that stays lit with the rods fully in: boron finishes the shutdown
     cells.rs           fuel cells and their rod banks: heat of the whole core, banks that follow
     xenon.rs           xenon forecast (equilibrium, delay, enough rods or boron to filter), best boron level
     lowest_heat.rs     lowest heat that holds the core temperature

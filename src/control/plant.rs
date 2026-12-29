@@ -674,6 +674,8 @@ pub struct Plant {
     pub core_temp_min: Option<f64>,
     /// CORE_TEMP_RESIDUAL : le jeu dit le cœur froid (combustible à sa température résiduelle).
     pub core_temp_residual: Option<bool>,
+    /// AMBIENT_TEMPERATURE : l'air autour de la centrale (°C).
+    pub ambient_temp: Option<f64>,
     pub core_pressure: Option<f64>,
     pub core_pressure_max: Option<f64>,
     pub core_imminent_fusion: bool,
@@ -827,6 +829,7 @@ impl Plant {
             core_temp_max: num(values, "CORE_TEMP_MAX"),
             core_temp_min: num(values, "CORE_TEMP_MIN").filter(|t| *t > 0.0),
             core_temp_residual: flag(values, "CORE_TEMP_RESIDUAL"),
+            ambient_temp: num(values, "AMBIENT_TEMPERATURE"),
             core_pressure: num(values, "CORE_PRESSURE"),
             core_pressure_max: num(values, "CORE_PRESSURE_MAX"),
             core_imminent_fusion: flag(values, "CORE_IMMINENT_FUSION").unwrap_or(false),

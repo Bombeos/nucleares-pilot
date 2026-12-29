@@ -12,7 +12,7 @@ use super::trend::Trend;
 use super::widgets::{self, Bar, CARD_MARGIN, Dial, GAP, METRIC_HEIGHT, Metric, number};
 use super::{cells_view, icons, theme};
 use crate::control::{
-    CoreOrder, CoreProgram, KeyValues, Level, LoopState, MaintenanceTarget, Mode, Phase, PilotReport, SUBSYSTEMS, Settings, Subsystem, SubsystemReport,
+    Care, CoreOrder, CoreProgram, KeyValues, Level, LoopState, MaintenanceTarget, Mode, Phase, PilotReport, SUBSYSTEMS, Settings, Subsystem, SubsystemReport,
     TotalDemandCheck, TotalDemandGauge,
 };
 
@@ -274,6 +274,22 @@ pub fn phase_line(k: &KeyValues) -> (String, String, Color32, Color32) {
             (tr!("les barres s'enfoncent").to_string(), theme::SOFT)
         };
         return (tr!("Mise à l'arrêt").to_string(), detail, theme::AMBER, color);
+    }
+    if let Some(lit) = k.still_lit
+        && k.phase.phase == Phase::Shutdown
+    {
+        let detail = match (lit.care, k.boron_ppm, lit.ppm_goal) {
+            (Care::Dosing, Some(ppm), Some(goal)) => {
+                Some((tr!("cœur encore allumé barres à fond, bore {ppm:.0} → {goal:.0} ppm"), theme::SOFT))
+            }
+            (Care::Player, ..) if k.core_program != Some(CoreProgram::Run) => {
+                Some((tr!("à toi : cœur encore allumé barres à fond").to_string(), theme::AMBER))
+            }
+            _ => None,
+        };
+        if let Some((detail, color)) = detail {
+            return (k.phase.phase.label().shown().to_string(), detail, theme::BLUE, color);
+        }
     }
     let color = match k.phase.phase {
         Phase::Unknown => theme::MUTED,
@@ -860,6 +876,7 @@ pub fn metrics(sub: Subsystem, settings: &Settings, report: Option<&PilotReport>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::StillLit;
 
     fn all_frames(f: &Frames) -> Vec<Rect> {
         f.hero.iter().copied().chain([f.alerts]).chain(f.cards.iter().copied()).collect()
@@ -949,6 +966,15 @@ mod tests {
         k.core_program = Some(CoreProgram::Cooldown);
         k.phase.phase = Phase::Shutdown;
         assert_eq!((phase_line(&k).0.as_str(), stop_status(&k).map(|s| s.0)), ("Arrêt", Some("refroidissement du cœur en cours")));
+        // Barres usées : le bore finit l'arrêt, ou c'est au joueur d'agir.
+        k.boron_ppm = Some(1530.4);
+        let mut lit = StillLit { factor: 0.55, goal: 0.28, ppm_goal: Some(2490.0), care: Care::Dosing };
+        k.still_lit = Some(lit);
+        assert_eq!(phase_line(&k).1, "cœur encore allumé barres à fond, bore 1530 → 2490 ppm");
+        lit.care = Care::Player;
+        k.still_lit = Some(lit);
+        assert_eq!((phase_line(&k).1.as_str(), phase_line(&k).3), ("à toi : cœur encore allumé barres à fond", theme::AMBER));
+        k.still_lit = None;
         // Cœur sur OFF : la phase mesurée fait foi.
         k.core_program = None;
         assert_eq!((k.shown_demand(), stop_status(&k).map(|s| s.0)), (None, Some("à l'arrêt")));
