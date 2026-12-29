@@ -771,6 +771,8 @@ pub struct Sim {
     fuel_wait: [f64; FUEL_BAYS],
     /// Barres des emplacements 2 à 9 (`None` : pas de barres ; le premier n'est jamais lu ici).
     pub more_rods: [Option<SimRods>; FUEL_BAYS],
+    /// Le joueur a sorti les barres du premier emplacement.
+    pub rods_out: bool,
     /// Bancs activés par le joueur sur le panneau des barres : les autres ignorent les ordres.
     pub bank_active: [bool; FUEL_BAYS],
     bay_moves: [Option<(i64, f64)>; FUEL_BAYS],
@@ -947,6 +949,7 @@ impl Sim {
             fuel: std::array::from_fn(|i| if i == 0 { 100.0 } else { 0.0 }),
             fuel_wait: [0.0; FUEL_BAYS],
             more_rods: [None; FUEL_BAYS],
+            rods_out: false,
             bank_active: [true; FUEL_BAYS],
             bay_moves: [None; FUEL_BAYS],
             sg_feed: [SimValve::opened(); LOOPS],
@@ -1008,7 +1011,11 @@ impl Sim {
 
     /// Position de chaque banc (insertion, %) ; `None` sans barres.
     pub fn banks_pos(&self) -> [Option<f64>; FUEL_BAYS] {
-        std::array::from_fn(|i| if i == 0 { Some(self.rods_pos) } else { self.more_rods[i].map(|r| r.pos) })
+        std::array::from_fn(|i| if i == 0 { (!self.rods_out).then_some(self.rods_pos) } else { self.more_rods[i].map(|r| r.pos) })
+    }
+
+    fn no_rods(&self) -> bool {
+        self.banks_pos().iter().all(Option::is_none)
     }
 
     /// CORE_FACTOR que donnent en ce moment les cellules et les barres.
@@ -1744,7 +1751,8 @@ impl Sim {
         // Comme le jeu : la moyenne de toutes les barres, puis chaque banc.
         let banks = self.readings.as_ref().map_or_else(|| self.banks_pos(), |r| r.banks);
         let installed = banks.iter().flatten().count();
-        n("RODS_POS_ACTUAL", banks.iter().flatten().sum::<f64>() / installed as f64);
+        // (Sans aucune barre, il donne 0 : comme si elles étaient sorties.)
+        n("RODS_POS_ACTUAL", banks.iter().flatten().sum::<f64>() / installed.max(1) as f64);
         n("RODS_QUANTITY", 8.0 * installed as f64);
         for (i, pos) in banks.iter().enumerate() {
             if let Some(pos) = pos {
@@ -2057,14 +2065,17 @@ impl Sim {
 
     /// Le jeu enregistre la partie. Le rapport de maintenance de la sauvegarde a été fait à `report_at`.
     pub fn save_game(&mut self, report_at: f64) {
-        use crate::control::savegame::{SaveNote, SavedReport};
+        use crate::control::savegame::{SaveNote, SavedReport, SavedRods};
         let pumps = (0..LOOPS).flat_map(|i| [Part::PrimaryPump(i), Part::SgPump(i)]);
         let wears = pumps.map(|pump| self.wear_of(pump)).collect();
         self.saves.push(SaveNote {
             saved_at: (self.time / GAME_MINUTE_S).floor(),
             modified: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(self.saves.len() as u64),
             event: None,
-            rods: Some(self.rods_state()),
+            rods: (!self.no_rods()).then(|| SavedRods {
+                state: self.rods_state(),
+                integrity: self.wear.get(&Part::Rods).map_or(100.0, |(integrity, _)| *integrity),
+            }),
             report: Some(SavedReport { at: report_at, wears }),
         });
     }
@@ -2083,6 +2094,8 @@ impl Sim {
     pub fn maintenance_report(&self) -> String {
         let integrity = |part: Part| match part {
             Part::Transformer(i) => self.transformers.integrity[i],
+            // Le jeu écrit 0 % quand il n'y a pas de barres.
+            Part::Rods if self.no_rods() => 0.0,
             part => self.wear.get(&part).map_or(100.0, |(integrity, _)| *integrity),
         };
         // Les pompes donnent des centièmes, le reste des % entiers sur trois chiffres.

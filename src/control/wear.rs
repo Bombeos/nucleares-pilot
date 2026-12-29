@@ -400,6 +400,7 @@ impl WearReport {
         let mut section = None;
         // Lignes avec un pourcentage déjà lues dans cette partie, et le composant de la dernière.
         let (mut row, mut last) = (0, None);
+        let mut rods_seen = false;
         for line in html.split("<br>") {
             let text = without_tags(line);
             let text = text.trim();
@@ -419,12 +420,19 @@ impl WearReport {
                 continue;
             }
             let Some(section) = section else { continue };
+            rods_seen |= section == Section::Rods && row > 0 && values.iter().any(Option::is_some);
             last = report.row(section, row, &values);
             if section.notes_on_line() {
                 let after = text.rsplit_once('%').map_or("", |(_, after)| after);
                 report.note(last, after.trim_matches([' ', '|']));
             }
             row += 1;
+        }
+        // Aucune barre dans le cœur ce jour-là : le jeu écrit une intégrité de 0 %, qui n'est celle d'aucune.
+        if let Some(rods) = report.parts.get_mut(&Part::Rods)
+            && !rods_seen
+        {
+            rods.integrity = rods.integrity.filter(|x| *x > 0.0);
         }
         report.filtered = ALWAYS.iter().any(|section| !seen.contains(section));
         (!seen.is_empty()).then_some(report)
@@ -611,6 +619,19 @@ mod tests {
         assert_eq!(report.get(Part::SteamGen(2)), None, "pas dans cet extrait");
         assert_eq!(report.bad_valves, Some(2));
         assert!(!report.filtered);
+    }
+
+    /// Analyse faite pendant que les barres étaient sorties du cœur (partie de l'auteur du 29/12/2026).
+    #[test]
+    fn sans_barres_le_0_pour_cent_du_jeu_n_est_pas_une_integrite() {
+        let rods = |html: &str| WearReport::parse(html).unwrap().get(Part::Rods).unwrap();
+        assert_eq!(rods(LIVE).integrity, Some(100.0));
+        let destroyed = LIVE.replace("Intégrité globale : 100%", "Intégrité globale : 000%");
+        assert_eq!(rods(&destroyed).integrity, Some(0.0), "des barres détruites, elles, sont là");
+        let row = |cell: &str| format!("Groupe 1 | {}<br>", [cell; 8].join(" | "));
+        let out = destroyed.replace("Groupe 1 | 50% | 50% | 50% | 49% | 50% | 50% | 50% | 50%<br>", &row("---%"));
+        assert_ne!(out, destroyed);
+        assert!(!rods(&out).present());
     }
 
     #[test]

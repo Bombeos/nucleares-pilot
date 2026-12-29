@@ -3,6 +3,7 @@
 use super::tests::{all_auto, run};
 use super::*;
 use crate::control::condition::{Grade, ServiceRow};
+use crate::control::core_model::CoreModel;
 use crate::control::{Level, MaintenanceTarget, Pilot, Settings, Subsystem};
 
 /// Trois circuits en puissance, turbines couplées.
@@ -142,6 +143,125 @@ fn les_barres_attendent_une_sauvegarde_de_la_partie() {
     sim.gc.onset = 96.46;
     sim.save_game(0.0);
     assert_eq!(rods(&mut sim, &mut pilot).grade(), Grade::Good);
+}
+
+/// Des barres de `state` % dans un cœur à l'arrêt, et le modèle que le pilote en a appris.
+fn worn_rods(state: f64) -> (Sim, Pilot) {
+    let mut sim = Sim::cold_shutdown();
+    sim.gc.onset = 100.0 * 100.0 / (1.04 * state);
+    let learned = CoreModel { rod_worth: Some(1.04 * state / 100.0), cells: 1, onset_samples: 639, ..CoreModel::default() };
+    (sim, Pilot::new().with_core_model(learned, None))
+}
+
+fn rods_warning(pilot: &Pilot) -> bool {
+    pilot.report().alerts.iter().any(|a| a.message.starts_with("Barres de contrôle"))
+}
+
+/// Partie de l'auteur du 29/12/2026 : cellule remontée, barres sorties, analyse de maintenance faite sans
+/// elles, barres neuves posées, partie enregistrée. Le pilote les disait encore à changer.
+#[test]
+fn des_barres_neuves_ne_sont_plus_signalees() {
+    let ((mut sim, mut pilot), s) = (worn_rods(95.2), Settings::default());
+    sim.save_game(0.0);
+    let worn = row(&read(&mut sim, &mut pilot, &s), Part::Rods).clone();
+    assert_eq!(worn.grade(), Grade::Stop, "{worn:?}");
+    assert!(rods_warning(&pilot));
+
+    // Cellule remontée : elles sont toujours à changer, avant la prochaine.
+    sim.bays[0] = 2;
+    let worn = row(&read(&mut sim, &mut pilot, &s), Part::Rods).clone();
+    assert_eq!(worn.grade(), Grade::Plan, "{worn:?}");
+    assert!(worn.details.iter().any(|d| d.contains("n'éteignent plus une cellule neuve")), "{:?}", worn.details);
+
+    // Le jeu écrit une intégrité de 0 % quand il n'y a pas de barres.
+    sim.rods_out = true;
+    run(&mut sim, &mut pilot, &s, 5.0 * GAME_MINUTE_S, 0.5, |_, _| {});
+    sim.old_report = Some(sim.maintenance_report());
+    let none = row(&read(&mut sim, &mut pilot, &s), Part::Rods).clone();
+    assert_eq!((none.grade(), none.wear), (Grade::Unknown, None), "{none:?}");
+
+    // Barres neuves : rien ne dit encore leur usure, mais celle des anciennes ne compte plus.
+    sim.rods_out = false;
+    sim.gc.onset = 96.46;
+    run(&mut sim, &mut pilot, &s, 5.0 * GAME_MINUTE_S, 0.5, |_, _| {});
+    let new = row(&read(&mut sim, &mut pilot, &s), Part::Rods).clone();
+    assert_eq!((new.grade(), new.wear), (Grade::Unknown, None), "{new:?}");
+    assert!(new.details.iter().any(|d| d.contains("enregistre ta partie")), "{:?}", new.details);
+    assert!(!rods_warning(&pilot));
+
+    // Partie enregistrée : l'usure et l'intégrité en viennent, le rapport d'avant ne compte pas.
+    let report_at = (sim.time / GAME_MINUTE_S).floor() - 6.0;
+    sim.save_game(report_at);
+    let new = row(&read(&mut sim, &mut pilot, &s), Part::Rods).clone();
+    assert_eq!((new.grade(), new.wear.unwrap().integrity), (Grade::Good, Some(100.0)), "{new:?}");
+    assert_eq!(new.advice, "bon état");
+
+    // Pilote rouvert : il ne les a pas vues changer, le modèle est encore celui des anciennes.
+    let mut pilot = worn_rods(95.2).1;
+    let new = row(&read(&mut sim, &mut pilot, &s), Part::Rods).clone();
+    assert_eq!(new.grade(), Grade::Good, "{new:?}");
+    // Même avec une cellule neuve, qu'elles éteignent.
+    sim.bays[0] = 1;
+    let new = row(&read(&mut sim, &mut pilot, &s), Part::Rods).clone();
+    assert_eq!(new.grade(), Grade::Good, "{new:?}");
+    assert!(!rods_warning(&pilot));
+}
+
+/// D'anciennes barres remises dans le cœur : la sauvegarde suivante le dit.
+#[test]
+fn des_barres_usees_remises_sont_signalees() {
+    let ((mut sim, mut pilot), s) = (worn_rods(100.0), Settings::default());
+    sim.mode_shutdown = true;
+    sim.save_game(0.0);
+    assert_eq!(row(&read(&mut sim, &mut pilot, &s), Part::Rods).grade(), Grade::Good);
+    sim.rods_out = true;
+    sim.bays[0] = 2;
+    read(&mut sim, &mut pilot, &s);
+    sim.rods_out = false;
+    sim.gc.onset = 101.0;
+    run(&mut sim, &mut pilot, &s, 2.0 * GAME_MINUTE_S, 0.5, |_, _| {});
+    sim.save_game(0.0);
+    let worn = row(&read(&mut sim, &mut pilot, &s), Part::Rods).clone();
+    assert_eq!((worn.grade(), worn.advice.french()), (Grade::Plan, "c'est le moment : change-les"), "{worn:?}");
+    sim.bays[0] = 1;
+    assert_eq!(row(&read(&mut sim, &mut pilot, &s), Part::Rods).grade(), Grade::Stop);
+}
+
+/// Sans aucune sauvegarde, le cœur qui reste allumé barres à fond suffit à le savoir.
+#[test]
+fn un_coeur_allume_barres_a_fond_se_voit_sans_sauvegarde() {
+    let (mut sim, mut pilot, s) = (Sim::cold_shutdown(), Pilot::new(), Settings::default());
+    let rods = |sim: &mut Sim, pilot: &mut Pilot| {
+        run(sim, pilot, &s, 3.0 * GAME_MINUTE_S, 0.5, |_, _| {});
+        row(&pilot.report().maintenance.rows, Part::Rods).clone()
+    };
+    assert_eq!(rods(&mut sim, &mut pilot).grade(), Grade::Unknown);
+    sim.gc.onset = 101.0;
+    let worn = rods(&mut sim, &mut pilot);
+    assert!(sim.game_factor() > 0.0 && sim.saves.is_empty());
+    assert_eq!(worn.grade(), Grade::Stop, "{worn:?}");
+    assert!(worn.details.iter().any(|d| d.contains("n'éteignent plus le cœur")), "{:?}", worn.details);
+    assert!(rods_warning(&pilot));
+}
+
+/// Barres abîmées, puis changées : l'intégrité du rapport d'avant n'est plus la leur.
+#[test]
+fn l_integrite_d_un_vieux_rapport_n_est_pas_celle_des_nouvelles_barres() {
+    let (mut sim, mut pilot, s) = (Sim::cold_shutdown(), Pilot::new(), Settings::default());
+    sim.wear = [(Part::Rods, (40.0, 0.0))].into();
+    sim.old_report = Some(sim.maintenance_report());
+    let bent = row(&read(&mut sim, &mut pilot, &s), Part::Rods).clone();
+    assert_eq!((bent.grade(), bent.wear.unwrap().integrity), (Grade::Stop, Some(40.0)));
+    sim.rods_out = true;
+    sim.bays[0] = 2;
+    read(&mut sim, &mut pilot, &s);
+    sim.rods_out = false;
+    sim.wear.clear();
+    run(&mut sim, &mut pilot, &s, 2.0 * GAME_MINUTE_S, 0.5, |_, _| {});
+    assert_eq!(row(&read(&mut sim, &mut pilot, &s), Part::Rods).grade(), Grade::Unknown);
+    // Une nouvelle analyse, ou une sauvegarde, la redonne.
+    sim.save_game(0.0);
+    assert_eq!(row(&read(&mut sim, &mut pilot, &s), Part::Rods).grade(), Grade::Good);
 }
 
 /// Le rapport ne bouge pas entre deux analyses : le pilote dit de quand il date.

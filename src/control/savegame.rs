@@ -60,6 +60,15 @@ pub struct SavedReport {
     pub wears: Arc<[f64]>,
 }
 
+/// Les barres de contrôle posées dans le cœur.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SavedRods {
+    /// État de la plus usée (% de ce qu'absorbe une neuve).
+    pub state: f64,
+    /// Intégrité de la plus abîmée (%).
+    pub integrity: f64,
+}
+
 /// Ce que le pilote retient d'une sauvegarde.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SaveNote {
@@ -69,8 +78,8 @@ pub struct SaveNote {
     pub modified: SystemTime,
     /// Événement programmé ou en cours.
     pub event: Option<EventWindow>,
-    /// État de la barre de contrôle la plus usée du cœur (% de ce qu'absorbe une neuve).
-    pub rods: Option<f64>,
+    /// `None` : aucune barre dans le cœur.
+    pub rods: Option<SavedRods>,
     pub report: Option<SavedReport>,
 }
 
@@ -91,20 +100,25 @@ impl SaveNote {
             .filter(|event| field(event, "Programado") == Some("true"))
             .and_then(|event| Some(EventWindow { start: stamp(event, "Inicio")?, end: stamp(event, "Fin")? }))
             .filter(|window| window.end > window.start);
-        let rods = xml.split("<BarraDeControl>").skip(1).filter_map(rod_state).reduce(f64::min);
+        let rods = xml
+            .split("<BarraDeControl>")
+            .skip(1)
+            .filter_map(rod_in_core)
+            .reduce(|a, b| SavedRods { state: a.state.min(b.state), integrity: a.integrity.min(b.integrity) });
         let report = element(&xml, "MANTENIMIENTO").and_then(saved_report);
         Some(Self { saved_at, modified, event, rods, report })
     }
 }
 
-/// État d'une barre posée dans le cœur (%) ; `None` : elle est en réserve.
-fn rod_state(rod: &str) -> Option<f64> {
+/// Une barre posée dans le cœur ; `None` : elle est en réserve.
+fn rod_in_core(rod: &str) -> Option<SavedRods> {
     let (rod, _) = rod.split_once("</BarraDeControl>")?;
     let number = |name: &str| field(rod, name)?.parse::<f64>().ok();
     if number("_datosPos_IdBanco")? < 0.0 {
         return None;
     }
-    Some(number("_integridad")? * (1.0 - number("_ciclosAbsorvidos")? / ROD_CYCLES).clamp(0.0, 1.0))
+    let integrity = number("_integridad")?;
+    Some(SavedRods { state: integrity * (1.0 - number("_ciclosAbsorvidos")? / ROD_CYCLES).clamp(0.0, 1.0), integrity })
 }
 
 /// `None` : le jeu n'a pas de rapport de maintenance.
@@ -226,7 +240,8 @@ pub mod tests {
         let save = SaveNote::parse(&file(true), when).expect("sauvegarde lisible");
         assert_eq!((save.saved_at, save.modified, save.event), (at(7, 20, 6), when, Some(EVENT)));
         // Deux barres posées, une usée en réserve.
-        assert!((save.rods.unwrap() - 98.3076).abs() < 1e-9, "{:?}", save.rods);
+        let rods = save.rods.unwrap();
+        assert!((rods.state - 98.3076).abs() < 1e-9 && rods.integrity == 100.0, "{rods:?}");
         assert_eq!(save.report, Some(SavedReport { at: at(6, 17, 14), wears: [25.56, 0.0].into() }));
         assert_eq!((EVENT.start, EVENT.end), (at(7, 10, 0), at(8, 10, 0)));
         assert!(EVENT.contains(at(7, 10, 0)) && !EVENT.contains(at(7, 9, 59)) && !EVENT.contains(at(8, 10, 0)));
@@ -236,6 +251,9 @@ pub mod tests {
         assert_eq!(SaveNote::parse(xml(true).as_bytes(), when), Some(save));
         let old = xml(true).replace("EVENTO_DEMANDA_TOTAL", "AUTRE");
         assert_eq!(SaveNote::parse(old.as_bytes(), when).unwrap().event, None);
+        // Barres sorties du cœur : toutes en réserve.
+        let without = xml(true).replace("_datosPos_IdBanco&gt;0", "_datosPos_IdBanco&gt;-1");
+        assert_eq!(SaveNote::parse(without.as_bytes(), when).unwrap().rods, None);
         // Aucun rapport de maintenance dans le jeu.
         let cleared = xml(true).replace("&lt;Fecha&gt;", "");
         assert_eq!(SaveNote::parse(cleared.as_bytes(), when).unwrap().report, None);

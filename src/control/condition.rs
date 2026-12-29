@@ -15,17 +15,18 @@
 //!
 //! Les barres de contrôle ne se réparent pas, elles se changent. Une cellule neuve émet 100 particules, huit
 //! barres neuves à fond en absorbent 104 : sous 96 % de leur état neuf, elles ne l'éteignent plus. L'API ne
-//! donne pas cet état : il vient des sauvegardes du jeu ([`super::savegame`]).
+//! donne pas cet état : il vient des sauvegardes du jeu ([`super::savegame`]). Elle donne le nombre de barres
+//! posées : le pilote voit donc le joueur les changer, et oublie ce qu'il savait des anciennes.
 //!
 //! Rien ici ne commande quoi que ce soit : le pilote conseille, le joueur décide.
 
 use std::collections::{BTreeMap, VecDeque};
 
 use super::cells::{Curve, FULL_CELL, Layout};
-use super::core_model::CoreView;
+use super::core_model::{CoreView, LIT};
 use super::maintenance::{self as upkeep, Job};
 use super::plant::{BANKS, FUEL_BAYS, LOOPS, Plant};
-use super::savegame::{ROD_CYCLES, SaveNote, day_and_time};
+use super::savegame::{ROD_CYCLES, SaveNote, SavedRods, day_and_time};
 use super::settings::{MaintenanceTarget, Subsystem};
 use super::wear::{Part, SERVICEABLE_WEAR, Wear, WearReport};
 use crate::lang::{Text, text};
@@ -38,6 +39,11 @@ const RODS_FRESH: f64 = 100.0 * FULL_CELL / NEW_RODS;
 const RODS_PLAN: f64 = 97.6;
 /// Ce qu'une barre perd en un jour de marche (%) : un cycle par minute.
 const RODS_LOSS_PER_DAY: f64 = 1440.0 * 100.0 / ROD_CYCLES;
+
+/// Barres enfoncées à fond : pas plus sorties que cela (%).
+const RODS_IN: f64 = 0.05;
+/// Le cœur doit rester allumé ce temps (min de jeu, l'horloge du jeu les compte entières) barres à fond.
+const LIT_MIN: f64 = 2.0;
 
 /// Une sauvegarde plus vieille que cela (min de jeu) n'apprend plus rien ; le jeu en fait une par jour.
 const SAVE_MAX_AGE_MIN: f64 = 3.0 * 1440.0;
@@ -289,6 +295,13 @@ fn too_weak(state: f64, layout: Layout) -> bool {
     Curve { layout, rod_worth: NEW_RODS * state / 1e4, heat: 1.0 }.extraction_for(0.0, 1.0) < 0.0
 }
 
+/// Le cœur est allumé alors que chaque cellule a ses barres enfoncées à fond.
+fn lit_with_rods_in(p: &Plant, core: &CoreView) -> bool {
+    core.factor.is_some_and(|factor| factor > LIT)
+        && p.rods_extraction.is_some_and(|x| x <= RODS_IN)
+        && p.active_cells().all(|i| !p.cell_without_rods(i) && p.rod_banks[i].position.is_none_or(|x| x <= RODS_IN))
+}
+
 /// Suit l'usure de tous les composants.
 ///
 /// Le rapport du jeu date de sa dernière analyse de maintenance, qui peut avoir un jour. Sa date vient de la
@@ -302,6 +315,11 @@ pub struct ConditionTracker {
     report_at: Option<f64>,
     /// Dernière sauvegarde de cette partie.
     save: Option<SaveNote>,
+    /// Barres posées dans le cœur, et la dernière fois (horloge du jeu) que le joueur en a sorti ou posé.
+    rods: Option<f64>,
+    rods_moved_at: Option<f64>,
+    /// Le cœur est allumé barres à fond depuis (horloge du jeu).
+    lit_since: Option<f64>,
     paces: BTreeMap<Part, Pace>,
 }
 
@@ -331,6 +349,38 @@ impl ConditionTracker {
         }
     }
 
+    fn follow_rods(&mut self, now: f64, p: &Plant, core: &CoreView) {
+        if let Some(installed) = p.rods_installed
+            && self.rods.replace(installed).is_some_and(|before| before != installed)
+        {
+            self.rods_moved_at = Some(now);
+        }
+        self.lit_since = lit_with_rods_in(p, core).then(|| self.lit_since.unwrap_or(now));
+    }
+
+    /// Ce qui a été relevé à cette date vaut pour les barres qui sont dans le cœur.
+    fn same_rods(&self, at: f64) -> bool {
+        self.rods_moved_at.is_none_or(|moved| at >= moved)
+    }
+
+    /// Les barres du cœur dans la dernière sauvegarde, et son âge (min).
+    fn saved_rods(&self) -> Option<(SavedRods, f64)> {
+        let save = self.save.as_ref().filter(|save| self.same_rods(save.saved_at))?;
+        Some((save.rods?, self.now? - save.saved_at))
+    }
+
+    /// Usure des barres, d'après la sauvegarde, et leur intégrité, d'après le plus récent de la sauvegarde et
+    /// du rapport.
+    fn rods_wear(&self, read: Option<Wear>) -> Option<Wear> {
+        let saved = self.saved_rods();
+        let read = read.and_then(|w| w.integrity).filter(|_| match self.report_at {
+            Some(at) => self.same_rods(at) && saved.is_none_or(|(_, age)| self.now.is_some_and(|now| at > now - age)),
+            None => self.rods_moved_at.is_none() && saved.is_none(),
+        });
+        let integrity = read.or(saved.map(|(rods, _)| rods.integrity));
+        (integrity.is_some() || saved.is_some()).then(|| Wear { integrity, wear: saved.map(|(rods, _)| 100.0 - rods.state) })
+    }
+
     /// De quand date l'usure affichée, et si elle est trop vieille pour s'y fier.
     pub fn reading(&self) -> Option<(Text, bool)> {
         let (now, report) = (self.now?, self.report.as_ref()?);
@@ -352,6 +402,7 @@ impl ConditionTracker {
         let report = p.valves.wear.as_ref();
         if let Some(now) = p.time_stamp {
             self.follow(now, report, &p.valves.saves);
+            self.follow_rods(now, p, core);
         }
         catalogue(p, report)
             .into_iter()
@@ -380,6 +431,7 @@ impl ConditionTracker {
         missing: Option<Text>,
     ) -> ServiceRow {
         let note = report.and_then(|r| r.note_on(part)).map(str::to_string);
+        let wear = if part == Part::Rods { self.rods_wear(wear) } else { wear };
         let mut row = ServiceRow {
             part,
             name,
@@ -401,7 +453,7 @@ impl ConditionTracker {
             row.to_service = x < 100.0;
         }
         if part == Part::Rods {
-            self.rods_row(&mut row, core);
+            self.rods_row(&mut row, p, core);
             return row;
         }
         if part == Part::Valves {
@@ -457,17 +509,21 @@ impl ConditionTracker {
     }
 
     /// Les barres se changent, elles ne se réparent pas : ce qui compte est ce qu'elles éteignent encore.
-    fn rods_row(&self, row: &mut ServiceRow, core: &CoreView) {
-        let saved = self.save.as_ref().and_then(|save| Some((save.rods?, self.now? - save.saved_at)));
-        let state = saved.map(|(state, _)| state);
-        if let Some(state) = state {
-            row.wear.get_or_insert_default().wear = Some(100.0 - state);
-            row.estimated = true;
-        }
+    fn rods_row(&self, row: &mut ServiceRow, p: &Plant, core: &CoreView) {
+        let saved = self.saved_rods();
+        let state = saved.map(|(rods, _)| rods.state);
+        row.estimated = state.is_some();
         let layout = core.curve.layout;
-        // Le modèle du cœur a pu les voir ne pas suffire ; une cellule sans barres n'est pas leur faute.
-        let seen_weak = core.learned && core.onset < 0.0 && !layout.has_bare_cell();
-        let weak = seen_weak || state.is_some_and(|state| too_weak(state, layout));
+        let seen = self.lit_since.zip(self.now).is_some_and(|(since, now)| now - since >= LIT_MIN);
+        let weak = seen
+            || match state {
+                // Sans cellule dans le cœur, elles n'ont rien à éteindre.
+                _ if p.cells_known() && p.active_cells().next().is_none() => false,
+                Some(state) => too_weak(state, layout),
+                // Le modèle du cœur a pu les voir ne pas suffire, si ce sont encore les mêmes ; une cellule
+                // sans barres n'est pas leur faute.
+                None => self.rods_moved_at.is_none() && core.learned && core.onset < 0.0 && !layout.has_bare_cell(),
+            };
         row.wear_grade = match state {
             _ if weak => Grade::Stop,
             Some(state) if state < RODS_PLAN => Grade::Plan,
@@ -490,7 +546,7 @@ impl ConditionTracker {
         if weak {
             row.details.push(text!("à fond, elles n'éteignent plus le cœur : il faut du bore pour finir l'arrêt"));
         }
-        let Some((state, age)) = saved else {
+        let Some((SavedRods { state, .. }, age)) = saved else {
             row.details.push(text!("leur usure se lit dans les sauvegardes du jeu : enregistre ta partie"));
             return;
         };

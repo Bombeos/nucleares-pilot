@@ -350,7 +350,9 @@ que le jeu accepte sa réparation. Le chiffre change de couleur aux seuils marqu
 - **Le temps restant** (« ≈ 8 h de jeu avant 50 % d'usure ») est mesuré d'une analyse à l'autre : il apparaît à partir de
   la deuxième que le pilote connaît.
 - **Barres de contrôle** : le jeu ne donne leur usure nulle part, le pilote la lit dans la sauvegarde de la partie en
-  cours, sur ce PC. Elles perdent ≈ 0,6 % par jour de marche et ne se réparent pas : elles se changent.
+  cours, sur ce PC. Elles perdent ≈ 0,6 % par jour de marche et ne se réparent pas : elles se changent. Le serveur web
+  donne seulement le nombre de barres posées : quand tu les sors, le pilote oublie aussitôt les anciennes, et lit l'usure
+  des nouvelles à la sauvegarde suivante (la tienne, ou l'automatique de minuit).
 - **Filtre de la tablette** : si « seulement les dangers » est coché dans le rapport de maintenance du jeu, le pilote ne
   reçoit que les composants à réparer. La page le dit.
 - Le jeu accepte l'entretien au-dessus de 10 % d'usure.

@@ -328,7 +328,9 @@ its repair. The figure changes color at the limits marked on its bar:
 - **The time left** ("≈ 8 h of game time before 50% wear") is measured from one analysis to the next: it shows up from the
   second one the pilot knows of.
 - **Control rods**: the game does not give their wear anywhere, so the pilot reads it in the save of the current game, on
-  this PC. They lose ≈ 0.6% per day of operation and cannot be repaired, only replaced.
+  this PC. They lose ≈ 0.6% per day of operation and cannot be repaired, only replaced. The web server only gives how many
+  rods are in the core: when you take them out, the pilot forgets the old ones at once, and reads the wear of the new ones
+  at the next save (yours, or the automatic one at midnight).
 - **Tablet filter**: when the maintenance report of the game is set to show dangers only, the pilot only receives the
   components to repair. The page says so.
 - The game accepts maintenance above 10% wear.

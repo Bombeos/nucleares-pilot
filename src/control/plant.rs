@@ -713,6 +713,8 @@ pub struct Plant {
     pub rods_deformed: Option<String>,
     /// Barres ralenties par la chaleur.
     pub rods_slowed_hot: bool,
+    /// RODS_QUANTITY : barres posées dans le cœur, huit par banc.
+    pub rods_installed: Option<f64>,
     /// Horloge du jeu en minutes (TIME_STAMP).
     pub time_stamp: Option<f64>,
     /// RODS_POS_ACTUAL tel que renvoyé par le jeu.
@@ -864,6 +866,7 @@ impl Plant {
             rods_status: non_empty(values, "RODS_STATUS"),
             rods_deformed: non_empty(values, "RODS_DEFORMED"),
             rods_slowed_hot: flag(values, "RODS_MOVEMENT_SPEED_DECREASED_HIGH_TEMPERATURE").unwrap_or(false),
+            rods_installed: num(values, "RODS_QUANTITY"),
             time_stamp: num(values, "TIME_STAMP"),
             rods_game,
             rods_extraction: rods_game.map(to_extraction),
