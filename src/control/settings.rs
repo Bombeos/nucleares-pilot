@@ -694,7 +694,11 @@ pub struct SteamGenSettings {
     pub pressure_target: f64,
     /// Alertes de pression en puissance (bar).
     pub pressure_low_alert: f64,
-    pub pressure_high_alert: f64,
+    /// Pression haute : 80 bar, comme l'ouverture de l'évent. Le cadran du jeu est vert jusqu'à
+    /// ≈ 72 bar et rouge à partir de 96, son alarme sonne à 100 et le GV s'abîme au-delà de 105 ;
+    /// avec un cœur à 350 °C, il reste vers 72 bar sans danger. L'API ne donne aucune de ces limites.
+    /// Nouveau nom (2026-12-29) : l'ancien seuil enregistré (`pressure_high_alert`, 70 bar) n'est plus lu.
+    pub high_pressure_alert: f64,
     /// Purge (VALVULA_DRAIN_EVA0x) d'un GV trop plein : ouverte au-delà de `drain_above` (%),
     /// refermée sous `drain_below` (%).
     pub drain_enabled: bool,
@@ -730,7 +734,7 @@ impl Default for SteamGenSettings {
             vent_close_below: 70.0,
             pressure_target: 60.0,
             pressure_low_alert: 50.0,
-            pressure_high_alert: 70.0,
+            high_pressure_alert: 80.0,
             drain_enabled: true,
             drain_above: 82.0,
             drain_below: 72.0,
@@ -1342,7 +1346,7 @@ impl Settings {
         sg.ff_gain = sg.ff_gain.max(0.0);
         sg.ff_full_above_steam_pct = sg.ff_full_above_steam_pct.clamp_safe(1.0, 100.0);
         sg.vent_close_below = sg.vent_close_below.min(sg.vent_open_above - 1.0);
-        sg.pressure_high_alert = sg.pressure_high_alert.max(sg.pressure_low_alert);
+        sg.high_pressure_alert = sg.high_pressure_alert.max(sg.pressure_low_alert);
         sg.drain_above = sg.drain_above.max(sg.high_limit);
         sg.drain_below = sg.drain_below.min(sg.drain_above - 1.0);
         let t = &mut self.turbine;
@@ -1591,6 +1595,23 @@ mod tests {
         assert_eq!(c.circ_min_speed, 33.0, "33 % comme l'étape P6 du jeu");
         assert_eq!((c.retention_start, c.retention_target), (45.0, 50.0));
         assert_eq!(c.vacuum_ready_pressure, 0.1);
+    }
+
+    #[test]
+    fn l_ancien_seuil_de_pression_haute_des_gv_laisse_place_a_80_bar() {
+        // Fichier enregistré avant le 29/12/2026 : alerte dès 70 bar, encore dans le vert du cadran.
+        let mut back: Settings = serde_json::from_str(
+            r#"{"steam_gen":{"pressure_high_alert":70.0,"pressure_low_alert":48.0,"vent_open_above":82.0}}"#,
+        )
+        .unwrap();
+        back.sanitize();
+        let g = &back.steam_gen;
+        assert_eq!(g.high_pressure_alert, 80.0);
+        assert_eq!((g.pressure_low_alert, g.vent_open_above), (48.0, 82.0), "les réglages inchangés sont gardés");
+        // Le nouveau réglage, lui, est bien enregistré.
+        back.steam_gen.high_pressure_alert = 77.0;
+        let again: Settings = serde_json::from_str(&serde_json::to_string(&back).unwrap()).unwrap();
+        assert_eq!(again.steam_gen.high_pressure_alert, 77.0);
     }
 
     #[test]

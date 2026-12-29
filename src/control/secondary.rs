@@ -322,7 +322,7 @@ impl SteamGenLoop {
                         Subsystem::SteamGen,
                         text!("GV {n} : pression basse ({pressure:.0} bar) : il manque de vapeur pour les turbines"),
                     );
-                } else if pressure > s.pressure_high_alert {
+                } else if pressure > s.high_pressure_alert {
                     ctx.alert(Level::Warning, Subsystem::SteamGen, text!("GV {n} : pression haute ({pressure:.0} bar)"));
                 }
             }

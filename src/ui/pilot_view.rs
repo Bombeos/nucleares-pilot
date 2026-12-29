@@ -707,7 +707,7 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             row(ui, tr!("Évent refermé sous"), &mut x.vent_close_below, 0.0..=300.0, 0.5, " bar", "");
             row(ui, tr!("Pression visée (repère)"), &mut x.pressure_target, 1.0..=300.0, 0.5, " bar", tr!("Tenue par le cœur et les turbines"));
             row(ui, tr!("Alerte pression basse sous"), &mut x.pressure_low_alert, 0.0..=300.0, 0.5, " bar", tr!("En puissance : il manque de vapeur"));
-            row(ui, tr!("Alerte pression haute au-delà de"), &mut x.pressure_high_alert, 0.0..=300.0, 0.5, " bar", "");
+            row(ui, tr!("Alerte pression haute au-delà de"), &mut x.high_pressure_alert, 0.0..=300.0, 0.5, " bar", "");
             row(ui, tr!("Purge ouverte au-delà de"), &mut x.drain_above, 0.0..=100.0, 0.5, tr!(" %"), "");
             row(ui, tr!("refermée sous"), &mut x.drain_below, 0.0..=100.0, 0.5, tr!(" %"), "");
             ui.label(tr!("Vannes du circuit"));

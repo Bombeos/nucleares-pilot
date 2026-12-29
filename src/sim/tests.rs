@@ -1564,6 +1564,26 @@ fn gv_surpression_ouvre_l_event_puis_le_referme() {
 }
 
 #[test]
+fn gv_pression_haute_signalee_au_dela_de_80_bar() {
+    // Partie de l'auteur du 29/12/2026 : cœur à 350 °C, GV 3 vers 72 bar (76,5 au plus), encore dans le
+    // vert du cadran ou à peine dans le jaune. Pas d'alerte ; au-delà de 80 bar, elle vient toujours.
+    let mut sim = Sim::new();
+    sim.demand_profile = vec![(0.0, 800.0)];
+    let mut settings = Settings::default();
+    settings.rods.target_temp = 310.0; // le faux jeu tourne vers 303 °C : phase « Puissance »
+    let mut pilot = Pilot::new();
+    run(&mut sim, &mut pilot, &settings, 10.0, 0.5, |_, _| {});
+    for (pressure, expected) in [(72.0, false), (76.5, false), (79.5, false), (83.0, true), (97.0, true)] {
+        for _ in 0..6 {
+            sim.sg_pressure[2] = pressure;
+            run(&mut sim, &mut pilot, &settings, 0.5, 0.5, |_, _| {});
+        }
+        let seen = sg_alerts(&pilot).iter().any(|a| a.contains("GV 3 : pression haute"));
+        assert_eq!(seen, expected, "à {pressure} bar : {:?}", sg_alerts(&pilot));
+    }
+}
+
+#[test]
 fn gv_trop_plein_reduit_la_pompe_et_purge() {
     let mut sim = Sim::new();
     sim.demand_profile = vec![(0.0, 800.0)];

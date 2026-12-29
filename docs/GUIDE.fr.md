@@ -560,6 +560,10 @@ qui est la pompe de charge du **circuit primaire**.
   au-dessus de 75 %, elle est réduite jusqu'à l'arrêt.
 - **Évents** (`STEAM_GEN_x_VENT_SWITCH`) : refermés au démarrage et en puissance ; ouverts par le
   pilote seulement en surpression (au-delà de 80 bar), refermés sous 70 bar. Pression repère 60 bar.
+- **Alerte « pression haute »** : au-delà de 80 bar en puissance (réglable). Le cadran du jeu est vert
+  jusqu'à 72 bar environ et rouge à partir de 96, l'alarme du jeu sonne à 100 bar et le GV s'abîme
+  au-delà de 105. Avant le 29/12, elle s'affichait dès 70 bar ; un ancien seuil enregistré est remplacé
+  une fois par 80 bar.
 - **Purge** (`VALVULA_DRAIN_EVA01..03`) : ouverte si le niveau dépasse 82 %, refermée sous 72 %.
 - **Vannes du circuit** (`VALVULA_SALIDA_CONDENSADOR_0x` / `VALVULA_ENTRADA_CONDENSADOR_0x`,
   motorisées) : ouvertes si elles sont fermées, comme le fait le jeu (décochable).

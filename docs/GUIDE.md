@@ -524,6 +524,9 @@ controls. It never touches `FREIGHT_PUMP_FEEDWATER`, which is the charging pump 
 - **Backups**: below 55% (hot plant), the pump gradually rises to 100%; above 75%, it is reduced down to a stop.
 - **Vents** (`STEAM_GEN_x_VENT_SWITCH`): closed during start-up and at power; opened by the pilot only on
   overpressure (above 80 bar), closed again below 70 bar. Reference pressure 60 bar.
+- **"High pressure" alert**: above 80 bar at power (adjustable). The game's dial is green up to about 72 bar and
+  red from 96, the game's own alarm rings at 100 bar and the SG gets damaged above 105. Before December 29, it
+  came up from 70 bar; an old saved threshold is replaced once with 80 bar.
 - **Drain** (`VALVULA_DRAIN_EVA01..03`): opened if the level goes above 82%, closed again below 72%.
 - **Loop valves** (`VALVULA_SALIDA_CONDENSADOR_0x` / `VALVULA_ENTRADA_CONDENSADOR_0x`, motorized): opened if
   they are closed, as the game does (can be unticked).
