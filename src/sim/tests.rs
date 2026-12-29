@@ -2290,7 +2290,7 @@ fn turbines_procedure_complete_lancement_couplage_charge_et_arret() {
     for _ in 0..3600 {
         run(&mut sim, &mut pilot, &settings, 1.0, 0.5, |_, _| {});
         unloading_seen |= (0..LOOPS).any(|i| pilot.turbine_step(i) == TurbineStep::Unloading);
-        decouple_asked |= turb_alert(&pilot, "ouvre son disjoncteur").is_some();
+        decouple_asked |= turb_alert(&pilot, "attend le disjoncteur").is_some();
         if sim.breaker_closed.iter().all(|&b| !b) && t_all_open.is_none() {
             t_all_open = Some(sim.time);
         }
@@ -4519,16 +4519,7 @@ fn arret_complet_decouplage_barres_puis_refroidissement_a_fond() {
 fn arret_complet_avec_un_seul_circuit() {
     // La centrale de l'auteur : un seul circuit, une seule turbine, qui donne aussi son courant à la centrale.
     // Son arrêt du 27/12, avec l'ancienne baisse lente : 850 s de l'ordre au cœur froid.
-    let mut sim = Sim::cold_unprepared().with_game_cooling();
-    sim.demand_profile = vec![(0.0, 30.0)];
-    sim.auto_couple = true;
-    let (mut settings, mut pilot) = (all_auto(), Pilot::new());
-    sim.player_starts_loop(0);
-    run(&mut sim, &mut pilot, &settings, 60.0, 0.5, |_, _| {});
-    settings.rods.order(CoreOrder::Start);
-    run(&mut sim, &mut pilot, &settings, 5400.0, 0.5, |_, _| {});
-    assert_eq!(sim.breaker_closed, [true, false, false], "la turbine 1 produit");
-
+    let (mut sim, mut settings, mut pilot) = producing_with_one_loop(30.0);
     settings.rods.order(CoreOrder::Stop);
     let cold = until_cold(&mut sim, &mut pilot, &settings, 3600.0);
     eprintln!("un seul circuit : cœur froid en {cold:.0} s");
@@ -4650,4 +4641,97 @@ fn un_refroidissement_continue_apres_une_mise_a_jour() {
     run(&mut sim, &mut pilot, &settings, 10.0, 0.5, |_, _| {});
     assert_eq!(pilot.report().key.core_program, Some(CoreProgram::Cooldown));
     assert!(until_cold(&mut sim, &mut pilot, &settings, 3600.0) < 3600.0);
+}
+
+#[test]
+fn un_arret_qui_attend_un_disjoncteur_le_dit_clairement() {
+    // Partie du 28/12 : ligne vers la ville coupée, turbine 3 encore couplée à 17 MW. L'arrêt a attendu 95 s ;
+    // l'écran disait « Puissance, stable », la demande habituelle, et l'alerte se perdait au milieu de quatre autres.
+    for production in [Mode::Auto, Mode::Manual] {
+        let (mut sim, mut settings, mut pilot) = producing_with_game_cooling();
+        let key = pilot.report().key;
+        assert!(!key.stopping() && key.shown_demand().is_some() && key.holds_temp());
+        sim.auto_couple = false; // le joueur n'ouvre rien
+        if production == Mode::Manual {
+            // Production sur OFF : le joueur a déchargé ses turbines lui-même.
+            settings.modes.set(Subsystem::Turbine, production);
+            sim.demand_profile = vec![(0.0, 20.0)];
+            sim.mscv_ordered = [4.0; LOOPS];
+        }
+        settings.rods.order(CoreOrder::Stop);
+        run(&mut sim, &mut pilot, &settings, 2.0, 0.5, |_, _| {});
+        let key = pilot.report().key;
+        assert!(key.stopping() && key.demand_mw.is_some() && key.shown_demand().is_none(), "la demande n'est plus montrée");
+        // Toute la baisse de charge, puis la demande tient sans clignoter malgré les crans de la vanne.
+        run(&mut sim, &mut pilot, &settings, 400.0, 0.5, |_, _| {});
+        for _ in 0..300 {
+            run(&mut sim, &mut pilot, &settings, 1.0, 0.5, |_, _| {});
+            assert_eq!(pilot.report().key.breakers_to_open, [true; LOOPS], "Production en {production:?}");
+        }
+        let report = pilot.report();
+        assert_eq!(report.key.breakers_to_open, [true; LOOPS], "Production en {production:?}, {:.0} MW", sim.grid_mw());
+        assert!(report.key.core_waits_for_breaker && report.key.holds_temp(), "les barres tiennent encore le cœur");
+        // En Auto, c'est la première alerte. Production sur OFF, la pression des GV (que plus rien ne tient) passe avant.
+        let place = report.alerts.iter().position(|a| a.message.contains("attend le disjoncteur de la turbine 1"));
+        let place = place.unwrap_or_else(|| panic!("rappel absent : {:?}", report.alerts));
+        assert_eq!(report.alerts[place].level, Level::Warning);
+        assert!(place == 0 || production == Mode::Manual, "{:?}", report.alerts);
+
+        // Un disjoncteur ouvert, puis tous : le rappel suit, et disparaît.
+        sim.open_breaker(0);
+        run(&mut sim, &mut pilot, &settings, 2.0, 0.5, |_, _| {});
+        assert_eq!(pilot.report().key.breakers_to_open, [false, true, true]);
+        sim.open_breaker(1);
+        sim.open_breaker(2);
+        run(&mut sim, &mut pilot, &settings, 150.0, 0.5, |_, _| {});
+        let key = pilot.report().key;
+        assert_eq!((key.core_program, key.breakers_to_open), (Some(CoreProgram::Cooldown), [false; LOOPS]));
+        assert!(!key.holds_temp() && key.core_cold_temp > 0.0 && key.shown_demand().is_none());
+        assert!(!alert_seen(&pilot, "attend le disjoncteur"));
+    }
+}
+
+/// Centrale de l'auteur : un seul circuit, une seule turbine couplée, qui produit `demand` MW.
+fn producing_with_one_loop(demand: f64) -> (Sim, Settings, Pilot) {
+    let mut sim = Sim::cold_unprepared().with_game_cooling();
+    sim.demand_profile = vec![(0.0, demand)];
+    sim.auto_couple = true;
+    let (mut settings, mut pilot) = (all_auto(), Pilot::new());
+    sim.player_starts_loop(0);
+    run(&mut sim, &mut pilot, &settings, 60.0, 0.5, |_, _| {});
+    settings.rods.order(CoreOrder::Start);
+    run(&mut sim, &mut pilot, &settings, 5400.0, 0.5, |_, _| {});
+    assert_eq!(sim.breaker_closed, [true, false, false], "la turbine 1 produit");
+    (sim, settings, pilot)
+}
+
+#[test]
+fn l_alimentation_externe_libere_la_derniere_turbine_et_le_contournement() {
+    // Partie du 28/12 à 22h26 : alimentation externe branchée. Une fois le GV à 45 bar, la turbine gardée
+    // pour les pompes ne donnait plus rien, l'alimentation externe donnait tout ; le pilote a pourtant
+    // refermé le contournement de 90 à 0 % pour elle, jusqu'à ce que le GV passe sous 33 bar.
+    let (mut sim, mut settings, mut pilot) = producing_with_one_loop(50.0);
+    sim.feeble_under_bar = 50.0;
+    settings.rods.order(CoreOrder::Stop);
+    let (mut external_since, mut bypass): (Option<f64>, f64) = (None, 0.0);
+    while sim.time < 7200.0 {
+        run(&mut sim, &mut pilot, &settings, 1.0, 0.5, |_, _| {});
+        let program = pilot.report().key.core_program;
+        if program == Some(CoreProgram::Shutdown) {
+            break;
+        }
+        if program != Some(CoreProgram::Cooldown) || sim.supplied_by_turbine() {
+            continue;
+        }
+        let since = *external_since.get_or_insert(sim.time);
+        if sim.time - since > 2.0 {
+            let gv = sim.sg_pressure[0];
+            assert_eq!(sim.mscv_ordered[0], 0.0, "la turbine ne prend plus de vapeur, GV à {gv:.0} bar");
+            assert!(sim.bypass_ordered[0] >= bypass, "contournement refermé de {bypass:.0} à {:.0} %", sim.bypass_ordered[0]);
+        }
+        bypass = sim.bypass_ordered[0];
+    }
+    eprintln!("alimentation externe seule dès {external_since:?} s, contournement à {bypass:.0} % ensuite");
+    assert!(external_since.is_some() && bypass > 99.0, "contournement à {bypass:.0} %");
+    assert_eq!(sim.blackout_s, 0.0);
 }

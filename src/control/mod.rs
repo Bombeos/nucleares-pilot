@@ -182,14 +182,41 @@ pub struct KeyValues {
     pub core_program: Option<CoreProgram>,
     /// Mise à l'arrêt : barres encore dehors, en attente du découplage des turbines par le joueur.
     pub core_waits_for_breaker: bool,
+    /// Mise à l'arrêt : turbines déchargées dont le joueur doit ouvrir le disjoncteur.
+    pub breakers_to_open: [bool; plant::LOOPS],
     /// Le cœur est froid (le jeu le dit, voir [`Plant::core_cold`]).
     pub core_cold: Option<bool>,
+    /// Température sous laquelle il est froid (°C) : le but du refroidissement.
+    pub core_cold_temp: f64,
     /// Turbines déclenchées (survitesse), en attente du réarmement par le joueur.
     pub turbine_tripped: bool,
     /// Poste électrique : bancs de résistances (max, branché, absorbé) et transformateurs.
     pub grid: GridGauge,
     /// Circuits, pompes et condenseur, pour les jauges de l'écran.
     pub gauges: Gauges,
+}
+
+impl KeyValues {
+    /// Centrale à l'arrêt, ou en train de s'arrêter : le pilote ne suit plus la demande de la ville.
+    pub fn stopping(&self) -> bool {
+        match self.core_program {
+            Some(CoreProgram::Run) => false,
+            Some(CoreProgram::Stop | CoreProgram::Cooldown | CoreProgram::Shutdown) => true,
+            None => self.phase.phase == Phase::Shutdown,
+        }
+    }
+
+    /// Demande de la ville à montrer au joueur ; `None` pendant un arrêt. Le jeu garde alors la demande
+    /// habituelle dans son API, réseau déconnecté et arrêt accordé compris (28/12/2026 : 45,8 MW lus, 0 MWh
+    /// sur l'écran du jeu), et rien d'autre dans l'API ne dit que la ville n'attend plus rien.
+    pub fn shown_demand(&self) -> Option<f64> {
+        self.demand_mw.filter(|_| !self.stopping())
+    }
+
+    /// Le pilote tient le cœur à sa température visée ; faux dès que les barres s'enfoncent.
+    pub fn holds_temp(&self) -> bool {
+        !self.stopping() || self.core_waits_for_breaker
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -738,7 +765,9 @@ impl Pilot {
             phase,
             core_program,
             core_waits_for_breaker: core_program == Some(CoreProgram::Stop) && self.rods.waits_for_breaker(),
+            breakers_to_open: self.turbine.breakers_to_open(),
             core_cold: plant.core_cold(),
+            core_cold_temp: plant.cold_temp(),
             turbine_tripped: e[Subsystem::Turbine.index()] && self.turbine.tripped(),
             grid: self.grid.gauge(),
             gauges: Gauges::read(&plant, settings),

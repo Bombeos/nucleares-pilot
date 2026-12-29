@@ -257,7 +257,8 @@ ensuite la procédure. La carte du cœur affiche le programme en cours et un bou
   Si tu découples la dernière turbine sans elle, les pompes primaires s'effondrent alors que le cœur est
   allumé (vu dans la partie de référence : de 53 à 3 % en quelques secondes). La **dernière turbine
   découplée garde donc sa vitesse** et alimente la centrale tant que son GV est au-dessus de 33 bar, le temps
-  d'enfoncer les barres. Si la centrale n'a plus ni turbine ni alimentation externe, les Sécurités le disent.
+  d'enfoncer les barres ; dès que l'alimentation externe donne du courant, elle s'arrête et laisse sa vapeur au
+  contournement. Si la centrale n'a plus ni turbine ni alimentation externe, les Sécurités le disent.
 - **Pas de baisse lente avant les barres.** Refroidir vite n'abîme rien dans le jeu ; un cœur qu'on laisse
   allumé continue seulement de chauffer.
 - **Ce que gagne le refroidissement à fond.** En difficulté normale, un cœur éteint perd surtout sa chaleur
@@ -266,6 +267,13 @@ ensuite la procédure. La carte du cœur affiche le programme en cours et un bou
   cœur ne perd presque rien tout seul : ce sont les pompes qui le refroidissent. Sur le faux jeu réglé sur la
   partie de référence (difficulté normale), le cœur est froid 7 min après les barres au lieu de 10 avec un
   circuit, 12 au lieu de 19 avec trois.
+
+**Ce que montre l'écran pendant un arrêt.** En haut de la fenêtre, sur toutes les pages, « Mise à l'arrêt » et ce
+qu'elle attend. Quand il ne manque plus que toi, « à toi : ouvre le disjoncteur, turbine n » s'y affiche en orange, et
+la même demande passe en tête des alertes. C'est bien le **disjoncteur de la turbine** qu'il faut ouvrir : couper la
+ligne vers la ville ou un transformateur affiche « Déconnecté du réseau » dans le jeu, mais la turbine reste couplée et
+les barres attendent. La demande de la ville n'est plus affichée jusqu'au redémarrage : l'API du jeu garde la demande
+habituelle, même quand l'écran du jeu affiche 0.
 
 Le refroidissement forcé se décoche dans « Réglages avancés » (un cœur encore chaud redémarre plus vite).
 Le même bouton existe après un SCRAM : **« Refroidir le cœur »** sur la page du cœur. Le pilote ne le fait

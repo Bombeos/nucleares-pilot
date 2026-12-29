@@ -44,7 +44,7 @@ impl Trend {
         }
         let k = &report.key;
         let max = k.total_demand.and_then(|t| t.max_mw);
-        self.add(elapsed.min(MAX_GAP_S), k.power_mw, max.or(k.demand_mw), max.is_some());
+        self.add(elapsed.min(MAX_GAP_S), k.power_mw, max.or(k.shown_demand()), max.is_some());
     }
 
     /// Avance l'horloge de `dt` (s) et note les valeurs du moment, une fois par [`STEP_S`].
@@ -134,6 +134,10 @@ impl Trend {
         response.on_hover_ui_at_pointer(|ui| {
             ui.label(egui::RichText::new(when).small().color(theme::MUTED));
             ui.label(egui::RichText::new(tr!("Production  {} MW", number(Some(s.power), 1))).color(theme::IVORY));
+            // Pendant un arrêt, la demande n'est pas suivie : rien à montrer.
+            if s.demand.is_none() {
+                return;
+            }
             let demand = number(s.demand, 1);
             let demand = if s.total_demand { tr!("Demande MAX  {demand} MW visés") } else { tr!("Demande  {} MW", demand) };
             ui.label(egui::RichText::new(demand).color(theme::SOFT));

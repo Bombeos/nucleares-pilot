@@ -14,7 +14,7 @@ use super::overview::{self, Notice};
 use super::trend::Trend;
 use super::{close_view, element_view, icons, maintenance_view, pilot_view, theme, update_view, widgets};
 use crate::config::{Config, normalize_url};
-use crate::control::{Handover, Level, Mode, Modes, Phase, PilotReport, Settings, Subsystem};
+use crate::control::{Handover, Level, Mode, Modes, PilotReport, Settings, Subsystem};
 use crate::lang::{self, Lang, tr};
 use crate::telemetry::client::ClientError;
 use crate::telemetry::export::{self, ExportReport};
@@ -555,19 +555,10 @@ impl PilotApp {
             stat(ui, "vitesse", band(right - speed_width, right), tr!("Jeu"), speed, speed_color, &minute);
             right -= speed_width + 18.0;
 
-            let (phase, detail, color) = match key {
-                Some(k) => (
-                    k.phase.phase.label().shown().to_string(),
-                    k.phase.detail.shown(),
-                    match k.phase.phase {
-                        Phase::Unknown => theme::MUTED,
-                        Phase::Shutdown => theme::BLUE,
-                        Phase::Startup | Phase::Lowering => theme::AMBER,
-                        Phase::Power => theme::GREEN,
-                    },
-                ),
-                None => (tr!("En attente du jeu").to_string(), "", theme::MUTED),
-            };
+            let (phase, detail, color, detail_color) = key.map_or_else(
+                || (tr!("En attente du jeu").to_string(), String::new(), theme::MUTED, theme::SOFT),
+                overview::phase_line,
+            );
             // Ce que conduit le pilote, s'il reste la place de l'écrire à côté de la phase.
             let modes_width = 250.0;
             if right - inner.left() > 420.0 + modes_width {
@@ -582,7 +573,7 @@ impl PilotApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     ui.label(RichText::new(phase).family(theme::semibold()).size(17.0).color(color));
-                    widgets::one_line(ui, RichText::new(detail).size(13.0).color(theme::SOFT)).on_hover_text(
+                    widgets::one_line(ui, RichText::new(detail).size(13.0).color(detail_color)).on_hover_text(
                         tr!("Déduite des mesures : Arrêt (barres enfoncées à fond), Démarrage (barres qui sortent, cœur pas encore \
                          chaud), Puissance (cœur à sa température), Baisse (on vient de la puissance et le cœur refroidit)."),
                     );

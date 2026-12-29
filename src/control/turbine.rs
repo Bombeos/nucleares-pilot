@@ -36,7 +36,9 @@
 //!    l'arrêt : la **dernière** turbine découplée garde sa vitesse et alimente la centrale jusqu'à ce que
 //!    son GV n'ait plus assez de pression ([`HOUSE_MIN_BAR`]). Le jeu prend le courant des pompes sur les
 //!    turbines, couplées ou non ; le 27/12, l'admission refermée au découplage a coupé les pompes
-//!    primaires quelques secondes, cœur encore allumé (alimentation externe pas branchée).
+//!    primaires quelques secondes, cœur encore allumé (alimentation externe pas branchée). Dès que
+//!    l'alimentation externe donne du courant, elle est branchée : la turbine n'a plus à tourner et sa
+//!    vapeur est rendue au contournement (28/12 : il s'était refermé de 90 à 0 % pour elle, pour rien).
 //!
 //! - **Perte de charge** (disjoncteur ouvert en charge) : admission refermée d'un coup, contournement
 //!   ouvert d'autant pour garder la vapeur, turbine retenue à la vitesse de synchro pour un nouveau couplage.
@@ -145,6 +147,8 @@ const FAST_UNLOAD: f64 = 5.0;
 /// [`STEP_LOAD`]), elle peut rester un moment juste au-dessus de la marge.
 pub const UNLOADED_MARGIN: f64 = 2.0;
 pub const UNLOADED_TORQUE: f64 = TORQUE_FLOOR + 1.0;
+/// Admission (%) sous laquelle l'arrêt automatique du jeu découple une turbine.
+const UNLOADED_OPENING: f64 = 5.0;
 /// Découplage avec plus que cette charge au-dessus du minimum (% de couple, soit 20 MW pour un
 /// alternateur de 400 MW) : c'est une perte de charge.
 const LOAD_REJECTION_TORQUE: f64 = 5.0;
@@ -904,6 +908,8 @@ struct Unit {
     last_out: Option<f64>,
     /// Production au cycle précédent (MW).
     last_mw: f64,
+    /// Baisse de charge finie : il ne manque que l'ouverture du disjoncteur.
+    unloaded: bool,
     /// Dernier événement à afficher, jusqu'à cette heure de l'horloge du pilote.
     note: Option<(Text, f64)>,
     no_output: DriftWatch,
@@ -979,6 +985,7 @@ impl Default for Unit {
             power_pid: Pid::new(PidGains::default(), 0.0, 100.0),
             bypass_pid: Pid::new(PidGains::default(), 0.0, 100.0),
             bypass_ready: false,
+            unloaded: false,
             bypass_kick: None,
             speed_sp: 0.0,
             load_sp: 0.0,
@@ -1153,6 +1160,10 @@ pub struct TurbineLoop {
     drift: DriftWatch,
     /// Mise à l'arrêt : turbine découplée gardée à sa vitesse pour alimenter la centrale.
     house: Option<usize>,
+    /// L'alimentation extérieure a donné du courant pendant cet arrêt : aucune turbine n'a plus à le faire.
+    external_ready: bool,
+    /// Turbines déchargées et encore couplées pendant la mise à l'arrêt : au joueur d'ouvrir leur disjoncteur.
+    to_open: [bool; LOOPS],
     /// Contournement grand ouvert alors que les turbines sont en charge.
     dumping: DriftWatch,
     /// Alternateur découplé qui produit alors que les bancs de résistances n'absorbent rien (ou moins).
@@ -1204,6 +1215,27 @@ impl TurbineLoop {
     /// Étape d'une turbine (pour les tests et l'affichage).
     pub fn unit_step(&self, i: usize) -> TurbineStep {
         self.units[i].step
+    }
+
+    /// Mise à l'arrêt : turbines déchargées dont le joueur doit ouvrir le disjoncteur.
+    pub fn breakers_to_open(&self) -> [bool; LOOPS] {
+        self.to_open
+    }
+
+    /// Mise à l'arrêt : la turbine `i` est déchargée, il ne manque que l'ouverture de son disjoncteur.
+    /// Couper la ligne vers la ville ne le remplace pas : le jeu affiche « déconnecté du réseau », mais la
+    /// turbine reste couplée et les barres attendent (partie du 28/12/2026).
+    fn ask_to_open(&mut self, i: usize, ctx: &mut Ctx) {
+        self.to_open[i] = true;
+        let n = i + 1;
+        ctx.alert(
+            Level::Warning,
+            Subsystem::Turbine,
+            text!(
+                "L'arrêt du cœur attend le disjoncteur de la turbine {n} : ouvre-le. Couper la ligne vers la ville ou un \
+                 transformateur ne suffit pas"
+            ),
+        );
     }
 
     /// Événement « Demande totale » du jeu repéré en cours (le jeu ne dérive plus le surplus).
@@ -1459,8 +1491,11 @@ impl TurbineLoop {
             }
         };
         rep.line(text!("Programme"), program);
-        rep.line(
-            text!("Production"),
+        let stop_program = matches!(core, Some(CoreProgram::Stop | CoreProgram::Cooldown | CoreProgram::Shutdown));
+        // Le jeu garde la demande habituelle dans POWER_DEMAND_MW même quand la ville n'attend plus rien.
+        let production = if stop_program {
+            text!("{} (arrêt : la demande de la ville n'est plus suivie)", show(power, 1, "MW"))
+        } else {
             text!(
                 "{} (demande du réseau {}{})",
                 show(power, 1, "MW"),
@@ -1476,8 +1511,9 @@ impl TurbineLoop {
                     Some(t) => text!(", visée {t:.0} MW"),
                     None => Text::default(),
                 }
-            ),
-        );
+            )
+        };
+        rep.line(text!("Production"), production);
         if s.total_demand != TotalDemandMode::Off || self.total.seen {
             let installed_text = installed.map_or(text!("puissance installée inconnue"), |m| text!("{m:.0} MW installés"));
             let delivered = (power.unwrap_or(0.0) - consumption).max(0.0);
@@ -1648,10 +1684,18 @@ impl TurbineLoop {
         };
         let any_installed = p.loops.iter().any(|l| l.turbine_installed);
 
+        self.to_open = [false; LOOPS];
         if !active {
             for (i, l) in p.loops.iter().enumerate() {
                 if !l.turbine_installed {
                     continue;
+                }
+                // Turbines sur OFF : le joueur les décharge lui-même, le cœur attend quand même leur disjoncteur.
+                // Le jeu, dans son arrêt automatique, les découple sous 5 % d'admission.
+                let light = l.mscv_actual.is_some_and(|x| x <= UNLOADED_OPENING)
+                    || l.generator_kw.is_some_and(|kw| kw / 1000.0 <= self.units[i].min_load(s) + UNLOADED_MARGIN);
+                if core == Some(CoreProgram::Stop) && l.coupled && light {
+                    self.ask_to_open(i, ctx);
                 }
                 rep.line(
                     text!("Turbine {}", i + 1),
@@ -1705,10 +1749,17 @@ impl TurbineLoop {
 
         // Mise à l'arrêt, plus aucune turbine couplée : une turbine découplée peut garder sa vitesse pour
         // alimenter la centrale. Une fois le cœur arrêté, celle qui le fait continue tant qu'elle a de
-        // la vapeur. Son surplus part aux bancs de résistances : il en faut.
+        // la vapeur. Son surplus part aux bancs de résistances : il en faut. Inutile dès que l'alimentation
+        // extérieure donne du courant : le jeu ne la sollicite que branchée, et elle suffit seule.
+        if !stop_program || p.supply.on_backup() == Some(true) {
+            self.external_ready = false;
+        } else if p.supply.on_external() {
+            self.external_ready = true;
+        }
         let house_ok = (matches!(core, Some(CoreProgram::Stop | CoreProgram::Cooldown))
             || (core == Some(CoreProgram::Shutdown) && self.house.is_some()))
             && !p.any_coupled()
+            && !self.external_ready
             && !cond_lost
             && resistor_cap.is_none_or(|cap| cap >= 1.0);
         if !house_ok {
@@ -1889,6 +1940,7 @@ impl TurbineLoop {
             })
             .count();
         let mut unabsorbed: Vec<(usize, f64)> = Vec::new();
+        let mut unloaded: Vec<usize> = Vec::new();
         for i in 0..LOOPS {
             let l = &p.loops[i];
             if !l.turbine_installed {
@@ -1899,6 +1951,9 @@ impl TurbineLoop {
             let rpm = l.rpm.unwrap_or(0.0);
             let mw = l.generator_kw.map_or(0.0, |kw| kw / 1000.0);
             let step = u.step;
+            if step != TurbineStep::Unloading {
+                u.unloaded = false;
+            }
             let mut detail = Text::default();
             // Découplé, son courant ne va que dans les bancs de résistances.
             if !l.coupled && mw > UNABSORBED_FREE_MW {
@@ -2137,15 +2192,22 @@ impl TurbineLoop {
                             }
                         );
                         let at_floor = u.load_sp <= min_load + 0.5 && l.torque.is_some_and(|t| t <= UNLOADED_TORQUE);
-                        if step == TurbineStep::Unloading && (mw <= min_load + UNLOADED_MARGIN || at_floor) {
+                        // Une fois déchargée, elle le reste : sa charge oscille d'un cran de vanne autour du
+                        // minimum, et la demande de découplage ne doit pas clignoter avec elle.
+                        u.unloaded |= step == TurbineStep::Unloading && (mw <= min_load + UNLOADED_MARGIN || at_floor);
+                        if u.unloaded {
                             actions.push(text!("découpler la turbine {n}"));
-                            ctx.alerts.push(super::Alert {
-                                level: Level::Info,
-                                subsystem: Subsystem::Turbine,
-                                message: text!(
-                                    "Turbine {n} déchargée ({mw:.0} MW) : ouvre son disjoncteur pour la découpler du réseau"
-                                ),
-                            });
+                            if core == Some(CoreProgram::Stop) {
+                                unloaded.push(i);
+                            } else {
+                                ctx.alerts.push(super::Alert {
+                                    level: Level::Info,
+                                    subsystem: Subsystem::Turbine,
+                                    message: text!(
+                                        "Turbine {n} déchargée ({mw:.0} MW) : ouvre son disjoncteur pour la découpler du réseau"
+                                    ),
+                                });
+                            }
                         }
                         out
                     }
@@ -2380,6 +2442,10 @@ impl TurbineLoop {
                     breaker_text(l.breaker_open)
                 ),
             );
+        }
+
+        for i in unloaded {
+            self.ask_to_open(i, ctx);
         }
 
         // --- Déclenchement des turbines, en dernier recours.

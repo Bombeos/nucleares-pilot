@@ -237,7 +237,8 @@ shows the current program and a button.
   supply** (a switch on the internal supply panel, which the API does not control). If you take the last turbine
   off the grid without it, the primary pumps collapse while the core is still lit (seen in the reference game:
   from 53 to 3% in a few seconds). So the **last turbine taken off the grid keeps its speed** and powers the plant
-  as long as its SG is above 33 bar, long enough to insert the rods. If the plant has neither a turbine nor the
+  as long as its SG is above 33 bar, long enough to insert the rods; as soon as the external supply gives power,
+  it stops and leaves its steam to the bypass. If the plant has neither a turbine nor the
   external supply, Safety says so.
 - **No slow cooling before the rods.** Cooling fast damages nothing in the game; a core that is left lit only
   keeps heating.
@@ -246,6 +247,13 @@ shows the current program and a button.
   that heat; the speed of the primary pumps changes little. On advanced difficulty, the core loses almost
   nothing by itself: the pumps are what cools it. On the mock game set up like the reference game (normal
   difficulty), the core is cold 7 min after the rods instead of 10 with one loop, 12 instead of 19 with three.
+
+**What the screen shows during a shutdown.** At the top of the window, on every page, "Shutdown in progress" and
+what it is waiting for. When only you are missing, "your turn: open the breaker, turbine n" shows there in orange, and
+the same request moves to the top of the alerts. It is the **turbine breaker** that has to be opened: cutting the line
+to the city or a transformer shows "Disconnected from the grid" in the game, but the turbine stays coupled and the
+rods wait. The city's demand is hidden until the next start-up: the game's API keeps the usual demand, even when the
+game's own screen shows 0.
 
 The forced cooldown can be unticked in "Advanced settings" (a core that is still hot restarts faster). The same
 button exists after a SCRAM: **"Cool the core"** on the core page. The pilot never does it by itself. At the end, the

@@ -182,7 +182,8 @@ pub fn show(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&PilotRep
 
 fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend: &Trend) {
     let k = report.map(|r| &r.key);
-    let (power, demand) = (k.and_then(|k| k.power_mw), k.and_then(|k| k.demand_mw));
+    let (power, demand) = (k.and_then(|k| k.power_mw), k.and_then(|k| k.shown_demand()));
+    let stop = k.and_then(stop_status);
     widgets::fixed(ui, "production", rect, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.label(theme::overline(tr!("Production")));
@@ -199,6 +200,7 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
                     let event = k.and_then(|k| k.total_demand);
                     let check = k.and_then(|k| k.total_demand_check);
                     let (text, color) = match (power, demand) {
+                        _ if stop.is_some() => stop.map_or((String::new(), theme::MUTED), |(text, color)| (text.to_string(), color)),
                         (Some(p), _) if event.is_some() => total_demand(p, event),
                         (Some(_), _) if check.is_some() => (total_demand_check(check), theme::GOLD),
                         (Some(p), Some(d)) => gap(p, d, k.and_then(|k| k.grid.absorbed_mw)),
@@ -208,6 +210,13 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
+                            if stop.is_some() {
+                                ui.label(RichText::new(tr!("Demande non suivie")).size(13.0).color(theme::SOFT)).on_hover_text(tr!(
+                                    "Pendant un arrêt, le pilote ne suit plus la demande de la ville. Le jeu continue de lui donner la \
+                                     demande habituelle, même quand son propre écran affiche 0 : elle n'est donc pas montrée ici."
+                                ));
+                                return;
+                            }
                             // Le trait gris de la courbe, en guise de légende.
                             let (mark, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                             ui.painter().hline(mark.x_range(), mark.center().y, Stroke::new(1.4, theme::SOFT));
@@ -215,6 +224,9 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
                             ui.label(RichText::new(demand).size(13.0).color(theme::SOFT));
                         });
                         let line = ui.label(RichText::new(text).size(13.0).family(theme::medium()).color(color));
+                        if stop.is_some() {
+                            return;
+                        }
                         if let Some(event) = event {
                             line.on_hover_text(tr!(
                                 "Demande totale : la ville achète tout ce que tu produis. Les turbines couplées peuvent donner {} MW, \
@@ -237,6 +249,39 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
         let size = ui.available_size();
         trend.show(ui, size);
     });
+}
+
+/// Où en est l'arrêt du cœur, à la place de l'écart à la demande ; `None` hors arrêt.
+fn stop_status(k: &KeyValues) -> Option<(&'static str, Color32)> {
+    k.stopping().then(|| match k.core_program {
+        Some(CoreProgram::Stop) => (tr!("mise à l'arrêt en cours"), theme::AMBER),
+        Some(CoreProgram::Cooldown) => (tr!("refroidissement du cœur en cours"), theme::BLUE),
+        _ => (tr!("à l'arrêt"), theme::BLUE),
+    })
+}
+
+/// Phase écrite en haut de la fenêtre, sur toutes les pages : nom, précision, couleurs des deux. Pendant une
+/// mise à l'arrêt, ce qu'elle attend, et d'abord ce qu'elle attend du joueur : le cœur est encore chaud et la
+/// phase mesurée dirait « Puissance, stable » (partie du 28/12/2026 : disjoncteur attendu 95 s sans être vu).
+pub fn phase_line(k: &KeyValues) -> (String, String, Color32, Color32) {
+    if k.core_program == Some(CoreProgram::Stop) {
+        let open: Vec<String> = (1..).zip(k.breakers_to_open).filter(|(_, open)| *open).map(|(n, _)| n.to_string()).collect();
+        let (detail, color) = if !open.is_empty() {
+            (tr!("à toi : ouvre le disjoncteur, turbine {}", open.join(", ")), theme::AMBER)
+        } else if k.core_waits_for_breaker {
+            (tr!("les turbines baissent leur charge avant le découplage").to_string(), theme::SOFT)
+        } else {
+            (tr!("les barres s'enfoncent").to_string(), theme::SOFT)
+        };
+        return (tr!("Mise à l'arrêt").to_string(), detail, theme::AMBER, color);
+    }
+    let color = match k.phase.phase {
+        Phase::Unknown => theme::MUTED,
+        Phase::Shutdown => theme::BLUE,
+        Phase::Startup | Phase::Lowering => theme::AMBER,
+        Phase::Power => theme::GREEN,
+    };
+    (k.phase.phase.label().shown().to_string(), k.phase.detail.shown().to_string(), color, theme::SOFT)
 }
 
 /// Écart entre production et demande : texte et couleur. Un surplus que les bancs de résistances
@@ -320,9 +365,13 @@ fn instruments(ui: &mut egui::Ui, rect: Rect, settings: &Settings, report: Optio
         value: k.core_temp,
         decimals: 0,
         unit: "°C",
-        note: tr!("visée {:.0} °C", settings.rods.target_temp),
+        note: match k.core_program {
+            _ if k.holds_temp() => tr!("visée {:.0} °C", settings.rods.target_temp),
+            Some(CoreProgram::Stop | CoreProgram::Cooldown) => tr!("vers {:.0} °C", k.core_cold_temp),
+            _ => tr!("à l'arrêt").to_string(),
+        },
         range,
-        target: Some(settings.rods.target_temp),
+        target: k.holds_temp().then_some(settings.rods.target_temp),
         zones: vec![(s.scram_temp, range.1, theme::RED), (s.alarm_temp, s.scram_temp, theme::AMBER)],
         color: temp_color,
         hint: tr!("Repère champagne : température visée. Graduations orange : alarme ; rouges : SCRAM. Ces seuils se règlent sur la page du cœur."),
@@ -877,6 +926,34 @@ mod tests {
         for sub in Subsystem::ALL {
             assert_eq!(ORDER.iter().filter(|s| **s == sub).count(), 1, "{sub:?}");
         }
+    }
+
+    #[test]
+    fn un_arret_montre_ce_qu_il_attend_et_pas_la_demande() {
+        crate::lang::set(crate::lang::Lang::French);
+        // Partie du 28/12 : « Puissance, stable » et « écart -34 MW » en rouge pendant que l'arrêt attendait.
+        let mut k = KeyValues { demand_mw: Some(50.8), power_mw: Some(17.0), core_program: Some(CoreProgram::Run), ..KeyValues::default() };
+        k.phase.phase = Phase::Power;
+        assert_eq!((phase_line(&k).0.as_str(), stop_status(&k)), ("Puissance", None));
+        k.core_program = Some(CoreProgram::Stop);
+        k.core_waits_for_breaker = true;
+        assert_eq!(phase_line(&k).1, "les turbines baissent leur charge avant le découplage");
+        k.breakers_to_open = [false, false, true];
+        let (phase, detail, _, color) = phase_line(&k);
+        assert_eq!((phase.as_str(), detail.as_str(), color), ("Mise à l'arrêt", "à toi : ouvre le disjoncteur, turbine 3", theme::AMBER));
+        k.breakers_to_open = [true, false, true];
+        assert_eq!(phase_line(&k).1, "à toi : ouvre le disjoncteur, turbine 1, 3");
+        k.breakers_to_open = [false; 3];
+        k.core_waits_for_breaker = false;
+        assert_eq!(phase_line(&k).1, "les barres s'enfoncent");
+        k.core_program = Some(CoreProgram::Cooldown);
+        k.phase.phase = Phase::Shutdown;
+        assert_eq!((phase_line(&k).0.as_str(), stop_status(&k).map(|s| s.0)), ("Arrêt", Some("refroidissement du cœur en cours")));
+        // Cœur sur OFF : la phase mesurée fait foi.
+        k.core_program = None;
+        assert_eq!((k.shown_demand(), stop_status(&k).map(|s| s.0)), (None, Some("à l'arrêt")));
+        k.phase.phase = Phase::Power;
+        assert_eq!((k.shown_demand(), stop_status(&k)), (Some(50.8), None));
     }
 
     #[test]

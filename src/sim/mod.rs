@@ -104,6 +104,8 @@ pub const ALTERNATOR_MW: f64 = 400.0;
 /// Couple minimal (%) pour qu'une turbine accélère ou tienne sa vitesse (TorqueMinimo de la scène du jeu :
 /// la turbine accélère encore à 2,1 % et chute de 60 tr/min par seconde à 1,9 %, journaux du 17/12).
 pub const TORQUE_MIN: f64 = 2.0;
+/// Couple (%) d'une turbine découplée dont le GV n'a plus assez de pression ([`Sim::feeble_under_bar`]).
+const FEEBLE_TORQUE: f64 = 2.4;
 /// Le « joueur » simulé découple un alternateur que le pilote a déchargé sous ce couple (%), alors que
 /// la ville demande plus : le pilote tient 4 % au moins, et l'admission va par crans de 1 % (≈ 1,4 % de
 /// couple à 70 bar).
@@ -693,6 +695,9 @@ pub struct Sim {
     dose_minute: Option<f64>,
     /// Interrupteur de l'alimentation externe, manœuvré par le joueur seulement (comme le jeu).
     pub external_supply: bool,
+    /// Pression du GV (bar) sous laquelle une turbine découplée garde sa vitesse sans plus rien produire :
+    /// 45 bar dans la partie du 28/12/2026 (couple ≈ 2,4 %), jamais par défaut.
+    pub feeble_under_bar: f64,
     /// Secondes passées sans turbine ni alimentation externe, et les mêmes avec le cœur allumé.
     pub blackout_s: f64,
     pub blackout_lit_s: f64,
@@ -851,6 +856,7 @@ impl Sim {
             readings: None,
             dose_minute: None,
             external_supply: true,
+            feeble_under_bar: 0.0,
             blackout_s: 0.0,
             blackout_lit_s: 0.0,
             pumps_recovering: false,
@@ -1446,7 +1452,9 @@ impl Sim {
             let mechanical = out_turbine * MW_PER_KGS * up.turbines[i];
             let pmax = ALTERNATOR_MW * up.turbines[i];
             // Couple : suit la vapeur admise (rien sous 30 bar), sans à-coups (jeu : 0,2 à 5 % par cycle).
-            let target = self.torque_forced[i].unwrap_or(if p > 30.0 { mechanical / pmax * 100.0 } else { 0.0 });
+            let feeble = !self.breaker_closed[i] && p < self.feeble_under_bar && out_turbine > 0.0;
+            let normal = if p > 30.0 { mechanical / pmax * 100.0 } else { 0.0 };
+            let target = self.torque_forced[i].unwrap_or(if feeble { FEEBLE_TORQUE } else { normal });
             let gap = target - self.torque[i];
             let step = (gap.abs() * 0.5).clamp(1.0, 25.0) * dt;
             self.torque[i] = (self.torque[i] + gap.clamp(-step, step)).max(0.0);
@@ -1471,7 +1479,8 @@ impl Sim {
             }
             // Comme le jeu : des kW dès que la turbine tourne avec du couple, disjoncteur ouvert ou fermé,
             // au plus ce que donne la vapeur admise.
-            self.gen_kw[i] = (pmax * t / 100.0 * self.rpm[i] / SYNC_RPM).min(STEAM_KW_CAP * mechanical) * 1000.0;
+            let kw = (pmax * t / 100.0 * self.rpm[i] / SYNC_RPM).min(STEAM_KW_CAP * mechanical) * 1000.0;
+            self.gen_kw[i] = if feeble { 0.0 } else { kw };
             steam_in += out_turbine + out_bypass;
             turbine_steam += out_turbine;
             bypass_steam += out_bypass;

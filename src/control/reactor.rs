@@ -554,7 +554,13 @@ impl RodsLoop {
                 text!("{} : chauffe à {:.2} °C/s, approche fine à {:.2} %/s", t.profile.label(), t.heatup_rate, t.approach_rate),
             );
         }
-        rep.line(text!("Température cœur"), text!("{temp:.1} °C (cible {:.0} °C, {})", s.target_temp, show(ctx.temp_rate, 2, "°C/s")));
+        let rate = show(ctx.temp_rate, 2, "°C/s");
+        let heat = if matches!(self.step, Step::Idle | Step::FinalInsertion | Step::Cooling) {
+            text!("{temp:.1} °C ({rate})")
+        } else {
+            text!("{temp:.1} °C (cible {:.0} °C, {})", s.target_temp, rate)
+        };
+        rep.line(text!("Température cœur"), heat);
         rep.line(text!("Barres"), rods_text(p, inserted_100));
 
         match self.step {
