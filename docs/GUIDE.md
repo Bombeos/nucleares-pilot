@@ -414,8 +414,10 @@ which the rods take the longest to reach the end of their travel: often between 
 **Lowest heat** (core page, "Settings"). The game keeps the core temperature still over a whole range of heat: at 350 °C,
 `CORE_FACTOR` can go from about 3.4 to 3.9 without the temperature moving. Yet iodine and xenon depend only on this heat. So the
 pilot lowers it gently until the temperature starts to give way (a few tenths of a degree), goes back up just above that point
-and stays there; it checks again from time to time. The temperature stays between the setpoint and 1.5 °C below it; beyond that,
-the usual controller takes over.
+and stays there; it checks again from time to time. Each check costs a little temperature, which does not come back by itself:
+as soon as the core is more than 0.5 °C below the setpoint, the pilot heats it back up to it with a few large rod movements,
+then returns to the lowest heat. The temperature therefore stays within about 0.5 °C of the setpoint, up to 1 °C right after
+such a return; more than 1.5 °C below it, the usual controller takes over.
 
 On the mock game set up like the author's game (clean core, 732 ppm, low demand), the previous way of running loses the
 temperature after 3 and a half game days; with these two settings, 29% insertion is left after 7 days. This is a calculation:

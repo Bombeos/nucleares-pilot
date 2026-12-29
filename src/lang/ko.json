@@ -1644,6 +1644,7 @@
 "en bout de course dans {} avec ce bore": "이 붕소로는 {} 후 끝까지 빠짐",
 "en bout de course dès maintenant avec ce bore": "이 붕소로는 이미 끝까지 빠짐",
 "en hausse : les barres sortent peu à peu pour compenser": "상승 중: 보상을 위해 제어봉이 조금씩 빠짐",
+"la température est trop basse : remontée à la consigne, puis retour au plus juste": "온도가 너무 낮음: 설정값까지 다시 올린 뒤 최소 열로 돌아감",
 "la température tient à partir de {} : moins de chaleur, moins de xénon": "온도는 {}부터 유지됨: 열이 적으면 제논도 적음",
 "prévois un arrêt. Une cellule de combustible neuve rend de la marge, et réparer le cœur (maintenance) remet l'iode et le xénon à zéro": "정지를 계획하세요. 새 연료 셀은 여유를 되돌려 주고, 노심 수리(정비)는 요오드와 제논을 0으로 만듭니다",
 "sécurité active : le bore attend": "안전 장치 작동 중: 붕소 대기",

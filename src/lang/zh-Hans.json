@@ -1644,6 +1644,7 @@
 "en bout de course dans {} avec ce bore": "按此硼浓度，{} 后到达行程尽头",
 "en bout de course dès maintenant avec ce bore": "按此硼浓度，现在就已到行程尽头",
 "en hausse : les barres sortent peu à peu pour compenser": "上升：控制棒正慢慢抽出以补偿",
+"la température est trop basse : remontée à la consigne, puis retour au plus juste": "温度过低：先回升到设定值，再回到最低热量",
 "la température tient à partir de {} : moins de chaleur, moins de xénon": "温度从 {} 起就能保持：热量越少，氙越少",
 "prévois un arrêt. Une cellule de combustible neuve rend de la marge, et réparer le cœur (maintenance) remet l'iode et le xénon à zéro": "计划停堆。换一个新燃料单元可恢复余量，修理堆芯（维护）会把碘和氙清零",
 "sécurité active : le bore attend": "安全保护已启动：硼等待中",

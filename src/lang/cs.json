@@ -1644,6 +1644,7 @@
 "en bout de course dans {} avec ce bore": "konec dráhy za {} s tímto borem",
 "en bout de course dès maintenant avec ce bore": "už teď na konci dráhy s tímto borem",
 "en hausse : les barres sortent peu à peu pour compenser": "roste: tyče se pomalu vysouvají, aby to vyrovnaly",
+"la température est trop basse : remontée à la consigne, puis retour au plus juste": "teplota je příliš nízká: návrat na žádanou hodnotu, pak zpět na nejnižší teplo",
 "la température tient à partir de {} : moins de chaleur, moins de xénon": "teplota drží od {}: méně tepla, méně xenonu",
 "prévois un arrêt. Une cellule de combustible neuve rend de la marge, et réparer le cœur (maintenance) remet l'iode et le xénon à zéro": "naplánujte odstavení. Nový palivový článek vrátí rezervu a oprava zóny (údržba) vynuluje jód i xenon",
 "sécurité active : le bore attend": "bezpečnost aktivní: bor čeká",

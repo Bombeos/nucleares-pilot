@@ -1053,6 +1053,7 @@ impl RodsLoop {
         let core = ctx.core;
         let inserted_100 = settings.commands.rods_100_is_inserted;
         let clock = ctx.clock;
+        let raw = temp;
         let temp = if self.step == Step::Regulate { self.confirmed_temp(temp, clock) } else { temp };
         let settled = self.rods_settled(ext, p.sim_speed.unwrap_or(1.0), clock);
         let heatup_rate = settings.startup().heatup_rate;
@@ -1143,6 +1144,7 @@ impl RodsLoop {
             Some(factor) if self.step == Step::Regulate && !self.realign && (sp - s.target_temp).abs() < 0.05 && lowest_heat_helps(ctx) => {
                 let reading = lowest_heat::Reading {
                     temp,
+                    raw,
                     setpoint: sp,
                     above: s.temp_deadband,
                     factor,
@@ -1190,8 +1192,12 @@ impl RodsLoop {
         let mut want = core.extraction_for(demand).clamp_safe(floor, max);
         // Jamais plus de `max_lead` d'écart avec la position réelle.
         self.realign &= want < ext - s.max_lead;
-        let lowest = if self.realign { want } else { ext - s.max_lead };
-        let led = want.clamp_safe(lowest, ext + s.max_lead);
+        // Température ramenée à la consigne : un grand mouvement (sans pic de puissance) au lieu de plusieurs.
+        let max_up = max_withdrawal(ctx);
+        let lifting = self.lowest.lifting();
+        let max_lead = if lifting { s.max_lead.max(max_up) } else { s.max_lead };
+        let lowest = if self.realign || self.lowest.lowering() { want } else { ext - max_lead };
+        let led = want.clamp_safe(lowest, ext + max_lead);
         if (led - want).abs() > 1e-9 {
             want = led;
             self.pid.track(core.signed_factor_at(want));
@@ -1207,12 +1213,12 @@ impl RodsLoop {
         // Zone morte des barres, resserrée à faible puissance : 0,1 % de barres y pèse autant que
         // toute la chaleur demandée (0,07 de CORE_FACTOR à 700 ppm pour 0,05 tenus à chaud).
         // Resserrée aussi avec plusieurs cellules : un mouvement ne doit pas faire un pic de puissance.
-        let max_up = max_withdrawal(ctx);
         let mut deadband = (REL_DEADBAND * demand.max(MIN_LIT) / core.slope.max(0.05)).min(s.rod_deadband).min(max_up);
         // Température tenue : peu de mouvements francs plutôt que beaucoup de petits (chacun s'entend dans
         // le jeu), et jamais avant d'avoir vu l'effet du précédent.
         let held = self.step == Step::Regulate
             && !self.realign
+            && !lifting
             && demand >= HELD_MIN
             && (sp - target).abs() < 0.05
             && (temp - sp).abs() <= HELD_BAND;
@@ -1247,6 +1253,7 @@ impl RodsLoop {
             rep.line(
                 text!("Chaleur au plus juste"),
                 match self.lowest.edge() {
+                    _ if lifting => text!("la température est trop basse : remontée à la consigne, puis retour au plus juste"),
                     _ if self.lowest.seeking() => text!("baisse doucement, tant que la température tient : moins de chaleur, moins de xénon"),
                     Some(edge) => text!("la température tient à partir de {} : moins de chaleur, moins de xénon", short3(edge)),
                     None => text!("cherchée dès que le bore ne bouge plus"),

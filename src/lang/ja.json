@@ -1644,6 +1644,7 @@
 "en bout de course dans {} avec ce bore": "このホウ素濃度では {} 後に限界位置",
 "en bout de course dès maintenant avec ce bore": "このホウ素濃度ではすでに限界位置",
 "en hausse : les barres sortent peu à peu pour compenser": "上昇中：補うために制御棒は少しずつ抜けていきます",
+"la température est trop basse : remontée à la consigne, puis retour au plus juste": "温度が低すぎます：設定値まで戻してから、再び最小の熱に下げます",
 "la température tient à partir de {} : moins de chaleur, moins de xénon": "温度は {} 以上で保てます：熱が減ればキセノンも減ります",
 "prévois un arrêt. Une cellule de combustible neuve rend de la marge, et réparer le cœur (maintenance) remet l'iode et le xénon à zéro": "停止を計画してください。新しい燃料セルで余裕が戻り、炉心の修理（メンテナンス）でヨウ素とキセノンがゼロになります",
 "sécurité active : le bore attend": "安全装置が作動中：ホウ素は待機",

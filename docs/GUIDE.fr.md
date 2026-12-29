@@ -442,8 +442,10 @@ de la chaleur du moment, le niveau avec lequel les barres mettent le plus de tem
 **Chaleur au plus juste** (page du cœur, « Réglages »). Le jeu garde la température du cœur immobile sur toute une plage de
 chaleur : à 350 °C, `CORE_FACTOR` peut aller d'environ 3,4 à 3,9 sans qu'elle bouge. Or l'iode et le xénon ne dépendent que de
 cette chaleur. Le pilote la baisse donc doucement jusqu'à ce que la température commence à céder (quelques dixièmes de degré),
-remonte juste au-dessus et s'y tient ; il vérifie de temps en temps. La température reste entre la consigne et 1,5 °C en
-dessous ; au-delà, le régulateur habituel reprend.
+remonte juste au-dessus et s'y tient ; il vérifie de temps en temps. Chaque vérification coûte un peu de température, qui ne
+revient pas toute seule : dès que le cœur est à plus de 0,5 °C sous la consigne, le pilote l'y ramène en quelques grands
+mouvements de barres, puis revient à la chaleur la plus basse. La température reste donc à environ 0,5 °C de la consigne,
+jusqu'à 1 °C juste après un tel retour ; à plus de 1,5 °C en dessous, le régulateur habituel reprend.
 
 Sur le faux jeu réglé comme la partie de l'auteur (cœur propre, 732 ppm, réseau faible), l'ancienne conduite perd la température
 au bout de 3 jours et demi de jeu ; avec ces deux réglages, il reste 29 % d'insertion après 7 jours. C'est un calcul : la durée

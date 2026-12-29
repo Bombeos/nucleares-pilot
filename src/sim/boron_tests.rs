@@ -183,11 +183,56 @@ fn barres_calmes_avec_les_lectures_du_jeu() {
                             *sim = std::mem::take(sim).with_game_heat().with_game_readings(refresh);
                             s.rods.lowest_heat = lowest;
                         });
-                        assert!(c.per_min <= 2.0 && c.travel < 10.0, "{speed} : les barres claquent, {c:?}");
+                        // (Un retour à la consigne compris : ≈ 9 % de course en 3 à 5 mouvements.)
+                        assert!(c.per_min <= 2.1 && c.travel < 16.0, "{speed} : les barres claquent, {c:?}");
                         assert!(c.low > 301.0 && c.high < 304.5, "{speed} : {c:?}");
                         assert!(c.peaks == 0 && (!lowest || c.factor < 3.6), "{speed} : {c:?}");
                     });
                 }
+            }
+        }
+    });
+}
+
+#[test]
+fn la_temperature_reste_pres_de_sa_cible() {
+    // Signalé le 29/12 : cible 349 °C, cœur à 347,9 °C pendant des heures. Chaque recherche de la chaleur la
+    // plus basse coûte un peu de température ; le pilote la ramène à la cible, en peu de mouvements.
+    std::thread::scope(|scope| {
+        for (speed, dt, refresh) in [("×1", 0.4, 2.0), ("×4", 0.65, 4.0), ("plus vite", 1.3, 11.0)] {
+            for start in [-1.1, 0.0] {
+                scope.spawn(move || {
+                    let (mut sim, settings, mut pilot) = partie_28_12(1554.0, 66.0, 64.0);
+                    let target = settings.rods.target_temp;
+                    sim.set_core_temp(target + start);
+                    sim = sim.with_game_heat().with_game_readings(refresh);
+                    run(&mut sim, &mut pilot, &settings, 600.0, dt, |_, _| {});
+                    let (mut orders, mut last, begin, mut next) = (0u32, sim.rods_ordered, sim.time, sim.time);
+                    let (mut low, mut high, mut sum, mut near, mut n) = (f64::MAX, f64::MIN, 0.0, 0u32, 0u32);
+                    run(&mut sim, &mut pilot, &settings, 24.0 * HOUR, dt, |sim, t| {
+                        if (sim.rods_ordered - last).abs() > 1e-6 {
+                            orders += 1;
+                            last = sim.rods_ordered;
+                        }
+                        let temp = sim.core_temp;
+                        (low, high, sum, n) = (low.min(temp), high.max(temp), sum + temp, n + 1);
+                        near += u32::from((temp - target).abs() <= 0.5);
+                        if start == 0.0 && refresh == 4.0 && t >= next {
+                            next += HOUR;
+                            eprintln!("  {:4.1} h : {temp:.2} °C, CF {:.2}, insertion {:.1} %", (t - begin) / HOUR, sim.gc.factor, sim.rods_pos);
+                        }
+                    });
+                    let (mean, near) = (sum / f64::from(n), f64::from(near) / f64::from(n));
+                    let per_min = f64::from(orders) / ((sim.time - begin) / 240.0);
+                    eprintln!(
+                        "{speed}, départ {start:+.1} °C : {low:.2}-{high:.2} °C, moyenne {mean:.2}, {:.0} % du temps à 0,5 °C près, \
+                         {per_min:.2} mouvements par minute, CF {:.2}, pics {}",
+                        near * 100.0, sim.gc.factor, sim.gc.peaks
+                    );
+                    assert!((mean - target).abs() < 0.3 && near > 0.85, "{speed} : moyenne {mean:.2} °C, {near:.2} du temps près de la cible");
+                    assert!(low > target - 1.5 && high < target + 1.2, "{speed} : {low:.2}-{high:.2} °C");
+                    assert!(per_min <= 2.0 && sim.gc.peaks == 0, "{speed} : {per_min:.2} mouvements par minute, {} pics", sim.gc.peaks);
+                });
             }
         }
     });

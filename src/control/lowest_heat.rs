@@ -12,6 +12,12 @@
 //! ce que la température commence à céder (quelques dixièmes de degré), remonte juste au-dessus et s'y
 //! tient. Il recommence de temps en temps : la limite suit la vapeur demandée et la vitesse des pompes.
 //!
+//! Chaque recherche coûte de la température : quand elle cède, le jeu la laisse là où elle est tombée. Le
+//! 29/12, le cœur de l'auteur est ainsi resté des heures à 347,9 °C pour 349 visés. Dès qu'elle est à plus de
+//! [`NEAR`] °C sous la consigne, la chaleur passe donc franchement en haut de la plage, le temps que la
+//! température remonte un peu au-dessus de la consigne, puis revient au plus juste ([`Lift`]) : quelques
+//! grands mouvements des barres au lieu d'une vingtaine de petits.
+//!
 //! Il ne remplace pas le PID ([`super::reactor`]), qui reprend la main dès que la température sort de sa
 //! plage : plus chaud que la consigne, ou [`BELOW`] °C en dessous.
 
@@ -19,6 +25,37 @@ use super::DriftWatch;
 
 /// La température peut descendre de tant sous la consigne avant que le PID ne reprenne (°C).
 pub const BELOW: f64 = 1.5;
+/// À plus de cela sous la consigne (°C), pendant ce temps (s de jeu : l'eau froide d'une dose de bore passe
+/// plus vite), la température est ramenée à la consigne. La zone morte du joueur compte si elle est plus large.
+const NEAR: f64 = 0.5;
+const NEAR_S: f64 = 6.0;
+/// Remontée : chaleur au-dessus de la limite basse (CORE_FACTOR ; le jeu garde la température immobile sur
+/// 0,4 à 0,55 ; moins si la dernière remontée a montré où elle cède), ou au-dessus de la chaleur du moment si
+/// la limite n'est pas connue. Puis un pas de plus tant que la température ne bouge pas, une fois l'effet du
+/// précédent vu, sans aller plus haut que la dernière valeur.
+const LIFT: f64 = 0.45;
+const LIFT_BLIND: f64 = 0.2;
+const LIFT_STEP: f64 = 0.05;
+const LIFT_MAX: f64 = 0.65;
+/// Degrés lus en plus par unité de CORE_FACTOR, sans que la température ait bougé pour de bon : le jeu montre
+/// la variation du cycle en cours avant de l'annuler (0,93 dans son code, 0,85 à 1,05 dans les journaux).
+const SHOWN_PER_FACTOR: f64 = 0.93;
+/// La température monte pour de bon si elle dépasse de cela (°C) ce que la chaleur seule explique.
+const RISING: f64 = 0.1;
+/// La remontée s'arrête quand la température, une fois la chaleur revenue au plus juste, serait à cela de la
+/// consigne (°C). Elle prend encore 0,5 à 1 °C le temps que la mesure soit confirmée et que les barres
+/// reviennent : elle finit un peu au-dessus de la consigne. Elle s'arrête aussi, sans attendre cette preuve,
+/// dès que la température lue atteint la plage du PID au-dessus de la consigne.
+const LIFT_TO: f64 = -0.6;
+/// Chaleur gardée au-dessus de la limite en revenant au plus juste (CORE_FACTOR) : [`MARGIN`], et un peu plus
+/// parce qu'un si grand mouvement tombe à quelques centièmes près.
+const LIFT_END: f64 = 0.08;
+/// Au moins cela sous la chaleur qui a fait monter la température (CORE_FACTOR) : la limite connue peut dater
+/// d'une vapeur plus forte. Elle est alors oubliée, et cherchée à nouveau depuis là.
+const LIFT_BACK: f64 = 0.25;
+/// Durée maximale de la remontée, puis du retour des barres (s de jeu). Au-delà, le PID prend la suite.
+const LIFT_MAX_S: f64 = 90.0;
+const LOWER_MAX_S: f64 = 20.0;
 /// Baisse de température qui montre que la chaleur ne suffit plus (°C), et sa durée (s de jeu) : l'eau
 /// froide qui arrive avec une dose de bore fait un creux de 0,2 °C qui ne dure qu'un cycle.
 const DROP: f64 = 0.15;
@@ -45,6 +82,8 @@ const AGAIN_MIN_S: f64 = 1200.0;
 const AGAIN_RAISED_S: f64 = 600.0;
 const AGAIN_MAX_S: f64 = 4800.0;
 const SAME_EDGE: f64 = 0.03;
+/// Même attente quand la température est restée un peu trop haut : chercher la fait aussi redescendre.
+const HOT_S: f64 = 300.0;
 /// Le bore change s'il a bougé de plus que cela (ppm) depuis moins de [`BORON_CALM_S`] (s de jeu) : plus
 /// que l'attente entre deux doses, sinon les barres rentreraient et ressortiraient à chacune.
 const BORON_MOVED: f64 = 3.0;
@@ -56,8 +95,10 @@ const TOO_HOT: f64 = 0.7;
 /// Ce que la recherche lit à chaque cycle.
 #[derive(Debug, Clone, Copy)]
 pub struct Reading {
-    /// Température du cœur et consigne (°C) ; au-dessus de la consigne, la plage du PID (°C).
+    /// Température du cœur, confirmée ([`super::reactor`]) et telle que lue, et consigne (°C) ; au-dessus de la
+    /// consigne, la plage du PID (°C).
     pub temp: f64,
+    pub raw: f64,
     pub setpoint: f64,
     pub above: f64,
     /// CORE_FACTOR lu.
@@ -69,6 +110,16 @@ pub struct Reading {
     /// Les barres sont arrivées où elles devaient, et la chaleur lue est bien celle de leur position.
     pub settled: bool,
     pub ppm: f64,
+}
+
+/// Température ramenée à la consigne.
+#[derive(Debug, Clone, Copy)]
+enum Lift {
+    /// Chaleur en haut de la plage depuis `since`, partie de `from` (CORE_FACTOR). `still` : température la
+    /// plus basse depuis, sans la part due à la chaleur (°C).
+    Up { since: f64, from: f64, still: f64 },
+    /// Température atteinte : les barres ramènent la chaleur au plus juste.
+    Down { since: f64 },
 }
 
 #[derive(Debug, Default)]
@@ -85,11 +136,18 @@ pub struct LowestHeat {
     /// Prochaine recherche (horloge du pilote), et attente entre deux.
     next: f64,
     wait: f64,
-    /// Dernière remontée : heure et hauteur.
+    /// Température trop loin sous la consigne, et remontée en cours.
+    low: DriftWatch,
+    lift: Option<Lift>,
+    /// Chaleur où la température a monté, la dernière fois (CORE_FACTOR lu).
+    top: Option<f64>,
+    /// Dernière hausse de la chaleur : heure et hauteur.
     raised: Option<(f64, f64)>,
     /// Le PID réchauffe le cœur jusqu'à sa plage, ou le refroidit.
     warming: bool,
     cooling: bool,
+    /// Température lue au cycle précédent (°C) : pendant une remontée, deux lectures de suite suffisent.
+    last_raw: Option<f64>,
     /// Bore de référence (ppm) et dernière fois qu'il a changé (horloge du pilote).
     boron: Option<f64>,
     boron_moved: Option<f64>,
@@ -102,6 +160,8 @@ impl LowestHeat {
     pub fn pause(&mut self) {
         self.held = None;
         self.seeking = None;
+        self.lift = None;
+        self.low.reset();
         self.falling.reset();
     }
 
@@ -114,10 +174,21 @@ impl LowestHeat {
         self.held.is_some() && self.seeking.is_some()
     }
 
+    /// La température est ramenée à la consigne : les barres font de grands mouvements, sans attendre.
+    pub fn lifting(&self) -> bool {
+        self.held.is_some() && self.lift.is_some()
+    }
+
+    /// Fin de cette remontée : les barres reviennent au plus juste, d'un seul mouvement.
+    pub fn lowering(&self) -> bool {
+        self.held.is_some() && matches!(self.lift, Some(Lift::Down { .. }))
+    }
+
     /// Chaleur à demander au modèle (CORE_FACTOR), ou `None` si c'est au PID de ramener la température.
     /// `model` : CORE_FACTOR que le modèle donne à une position des barres (% d'extraction).
     pub fn step(&mut self, r: Reading, model: impl Fn(f64) -> f64, dt: f64, clock: f64) -> Option<f64> {
         self.watch(&r, clock);
+        let seen = self.last_raw.replace(r.raw).map_or(r.raw, |last| last.min(r.raw));
         // Le modèle s'affine en marche, et peut changer d'un coup : son écart se mesure à chaque cycle, là
         // où la chaleur a été lue pour de bon.
         let (at, read) = self.settled.unwrap_or((r.extraction, r.factor));
@@ -128,8 +199,11 @@ impl LowestHeat {
         } else if r.temp >= r.setpoint - r.above {
             self.warming = false;
         }
-        if r.temp > r.setpoint + r.above + TOO_HOT {
+        // (Pendant la remontée, les barres redescendent déjà d'elles-mêmes.)
+        if r.temp > r.setpoint + r.above + TOO_HOT && self.lift.is_none() {
             self.cooling = true;
+            // Le cœur chauffe à cette chaleur : la limite est bien plus bas que celle connue.
+            self.edge = self.edge.filter(|edge| *edge <= r.factor - LIFT_BACK);
         } else if r.temp <= r.setpoint + r.above {
             self.cooling = false;
         }
@@ -144,6 +218,15 @@ impl LowestHeat {
             self.reference = r.temp;
             r.asked + bias
         });
+        if self.lift.is_none() && self.low.check(r.temp < r.setpoint - r.above.max(NEAR), clock, NEAR_S) {
+            self.lift = Some(Lift::Up { since: clock, from: held, still: f64::INFINITY });
+            self.seeking = None;
+            let goal = |edge: f64| held.max(self.top.map_or(edge + LIFT, |top| top.min(edge + LIFT)));
+            held = self.edge.map_or(held + LIFT_BLIND, goal).min(r.factor + LIFT);
+        }
+        if let Some(lift) = self.lift {
+            return self.bring_back(lift, &r, seen, held, bias, clock);
+        }
         let stirred = self.boron_moved.is_some_and(|t| clock - t < BORON_CALM_S);
         self.reference = self.reference.max(r.temp);
         if self.falling.check(r.temp < self.reference - DROP, clock, DROP_S) {
@@ -183,7 +266,9 @@ impl LowestHeat {
                 Some(edge) => {
                     let goal = edge + if stirred { MARGIN_BORON } else { MARGIN };
                     held += (goal - held).clamp(-DOWN_RATE * dt, UP_RATE * dt);
-                    if !stirred && clock >= self.next && (held - goal).abs() < 1e-6 {
+                    let hot = r.temp > r.setpoint + r.above.max(NEAR);
+                    let due = clock >= if hot { self.next - self.wait + HOT_S } else { self.next };
+                    if !stirred && due && (held - goal).abs() < 1e-6 {
                         self.seeking = Some(held);
                     }
                 }
@@ -191,6 +276,53 @@ impl LowestHeat {
                 None => {}
             }
         }
+        self.held = Some(held);
+        Some(held - bias)
+    }
+
+    /// Remontée en cours : chaleur à demander au modèle, ou `None` si le PID doit prendre la suite. `seen` : la
+    /// plus basse des deux dernières températures lues (°C).
+    fn bring_back(&mut self, lift: Lift, r: &Reading, seen: f64, mut held: f64, bias: f64, clock: f64) -> Option<f64> {
+        match lift {
+            Lift::Up { since, from, still } => {
+                let after = self.edge.map_or(from, |edge| edge + LIFT_END);
+                let own = seen - SHOWN_PER_FACTOR * r.factor;
+                let still = still.min(own);
+                let rising = own > still + RISING;
+                if rising {
+                    self.top = Some(r.factor);
+                }
+                let enough = rising && own + SHOWN_PER_FACTOR * after >= r.setpoint + LIFT_TO;
+                if enough || seen >= r.setpoint + r.above {
+                    held = after.min(r.factor - LIFT_BACK);
+                    if held < after {
+                        self.edge = None;
+                    }
+                    self.lift = Some(Lift::Down { since: clock });
+                } else if clock - since > LIFT_MAX_S {
+                    self.warming = true;
+                    self.pause();
+                    return None;
+                } else {
+                    // (Elle monte déjà : plus de chaleur la ferait dépasser la consigne.)
+                    if !rising && r.settled {
+                        held = (held + LIFT_STEP).min(after - LIFT_END + LIFT_MAX).max(held);
+                    }
+                    self.lift = Some(Lift::Up { since, from, still });
+                }
+            }
+            Lift::Down { since } => {
+                if r.settled || clock - since > LOWER_MAX_S {
+                    self.lift = None;
+                    self.wait = self.wait.max(AGAIN_MIN_S);
+                    self.next = clock + self.wait;
+                }
+            }
+        }
+        // La température suit la chaleur : elle ne se compare qu'une fois les barres revenues.
+        self.reference = r.temp;
+        self.falling.reset();
+        self.low.reset();
         self.held = Some(held);
         Some(held - bias)
     }
@@ -236,7 +368,7 @@ mod tests {
     }
 
     fn reading(core: &Core, factor: f64, ppm: f64) -> Reading {
-        Reading { temp: core.temp, setpoint: 350.0, above: 0.3, factor, asked: factor, extraction: factor, settled: true, ppm }
+        Reading { temp: core.temp, raw: core.temp, setpoint: 350.0, above: 0.3, factor, asked: factor, extraction: factor, settled: true, ppm }
     }
 
     /// Fait tourner la recherche `seconds` secondes ; la chaleur demandée est servie au cycle suivant.
@@ -246,8 +378,9 @@ mod tests {
         while *clock < end {
             *clock += 0.8;
             core.step(*factor);
-            // Sous la plage, le PID (ici : franchement plus de chaleur) ramène la température.
-            *factor = saver.step(reading(core, *factor, 1500.0), |x| x, 0.8, *clock).unwrap_or(core.balance() + 0.25);
+            // Hors de la plage, le PID (ici : franchement plus ou moins de chaleur) ramène la température.
+            let pid = core.balance() + if core.temp < 350.0 { 0.25 } else { -0.25 };
+            *factor = saver.step(reading(core, *factor, 1500.0), |x| x, 0.8, *clock).unwrap_or(pid);
             (low, high) = (low.min(core.temp), high.max(core.temp));
         }
         (low, high)
@@ -262,7 +395,7 @@ mod tests {
         let limit = core.balance() - 0.2 / 0.93;
         eprintln!("chaleur {from:.3} → {factor:.3}, limite {limit:.3}, cœur {low:.1}-{high:.1} °C");
         assert!(factor > limit && factor < limit + 0.08, "{factor:.3} pour une limite à {limit:.3}");
-        assert!(low > 349.0 && high < 350.0, "cœur {low:.2}-{high:.2} °C");
+        assert!(low > 349.0 && high < 350.6, "cœur {low:.2}-{high:.2} °C");
         // Deux jours de jeu : la température reste dans sa plage, la chaleur en bas.
         let (low, high) = hold(&mut core, &mut saver, &mut factor, &mut clock, 28_800.0);
         eprintln!("ensuite : {factor:.3}, cœur {low:.1}-{high:.1} °C");
@@ -300,6 +433,33 @@ mod tests {
         assert!((factor - edge - MARGIN_BORON).abs() < 1e-6, "{factor:.3} pour une limite à {edge:.3}");
         hold(&mut core, &mut saver, &mut factor, &mut clock, 210.0);
         assert!((factor - calm).abs() < 0.03, "{factor:.3} pour {calm:.3}");
+    }
+
+    #[test]
+    fn ramene_la_temperature_a_la_consigne() {
+        // 349 °C pour 350 visés, comme le 29/12 : sans remontée, elle y resterait.
+        let mut core = Core { temp: 349.0, steam: 0.2 };
+        let (mut saver, mut factor, mut clock) = (LowestHeat::default(), core.balance() - 0.1, 0.0);
+        let (_, high) = hold(&mut core, &mut saver, &mut factor, &mut clock, 120.0);
+        eprintln!("sans limite connue : {:.2} °C, au plus haut {high:.2}, chaleur {factor:.3}", core.temp);
+        assert!(core.temp > 349.6 && high < 350.6, "{:.2} °C, au plus haut {high:.2}", core.temp);
+        assert!(!saver.lifting() && factor < core.balance(), "la chaleur est revenue en bas : {factor:.3}");
+    }
+
+    #[test]
+    fn une_limite_perimee_ne_fait_pas_surchauffer() {
+        // La limite a été trouvée quand la centrale prenait bien plus de vapeur : revenir « au plus juste »
+        // d'après elle chaufferait encore le cœur.
+        let mut core = Core { temp: 349.8, steam: 1.2 };
+        let (mut saver, mut factor, mut clock) = (LowestHeat::default(), core.balance(), 0.0);
+        hold(&mut core, &mut saver, &mut factor, &mut clock, 600.0);
+        core = Core { temp: 349.0, steam: 0.2 };
+        factor = core.balance() - 0.1;
+        assert!(saver.edge().unwrap() > core.balance() + 0.5);
+        saver.pause();
+        let (_, high) = hold(&mut core, &mut saver, &mut factor, &mut clock, 300.0);
+        eprintln!("limite périmée : {:.2} °C, au plus haut {high:.2}, chaleur {factor:.3}", core.temp);
+        assert!(high < 352.0 && factor < core.balance() + 0.2, "au plus haut {high:.2} °C, chaleur {factor:.3}");
     }
 
     #[test]
