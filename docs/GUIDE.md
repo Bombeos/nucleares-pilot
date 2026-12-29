@@ -343,9 +343,9 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
 | Step | Whole plant | Single loop |
 |---|---|---|
 | 1. Shutdown | The core shuts down and cools with its own procedure (see "Core start-up and shutdown"); **you take the turbines off the grid** once they are unloaded. Nothing else stops until the core is cold. | The turbine unloads while the others take over, then **you open its breaker**. The core stays lit. |
-| 2. Securing | Core in SHUTDOWN mode, then the vacuum and make-up, boron, turbines, SG pumps and circulation stop, with **the primary pumps last**; then the SG valves close and the resistor banks are disconnected. | Admission closed, primary pump slowed down gently (0.5% per second), SG pump stopped, SG isolated from the core and the condenser, remaining steam sent to the condenser. |
-| 3. Ready | "Ready, you can repair and replace". The pilot keeps everything stopped. | The same, for this loop only. |
-| 4. **Return to service** | Valves put back as they were, core in NOMINAL mode, banks reconnected, SG pumps then primary pumps restarted. The core stays shut down: you then start it from its page. | The SG fills up, its primary pump restarts gently, then the turbine runs up and you synchronize it. |
+| 2. Securing | Core in SHUTDOWN mode, then the vacuum and make-up, boron, turbines, SG pumps and circulation stop, with **the primary pumps last**; then the SG valves close, the resistor banks are disconnected, and the **circuits are emptied** (see below). | Admission closed, primary pump slowed down gently (0.5% per second), SG pump stopped, SG isolated from the core and the condenser, remaining steam sent to the condenser, then its turbine and its SG are emptied. |
+| 3. Ready | "Ready, you can repair and replace", even while the circuits finish emptying. The pilot keeps everything stopped. | The same, for this loop only. |
+| 4. **Return to service** | Vents and drains closed, valves put back as they were, **circuits filled**, core in NOMINAL mode, banks reconnected, SG pumps then primary pumps restarted, boron put back. The core stays shut down: you then start it from its page. | The SG fills up, its primary pump restarts gently, then the turbine runs up and you synchronize it. |
 
 - **How long**: on the mock game tuned to the reference game, the whole plant is ready 17 game minutes after full
   power. You can **cancel the maintenance** as long as step 2 has not started.
@@ -353,9 +353,31 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
   cooling the core, or if it is not built. The page says why.
 - **Every step is shown**, with what is waiting for you (in orange, and as an alert on every page). A system put back to
   OFF is no longer commanded: its step is yours.
-- **Three options**, all off by default because the game does not require them: lower the pressure of the primary
-  circuit, drain the steam generators, raise the fuel. Choose them before step 2; the first and the third are only used
-  for the whole plant.
+- **Emptying the circuits** (option on by default, untick it before step 2 to keep the water): once everything is
+  stopped, the pilot opens the turbine vents, the SG and condenser drains, the core vent, the core drain ("RCV Valve") and
+  the drain of its storage tank (CST). It **closes each valve as soon as what it drains reads 0**: the water of the SG, the
+  condenser, the core or the CST; for a turbine, its speed at 0 and its steam at 1 bar. A valve whose circuit is already
+  empty does not open. What it means:
+  - **you can repair without waiting**: the game does not require the water to be gone. At ×1 speed, emptying everything
+    takes about 45 minutes, mostly for the core and the CST, which the game drains at 100 liters per second;
+  - the **core empties last**, once its fuel no longer heats up: 30 game minutes after it went out, 2 h in advanced
+    difficulty, or at once if the fuel is raised. Right after its launch, the pilot does not know how long the core has
+    been out: it counts from there;
+  - the core water goes through the CST, which empties after it. Untick "Also empty the core water reserve (CST)" to keep
+    it: the return to service is about three times faster.
+- **Return to service** fills what was emptied, in this order:
+  1. drain valves closed;
+  2. CST filled from the external reservoir (internal freight pump and its valve; the external pump too if that reservoir is
+     low), while the core fills from the CST;
+  3. condenser filled by its make-up, then SG pumps and primary pumps restarted;
+  4. **"You can restart the core"** (about 20 minutes at ×1 speed, 7 if the CST was kept): the automatic controls fill the
+     SGs and put back the boron that left with the core water, and the CST finishes filling.
+
+  If the CST does not rise, the pilot stops the pump and tells you what to check. Closing the pilot stops the filling
+  pumps it had started.
+- **Three other options**, off by default because the game does not require them: lower the pressure of the primary
+  circuit, drain only the steam generators (not needed with the previous option), raise the fuel. Choose them before
+  step 2; the first and the third are only used for the whole plant.
 - **Monitoring**: if the core heats up or the rods come out during maintenance, an alert says so. Safety is not suspended.
 - **Updating the pilot** during maintenance does not interrupt it. If you close the program during maintenance, the page
   recognizes a plant left stopped when you come back and offers to put it back into service.
@@ -1006,7 +1028,8 @@ cargo test --release
   ×2 boron pump, original primary flow kept as an option, settings by hand, ignored and new reference.
 - **Maintenance mode**: whole plant from full power to the state required for repairs then back into service, nothing
   stopped before the core is cold, what is stopped kept stopped, one loop taken out while the others produce, last turbine
-  never taken out, three options, system on OFF left to the player, resumed after an update or after the program was closed.
+  never taken out, circuits emptied safely, valves closed at 0, then water put back before the pumps, other options, system on OFF left to
+  the player, resumed after an update or after the program was closed.
 - **Component condition**: colors and advice at the limits of the game, report read in the seven languages of the game and
   in any order, age of the report, time left, wear of the control rods.
 - **Program**: TEST mode sends nothing, smooth change from TEST to AUTO, PID that reaches its limit, same behavior at ×1

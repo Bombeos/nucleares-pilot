@@ -366,9 +366,9 @@ qui va se passer, et les éléments concernés passent en AUTO.
 | Étape | Toute la centrale | Un seul circuit |
 |---|---|---|
 | 1. Arrêt | Le cœur s'arrête et refroidit avec sa propre procédure (voir « Démarrage et arrêt du cœur ») ; **tu découples les turbines** une fois déchargées. Rien d'autre ne s'arrête avant que le cœur soit froid. | La turbine se décharge pendant que les autres prennent le relais, puis **tu ouvres son disjoncteur**. Le cœur reste allumé. |
-| 2. Mise en sécurité | Cœur en mode SHUTDOWN, puis arrêt du vide et de l'appoint, du bore, des turbines, des pompes des GV, de la circulation, et **des pompes primaires en dernier** ; ensuite, vannes des GV fermées et bancs de résistances débranchés. | Admission fermée, pompe primaire ralentie doucement (0,5 % par seconde), pompe du GV arrêtée, GV isolé du cœur et du condenseur, vapeur restante envoyée au condenseur. |
-| 3. Prêt | « Prêt, tu peux réparer et remplacer ». Le pilote garde tout à l'arrêt. | Pareil, pour ce circuit seulement. |
-| 4. **Remettre en service** | Vannes remises comme avant, cœur en mode NOMINAL, bancs rebranchés, pompes des GV puis pompes primaires relancées. Le cœur reste à l'arrêt : tu le démarres ensuite sur sa page. | Le GV se remplit, sa pompe primaire repart doucement, puis la turbine monte en vitesse et tu la couples. |
+| 2. Mise en sécurité | Cœur en mode SHUTDOWN, puis arrêt du vide et de l'appoint, du bore, des turbines, des pompes des GV, de la circulation, et **des pompes primaires en dernier** ; ensuite, vannes des GV fermées, bancs de résistances débranchés, puis **circuits vidés** (voir plus bas). | Admission fermée, pompe primaire ralentie doucement (0,5 % par seconde), pompe du GV arrêtée, GV isolé du cœur et du condenseur, vapeur restante envoyée au condenseur, puis sa turbine et son GV vidés. |
+| 3. Prêt | « Prêt, tu peux réparer et remplacer », même si les circuits finissent de se vider. Le pilote garde tout à l'arrêt. | Pareil, pour ce circuit seulement. |
+| 4. **Remettre en service** | Évents et vidanges refermés, vannes remises comme avant, **circuits remplis**, cœur en mode NOMINAL, bancs rebranchés, pompes des GV puis pompes primaires relancées, bore remis. Le cœur reste à l'arrêt : tu le démarres ensuite sur sa page. | Le GV se remplit, sa pompe primaire repart doucement, puis la turbine monte en vitesse et tu la couples. |
 
 - **Durée** : sur le faux jeu réglé sur la partie de référence, toute la centrale est prête 17 minutes de jeu
   après la pleine puissance. **Annuler la maintenance** est possible tant que l'étape 2 n'a pas commencé.
@@ -376,9 +376,31 @@ qui va se passer, et les éléments concernés passent en AUTO.
   centrale), si aucun autre circuit ne refroidit le cœur, ou s'il n'est pas construit. La page dit pourquoi.
 - **Chaque étape est affichée**, avec les gestes qui t'attendent (en orange, et en alerte sur toutes les pages).
   Un élément remis sur OFF n'est plus commandé : son étape te revient.
-- **Trois options**, toutes désactivées par défaut car le jeu ne les exige pas : faire tomber la pression du
-  circuit primaire, vider les générateurs de vapeur, remonter le combustible. À choisir avant l'étape 2 ; la
-  première et la troisième ne servent que pour toute la centrale.
+- **Vider les circuits** (option active par défaut, à décocher avant l'étape 2 si tu veux garder l'eau) : une fois tout
+  arrêté, le pilote ouvre les évents des turbines, les vidanges des GV et du condenseur, l'évent du cœur, sa vidange
+  (« RCV Valve ») et celle de son réservoir de stockage (CST). Il **referme chaque vanne dès que ce qu'elle vide est lu
+  à 0** : l'eau du GV, du condenseur, du cœur ou du CST ; pour une turbine, sa vitesse à 0 et sa vapeur à 1 bar. Une
+  vanne dont le circuit est déjà vide ne s'ouvre pas. Ce que ça implique :
+  - **tu peux réparer sans attendre** : le jeu n'exige pas que l'eau soit partie. En vitesse ×1, tout vider prend environ
+    45 minutes, surtout pour le cœur et le CST, que le jeu vide à 100 litres par seconde ;
+  - le **cœur se vide en dernier**, quand son combustible ne chauffe plus : 30 minutes de jeu après son extinction, 2 h en
+    difficulté avancée, ou tout de suite si le combustible est remonté. Juste après son lancement, le pilote ne sait pas
+    depuis quand le cœur est éteint : il compte à partir de là ;
+  - l'eau du cœur passe par le CST, qui se vide après lui. Décoche « Vider aussi la réserve d'eau du cœur (CST) » pour la
+    garder : le retour est environ trois fois plus rapide.
+- **Remettre en service** remplit ce qui a été vidé, dans cet ordre :
+  1. vannes de vidange refermées ;
+  2. CST rempli depuis le réservoir extérieur (pompe de charge interne et sa vanne ; pompe externe aussi si ce réservoir
+     est bas), pendant que le cœur se remplit depuis le CST ;
+  3. condenseur rempli par son appoint, puis pompes des GV et pompes primaires relancées ;
+  4. **« Tu peux redémarrer le cœur »** (environ 20 minutes en vitesse ×1, 7 si le CST a été gardé) : les automatismes
+     remplissent les GV, remettent le bore parti avec l'eau du cœur, et le CST finit de se remplir.
+
+  Si le CST ne monte pas, le pilote arrête la pompe et te dit quoi vérifier. Fermer le pilote arrête les pompes de
+  remplissage qu'il avait lancées.
+- **Trois autres options**, désactivées par défaut car le jeu ne les exige pas : faire tomber la pression du
+  circuit primaire, vider seulement les générateurs de vapeur (inutile avec l'option précédente), remonter le
+  combustible. À choisir avant l'étape 2 ; la première et la troisième ne servent que pour toute la centrale.
 - **Surveillance** : si le cœur se réchauffe ou si les barres sortent pendant la maintenance, une alerte le dit.
   Les Sécurités ne sont pas suspendues.
 - **Une mise à jour du pilote** pendant une maintenance ne l'interrompt pas. Si tu fermes le programme pendant
@@ -1099,7 +1121,7 @@ lisibles sur tous les fonds, consignes et réglages qui tiennent dans la colonne
 seulement quand le contenu du code a changé ou qu'une version plus récente est publiée, vérification
 chaque heure même si le pilote est relancé, téléchargement abîmé refusé, mode maintenance : centrale entière depuis la pleine puissance jusqu'à l'état exigé pour réparer puis
 remise en service, rien d'arrêté avant que le cœur soit froid, ce qui est arrêté gardé à l'arrêt, un circuit retiré
-pendant que les autres produisent, dernière turbine jamais retirée, trois options, élément sur OFF laissé au joueur,
+pendant que les autres produisent, dernière turbine jamais retirée, circuits vidés sans danger, vannes refermées à 0, puis eau remise avant les pompes, autres options, élément sur OFF laissé au joueur,
 reprise après une mise à jour ou une fermeture du programme, état des composants : couleurs et conseils aux seuils du jeu,
 rapport lu dans les sept langues du jeu et dans tous les ordres, âge du rapport, temps restant, usure des barres…). La taille du journal sur une heure de faux jeu se mesure à part :
 

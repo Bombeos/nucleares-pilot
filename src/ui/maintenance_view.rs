@@ -117,7 +117,13 @@ fn headline(m: &MaintenanceReport) -> (String, Color32) {
     };
     let name = target_name(job.target);
     match (job.stage, job.target) {
+        (Stage::Restoring, _) if job.released => {
+            (tr!("{name} : tu peux redémarrer le cœur, les derniers remplissages se terminent"), theme::GREEN)
+        }
         (Stage::Restoring, _) => (tr!("{name} : remise en service en cours"), theme::BLUE),
+        _ if m.ready && m.steps.iter().any(|s| s.state != StepState::Done) => {
+            (tr!("{name} : prêt, tu peux réparer et remplacer pendant que les circuits finissent de se vider"), theme::GREEN)
+        }
         _ if m.ready => (tr!("{name} : prêt, tu peux réparer et remplacer"), theme::GREEN),
         (Stage::Securing, _) => (tr!("{name} : arrêt des équipements, dans l'ordre"), theme::BLUE),
         (Stage::Stopping, MaintenanceTarget::Plant) => (tr!("{name} : arrêt et refroidissement du cœur"), theme::BLUE),
@@ -162,8 +168,8 @@ fn state_card(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&PilotR
         ui.add_space(4.0);
         let button = widgets::tinted_button(tr!("Remettre en service"), theme::AUTO_FILL, theme::GREEN);
         let hint = tr!(
-            "Rouvre les vannes des GV, remet le cœur en mode NOMINAL et relance les pompes primaires. Passe en AUTO le cœur, les pompes \
-             primaires et les générateurs de vapeur"
+            "Referme les évents et les vidanges, remet l'eau qui manque, rouvre les vannes des GV, remet le cœur en mode NOMINAL et relance \
+             les pompes primaires. Passe en AUTO le cœur, les pompes primaires, les générateurs de vapeur, les turbines et le condenseur"
         );
         if ui.add(button).on_hover_text(hint).clicked() {
             settings.recover_from_maintenance();
@@ -202,8 +208,8 @@ fn running_buttons(ui: &mut egui::Ui, settings: &mut Settings, stage: Stage, tar
         Stage::Securing => {
             let hint = match target {
                 MaintenanceTarget::Plant => {
-                    tr!("Quand tes réparations sont finies : remet les vannes et les pompes comme avant. Le cœur reste à l'arrêt, tu le démarres \
-                         ensuite depuis sa page")
+                    tr!("Quand tes réparations sont finies : referme les vannes de vidange, remplit les circuits, relance les pompes et remet le \
+                         bore. Le cœur reste à l'arrêt, tu le démarres ensuite depuis sa page")
                 }
                 MaintenanceTarget::Loop(_) => {
                     tr!("Quand tes réparations sont finies : le GV se remplit, sa pompe primaire repart doucement, puis la turbine remonte et tu la couples")
@@ -275,6 +281,15 @@ fn confirmation(ui: &mut egui::Ui, settings: &Settings, target: MaintenanceTarge
                 13.0,
                 theme::TEXT,
             );
+            if settings.maintenance.empty_circuits {
+                paragraph(
+                    ui,
+                    tr!("Il vide enfin les circuits par leurs évents et leurs vidanges, et referme chaque vanne une fois son circuit à 0. Au \
+                         retour, il remet l'eau avant de relancer les pompes, puis le bore, parti avec l'eau du cœur."),
+                    13.0,
+                    theme::TEXT,
+                );
+            }
             paragraph(
                 ui,
                 tr!("Avant de confirmer : branche l'alimentation externe et demande un arrêt de maintenance à la ville."),
@@ -347,27 +362,46 @@ fn options_card(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&Pilo
     );
     let open = report.and_then(|r| r.maintenance.job.as_ref()).is_none_or(|j| j.stage == Stage::Stopping);
     let m = &mut settings.maintenance;
+    // Les GV sont déjà vidés par la première option.
+    let emptied = m.empty_circuits;
     let options = [
         (
+            &mut m.empty_circuits,
+            true,
+            tr!("Vider les circuits"),
+            tr!("Par les évents et les vidanges : turbines, GV et, pour toute la centrale, condenseur et cœur. Chaque vanne se referme une \
+                 fois son circuit à 0, et tu peux réparer sans attendre. Au retour, le pilote remet l'eau, ce qui prend plus de temps"),
+        ),
+        (
+            &mut m.empty_store,
+            emptied,
+            tr!("Vider aussi la réserve d'eau du cœur (CST)"),
+            tr!("Toute la centrale seulement. C'est elle qui remplit le cœur au retour : le pilote doit d'abord la remplir depuis le \
+                 réservoir extérieur. Décoche pour redémarrer environ trois fois plus vite"),
+        ),
+        (
             &mut m.depressurize,
+            true,
             tr!("Faire tomber la pression du circuit primaire"),
             tr!("Toute la centrale seulement. Tu coupes le chauffage du pressuriseur, le pilote ouvre l'aspersion et l'évent"),
         ),
         (
             &mut m.drain,
+            !emptied,
             tr!("Vider les générateurs de vapeur"),
             tr!("Par leurs purges. Ils se remplissent à la remise en service, ce qui la rend plus longue"),
         ),
         (
             &mut m.lift_fuel,
+            true,
             tr!("Remonter le combustible"),
             tr!("Toute la centrale seulement. Le pilote ne touche pas aux trappes : tu sors le combustible toi-même avec la grue"),
         ),
     ];
     ui.add_enabled_ui(open, |ui| {
-        for (value, name, detail) in options {
+        for (value, useful, name, detail) in options {
             ui.add_space(2.0);
-            ui.horizontal_top(|ui| {
+            ui.add_enabled_ui(useful, |ui| ui.horizontal_top(|ui| {
                 ui.add(egui::Checkbox::without_text(value));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
@@ -376,7 +410,7 @@ fn options_card(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&Pilo
                     }
                     paragraph(ui, detail, 12.5, theme::SOFT);
                 });
-            });
+            }));
         }
     });
 }
@@ -393,6 +427,8 @@ fn by_hand_card(ui: &mut egui::Ui) {
         tr!("Couper le chauffage et le thermostat du pressuriseur, si tu répares le chauffage ou fais tomber la pression."),
         tr!("Débrancher un transformateur ou arrêter un groupe diesel avant de le réparer."),
         tr!("Lancer et payer chaque réparation ou remplacement sur la tablette du jeu."),
+        tr!("Au retour : rallumer le chauffage du pressuriseur et les pompes que tu as éteintes à leur interrupteur, et faire livrer de \
+             l'acide borique s'il en manque."),
     ];
     for gesture in gestures {
         ui.horizontal_top(|ui| {

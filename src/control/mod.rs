@@ -862,6 +862,22 @@ impl Pilot {
             }
             self.engaged[sub.index()] = Mode::Manual;
         }
+        let mut ctx = Ctx {
+            plant: &plant,
+            settings,
+            dt: 0.0,
+            clock: self.clock,
+            temp_rate: None,
+            factors: self.components.factors(),
+            core: &core,
+            capacity: &capacity,
+            cooling: false,
+            boron_dose: settings.boron.shutdown_ppm,
+            quench: None,
+            out: &mut self.outbox,
+            alerts: &mut alerts,
+        };
+        self.maintenance.stop_pumps(&mut ctx);
         self.outbox.take()
     }
 

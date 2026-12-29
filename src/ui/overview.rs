@@ -12,7 +12,7 @@ use super::trend::Trend;
 use super::widgets::{self, Bar, CARD_MARGIN, Dial, GAP, METRIC_HEIGHT, Metric, number};
 use super::{cells_view, icons, theme};
 use crate::control::{
-    Care, CoreOrder, CoreProgram, KeyValues, Level, LoopState, MaintenanceTarget, Mode, Phase, PilotReport, SUBSYSTEMS, Settings, Subsystem, SubsystemReport,
+    Care, CoreOrder, CoreProgram, KeyValues, Level, LoopState, Mode, Phase, PilotReport, SUBSYSTEMS, Settings, Subsystem, SubsystemReport,
     TotalDemandCheck, TotalDemandGauge,
 };
 
@@ -639,7 +639,7 @@ fn state_line(ui: &mut egui::Ui, mode: Mode, rep: Option<&SubsystemReport>) {
 /// turbines (réarmer). Rend sa place, s'il y en a un.
 pub fn quick_order(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Option<&PilotReport>) -> Option<Rect> {
     let key = report.map(|r| &r.key)?;
-    let in_maintenance = report?.maintenance.job.as_ref().is_some_and(|j| j.target == MaintenanceTarget::Plant);
+    let in_maintenance = report?.maintenance.job.as_ref().is_some_and(|j| j.stops_plant());
     match sub {
         // La page « Maintenance » conduit l'arrêt : le cœur ne redémarre pas d'ici.
         Subsystem::Rods if in_maintenance => None,

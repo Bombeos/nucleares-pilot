@@ -239,6 +239,9 @@ pub struct SteamLoop {
     pub mscv_actual: Option<f64>,
     pub bypass_actual: Option<f64>,
     pub rpm: Option<f64>,
+    /// STEAM_TURBINE_x_PRESSURE : vapeur dans la turbine (bar). Elle y reste après l'arrêt ; évent ouvert, elle
+    /// tombe à 1 bar, la pression de l'air.
+    pub turbine_pressure: Option<f64>,
     /// STEAM_TURBINE_x_TORQUE : couple de la turbine (% de son couple max). Dans le jeu, une turbine
     /// découplée n'accélère qu'au-dessus de 10 % ; en dessous, elle ralentit vite.
     pub torque: Option<f64>,
@@ -639,6 +642,19 @@ pub struct ServiceReadings {
     pub heaters_on: Option<bool>,
     /// Groupes diesel en marche.
     pub diesels_running: [Option<bool>; 2],
+    /// COOLANT_CORE_QUANTITY_IN_VESSEL : eau dans la cuve du cœur (L).
+    pub core_water: Option<f64>,
+    /// CORE_PRIMARY_CIRCUIT_COOLING_TANK_VOLUME : réservoir de stockage du circuit primaire (CST, L), où
+    /// la pompe de charge prend l'eau du cœur.
+    pub primary_store: Option<f64>,
+    /// FREIGHT_PUMP_FEEDWATER_SWITCH : pompe de charge du circuit primaire (le jeu la nomme « feedwater »).
+    pub core_fill_switch: Option<bool>,
+    /// CORE_EXTERNAL_COOLANT_RESERVOIR_VOLUME : réservoir extérieur (L), où se remplit le CST.
+    pub reservoir: Option<f64>,
+    /// FREIGHT_PUMP_INTERNAL_SWITCH : du réservoir extérieur au CST. FREIGHT_PUMP_EXTERNAL_SWITCH : remplit ce
+    /// réservoir.
+    pub store_pump_switch: Option<bool>,
+    pub reservoir_pump_switch: Option<bool>,
 }
 
 impl ServiceReadings {
@@ -660,6 +676,12 @@ impl ServiceReadings {
             diesels_running: std::array::from_fn(|i| {
                 string(values, &format!("EMERGENCY_GENERATOR_{}_STATUS", i + 1)).map(|s| !s.trim().eq_ignore_ascii_case("INACTIVO"))
             }),
+            core_water: num(values, "COOLANT_CORE_QUANTITY_IN_VESSEL"),
+            primary_store: num(values, "CORE_PRIMARY_CIRCUIT_COOLING_TANK_VOLUME"),
+            core_fill_switch: flag(values, "FREIGHT_PUMP_FEEDWATER_SWITCH"),
+            reservoir: num(values, "CORE_EXTERNAL_COOLANT_RESERVOIR_VOLUME"),
+            store_pump_switch: flag(values, "FREIGHT_PUMP_INTERNAL_SWITCH"),
+            reservoir_pump_switch: flag(values, "FREIGHT_PUMP_EXTERNAL_SWITCH"),
         }
     }
 }
@@ -810,6 +832,7 @@ impl Plant {
                 mscv_actual: num(values, &format!("MSCV_{i}_OPENING_ACTUAL")),
                 bypass_actual: num(values, &format!("STEAM_TURBINE_{i}_BYPASS_ACTUAL")),
                 rpm: num(values, &format!("STEAM_TURBINE_{i}_RPM")),
+                turbine_pressure: num(values, &format!("STEAM_TURBINE_{i}_PRESSURE")),
                 torque: num(values, &format!("STEAM_TURBINE_{i}_TORQUE")),
                 generator_kw,
                 generator_hz: num(values, &format!("GENERATOR_{i}_HERTZ")),

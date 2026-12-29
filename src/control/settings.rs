@@ -267,18 +267,32 @@ pub struct MaintenanceRequest {
     pub target: Option<MaintenanceTarget>,
 }
 
-/// Étapes en plus que le jeu n'exige pas pour réparer : au choix du joueur, aucune par défaut.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Étapes en plus que le jeu n'exige pas pour réparer : au choix du joueur.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MaintenanceSettings {
+    /// Vider les circuits par leurs évents et leurs vidanges : turbines, GV, condenseur et cœur (demandé par
+    /// l'auteur, donc par défaut). Chaque vanne se referme une fois son circuit à 0. Pour un seul circuit,
+    /// sa turbine et son GV.
+    pub empty_circuits: bool,
+    /// Avec `empty_circuits` : vider aussi la réserve d'eau du cœur (CST), remplie au retour depuis le réservoir
+    /// extérieur.
+    pub empty_store: bool,
     /// Faire tomber la pression du circuit primaire (aspersion et évent du pressuriseur ouverts).
     pub depressurize: bool,
-    /// Vider les générateurs de vapeur par leurs purges.
+    /// Vider les générateurs de vapeur par leurs purges, refermées ensuite. Compris dans
+    /// `empty_circuits`.
     pub drain: bool,
     /// Remonter le combustible hors du cœur.
     pub lift_fuel: bool,
     #[serde(skip)]
     pub request: MaintenanceRequest,
+}
+
+impl Default for MaintenanceSettings {
+    fn default() -> Self {
+        Self { empty_circuits: true, empty_store: true, depressurize: false, drain: false, lift_fuel: false, request: MaintenanceRequest::default() }
+    }
 }
 
 impl MaintenanceSettings {
@@ -1272,7 +1286,7 @@ impl Settings {
     /// au lancement tout est sur OFF, les éléments à relancer passent en AUTO.
     pub fn recover_from_maintenance(&mut self) {
         self.maintenance.leave();
-        for sub in [Subsystem::Rods, Subsystem::Primary, Subsystem::SteamGen] {
+        for sub in [Subsystem::Rods, Subsystem::Primary, Subsystem::SteamGen, Subsystem::Turbine, Subsystem::Condenser] {
             self.modes.set(sub, Mode::Auto);
         }
     }
@@ -1462,7 +1476,11 @@ mod tests {
     fn une_demande_de_maintenance_n_est_pas_enregistree_mais_ses_options_oui() {
         let mut s = Settings::default();
         assert_eq!(s.maintenance, MaintenanceSettings::default());
-        assert!(!s.maintenance.depressurize && !s.maintenance.drain && !s.maintenance.lift_fuel, "aucune option par défaut");
+        assert!(s.maintenance.empty_circuits, "circuits vidés par défaut");
+        assert!(s.maintenance.empty_store && !s.maintenance.depressurize && !s.maintenance.drain && !s.maintenance.lift_fuel, "aucune autre option par défaut");
+        // Réglages enregistrés avant cette option : elle prend sa valeur par défaut.
+        let old: Settings = serde_json::from_str(r#"{"maintenance":{"drain":true}}"#).unwrap();
+        assert!(old.maintenance.empty_circuits && old.maintenance.drain);
         s.maintenance.drain = true;
         s.enter_maintenance(MaintenanceTarget::Plant);
         assert!(MaintenanceTarget::Plant.elements().iter().all(|&sub| s.modes.is_auto(sub)));

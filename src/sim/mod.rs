@@ -95,6 +95,19 @@ const SG_STEAM_CAPACITY: f64 = 20.0; // kg/s par (bar/s)
 const FEED_MAX: f64 = 900.0; // kg/s par pompe secondaire à 100 %
 const K_VENT: f64 = 0.5 * K_OUT; // évent d'un GV grand ouvert, kg/s par bar
 const DRAIN_MAX: f64 = 150.0; // kg/s par purge de GV grande ouverte
+/// Eau du cœur et de sa réserve, le CST (L) : volumes et débits relevés dans le vrai jeu (vidanges à 100 L/s,
+/// pompe de charge à 400 L/s).
+const CORE_WATER: f64 = 112_000.0;
+const CORE_WATER_MAX: f64 = 118_568.0;
+const STORE_WATER: f64 = 149_134.0;
+const STORE_MAX: f64 = 150_000.0;
+const CORE_DRAIN_FLOW: f64 = 100.0;
+const CORE_FILL_FLOW: f64 = 400.0;
+/// Pompes de charge interne (réservoir extérieur vers CST) et externe (vers ce réservoir), L/s.
+const STORE_FILL_FLOW: f64 = 100.0;
+const RESERVOIR_WATER: f64 = 480_000.0;
+/// Freinage (%/s) d'une turbine découplée dont l'évent est ouvert : 3 060 tr/min perdus en 75 s dans le jeu.
+const VENT_BRAKE: f64 = 1.33;
 const MW_PER_KGS: f64 = 0.53;
 /// Vitesse de synchronisation des turbines (tr/min), comme dans le jeu (51 Hz).
 pub const SYNC_RPM: f64 = 3060.0;
@@ -654,6 +667,27 @@ pub struct Sim {
     pub vacuum_startup: bool,
     pub makeup: bool,
     pub purge: SimValve,
+    /// Évents des turbines (VALVULA_VENT_TURBINA_01..03).
+    pub turbine_vent: [SimValve; LOOPS],
+    /// Vapeur dans les turbines (bar) : elle y reste après l'arrêt tant que l'évent est fermé.
+    pub turbine_bar: [f64; LOOPS],
+    /// Évent du cœur, vidange du cœur dans le CST (RCV) et vidange du CST.
+    pub core_vent: SimValve,
+    pub core_drain: SimValve,
+    pub store_drain: SimValve,
+    /// Eau du cœur et du CST (L), et pompe de charge qui remplit le cœur depuis le CST.
+    pub core_water: f64,
+    pub store_water: f64,
+    pub core_fill: bool,
+    /// Réservoir extérieur (L), ses deux pompes, et la vanne qui mène au CST.
+    pub reservoir: f64,
+    pub store_pump: bool,
+    pub reservoir_pump: bool,
+    pub store_feed: SimValve,
+    /// Panne simulée : la pompe interne tourne sans rien envoyer.
+    pub reservoir_blocked: bool,
+    /// Temps (s) passé avec une pompe de circulation qui tourne à sec, cœur ou condenseur vide.
+    pub dry_running_s: f64,
     /// Entrées d'air par les fuites (bar/s).
     pub air_leak: f64,
     /// Vannes motrices des éjecteurs (STEAM_EJECTOR_*_MOTIVE_VALVE, %) : démarrage (vapeur des GV)
@@ -854,6 +888,20 @@ impl Sim {
             vacuum_startup: false,
             makeup: false,
             purge: SimValve::closed(),
+            turbine_vent: [SimValve::closed(); LOOPS],
+            turbine_bar: [20.0; LOOPS],
+            core_vent: SimValve::closed(),
+            core_drain: SimValve::closed(),
+            store_drain: SimValve::closed(),
+            core_water: CORE_WATER,
+            store_water: STORE_WATER,
+            core_fill: false,
+            reservoir: RESERVOIR_WATER,
+            store_pump: false,
+            reservoir_pump: false,
+            store_feed: SimValve::closed(),
+            reservoir_blocked: false,
+            dry_running_s: 0.0,
             air_leak: 0.0005,
             ejector_startup: 0.0,
             // Vapeur des turbines qui équilibre ce que tire la pompe économe.
@@ -1348,9 +1396,10 @@ impl Sim {
         self.spray.step(dt);
         self.vent.step(dt);
         self.relief.step(dt);
-        for valve in self.sg_drain.iter_mut().chain(&mut self.sg_feed).chain(&mut self.core_outlet) {
+        for valve in self.sg_drain.iter_mut().chain(&mut self.sg_feed).chain(&mut self.core_outlet).chain(&mut self.turbine_vent) {
             valve.step(dt);
         }
+        self.step_core_water(dt);
         for (bay, step) in self.bays.iter_mut().zip(&mut self.bay_moves) {
             if let Some((target, left)) = step {
                 *left -= dt;
@@ -1505,6 +1554,12 @@ impl Sim {
             let t = self.torque[i];
             // Vitesse en % de la vitesse max : monte à partir de 2 % de couple, baisse vite en dessous.
             let accel = if t >= TORQUE_MIN { SPIN_UP * t / 100.0 } else { -(SPIN_DOWN - t / 100.0).max(SPIN_DOWN_MIN) };
+            let accel = accel - self.turbine_vent[i].position / 100.0 * VENT_BRAKE;
+            if self.turbine_vent[i].position > 0.0 {
+                self.turbine_bar[i] = (self.turbine_bar[i] - 10.0 * dt).max(1.0);
+            } else if self.mscv[i] + self.bypass[i] > 0.5 {
+                self.turbine_bar[i] = self.sg_pressure[i].max(1.0);
+            }
             if self.breaker_closed[i] {
                 // Couplée : le réseau tient la vitesse tant que le couple suffit, sinon elle décroche.
                 let spin = (self.rpm[i] / SYNC_RPM * 100.0 + accel * dt).clamp(0.0, 100.0);
@@ -1587,6 +1642,37 @@ impl Sim {
             - self.relief.position / 100.0 * 4.0
             + 0.02 * (0.3 * self.time).cos();
         self.pz_pressure = (self.pz_pressure + dp * dt).max(1.0);
+    }
+
+    /// Eau du cœur : vidange vers le CST tant qu'il a de la place, vidange du CST, remplissage.
+    fn step_core_water(&mut self, dt: f64) {
+        for valve in [&mut self.core_vent, &mut self.core_drain, &mut self.store_drain, &mut self.store_feed] {
+            valve.step(dt);
+        }
+        let flow = |valve: SimValve| valve.position / 100.0 * CORE_DRAIN_FLOW * dt;
+        self.store_water = (self.store_water - flow(self.store_drain)).max(0.0);
+        let out = flow(self.core_drain).min(self.core_water).min(STORE_MAX - self.store_water);
+        self.core_water -= out;
+        self.store_water += out;
+        if self.core_fill {
+            let filled = (CORE_FILL_FLOW * dt).min(self.store_water).min(CORE_WATER_MAX - self.core_water);
+            // L'eau ajoutée n'a pas de bore.
+            self.boron_ppm *= self.core_water / (self.core_water + filled).max(1.0);
+            self.core_water += filled;
+            self.store_water -= filled;
+        }
+        if self.reservoir_pump {
+            self.reservoir += STORE_FILL_FLOW * dt;
+        }
+        if self.store_pump && !self.reservoir_blocked {
+            let filled = (flow(self.store_feed) * STORE_FILL_FLOW / CORE_DRAIN_FLOW).min(self.reservoir).min(STORE_MAX - self.store_water);
+            self.reservoir -= filled;
+            self.store_water += filled;
+        }
+        let dry = |water: f64, speeds: &[f64]| water < 1000.0 && speeds.iter().any(|x| *x > 0.5);
+        if dry(self.core_water, &self.prim_speed) || dry(self.cond_volume, &self.sec_speed) {
+            self.dry_running_s += dt;
+        }
     }
 
     /// Le « joueur » du faux jeu : couple un alternateur tenu à la vitesse de synchro, et découple
@@ -1714,6 +1800,9 @@ impl Sim {
         n("CONDENSER_PRESSURE", psat_bar(self.cond_temp) + self.cond_air);
         n("CONDENSER_TEMPERATURE", self.cond_temp);
         n("CONDENSER_VOLUME", self.cond_volume);
+        n("COOLANT_CORE_QUANTITY_IN_VESSEL", self.core_water);
+        n("CORE_PRIMARY_CIRCUIT_COOLING_TANK_VOLUME", self.store_water);
+        n("CORE_EXTERNAL_COOLANT_RESERVOIR_VOLUME", self.reservoir);
         n("CONDENSER_CIRCULATION_PUMP_ORDERED_SPEED", self.circ_ordered);
         n("CONDENSER_CIRCULATION_PUMP_SPEED", self.circ_speed);
         n("STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE_ORDERED", self.ejector_operational);
@@ -1761,7 +1850,7 @@ impl Sim {
             n(&format!("STEAM_TURBINE_{i}_BYPASS_ACTUAL"), self.bypass[i]);
             n(&format!("STEAM_TURBINE_{i}_RPM"), self.rpm[i]);
             n(&format!("STEAM_TURBINE_{i}_TORQUE"), self.torque[i]);
-            n(&format!("STEAM_TURBINE_{i}_PRESSURE"), self.sg_pressure[i] * self.mscv[i] / 100.0);
+            n(&format!("STEAM_TURBINE_{i}_PRESSURE"), self.turbine_bar[i]);
             n(&format!("GENERATOR_{i}_KW"), self.gen_kw[i]);
             n(&format!("GENERATOR_{i}_HERTZ"), self.rpm[i] / 60.0);
         }
@@ -1787,6 +1876,9 @@ impl Sim {
         b("CONDENSER_CIRCULATION_PUMP_OVERLOAD_STATUS", false);
         b("CONDENSER_VACUUM_PUMP_ACTIVE", self.vacuum_pump);
         b("CONDENSER_CIRCULATION_PUMP_ACTIVE", self.circ_switch);
+        b("FREIGHT_PUMP_FEEDWATER_SWITCH", self.core_fill);
+        b("FREIGHT_PUMP_INTERNAL_SWITCH", self.store_pump);
+        b("FREIGHT_PUMP_EXTERNAL_SWITCH", self.reservoir_pump);
         b("FREIGHT_PUMP_CONDENSER_SWITCH", self.makeup);
         b("FREIGHT_PUMP_CONDENSER_ACTIVE", self.makeup);
         for i in 0..LOOPS {
@@ -1847,7 +1939,7 @@ impl Sim {
         self.dosage_rate > 0.0 && self.dosing_power && self.boron_pumps_on_s[0] >= self.boron_pump_lag()
     }
 
-    fn valves(&self) -> [(&'static str, SimValve); 21] {
+    fn valves(&self) -> [(&'static str, SimValve); 28] {
         // Vannes d'entrée des éjecteurs et de retour : le faux jeu suppose que ce sont les mêmes que
         // les vannes STEAM_EJECTOR_* (le tableau montre leur position).
         let shown = |position: f64| SimValve { position, actuator: "OFF" };
@@ -1873,6 +1965,13 @@ impl Sim {
             ("VALVULA_RETORNO_CONDENSADOR", shown(self.return_valve)),
             ("Core_Valve_01", self.column_valves[0]),
             ("Core_Valve_02", self.column_valves[1]),
+            ("VALVULA_VENT_TURBINA_01", self.turbine_vent[0]),
+            ("VALVULA_VENT_TURBINA_02", self.turbine_vent[1]),
+            ("VALVULA_VENT_TURBINA_03", self.turbine_vent[2]),
+            ("Valvula_Core_Vent", self.core_vent),
+            ("Valvula_Descargar_REF", self.core_drain),
+            ("Valvula_Purgar_Coolant", self.store_drain),
+            ("Valve_Q_TANQUE_AGUA_MAIN", self.store_feed),
         ]
     }
 
@@ -2174,6 +2273,9 @@ impl Sim {
                 }
             }
             "FREIGHT_PUMP_CONDENSER_SWITCH" => self.makeup = boolean()?,
+            "FREIGHT_PUMP_FEEDWATER_SWITCH" => self.core_fill = boolean()?,
+            "FREIGHT_PUMP_INTERNAL_SWITCH" => self.store_pump = boolean()?,
+            "FREIGHT_PUMP_EXTERNAL_SWITCH" => self.reservoir_pump = boolean()?,
             "STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE" => self.ejector_operational = pct()?,
             "STEAM_EJECTOR_STARTUP_MOTIVE_VALVE" => self.ejector_startup = pct()?,
             "STEAM_EJECTOR_CONDENSER_RETURN_VALVE" => self.return_valve = pct()?,
@@ -2237,6 +2339,13 @@ impl Sim {
                     "VALVULA_DRAIN_EVA01" => &mut self.sg_drain[0],
                     "VALVULA_DRAIN_EVA02" => &mut self.sg_drain[1],
                     "VALVULA_DRAIN_EVA03" => &mut self.sg_drain[2],
+                    "VALVULA_VENT_TURBINA_01" => &mut self.turbine_vent[0],
+                    "VALVULA_VENT_TURBINA_02" => &mut self.turbine_vent[1],
+                    "VALVULA_VENT_TURBINA_03" => &mut self.turbine_vent[2],
+                    "Valvula_Core_Vent" => &mut self.core_vent,
+                    "Valvula_Descargar_REF" => &mut self.core_drain,
+                    "Valvula_Purgar_Coolant" => &mut self.store_drain,
+                    "Valve_Q_TANQUE_AGUA_MAIN" => &mut self.store_feed,
                     "VALVULA_ENTRE_BC_Y_EVA_01" => &mut self.sg_feed[0],
                     "VALVULA_ENTRE_BC_Y_EVA_02" => &mut self.sg_feed[1],
                     "VALVULA_ENTRE_BC_Y_EVA_03" => &mut self.sg_feed[2],

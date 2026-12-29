@@ -23,6 +23,18 @@ fn stopped_plant() -> (Sim, Pilot, Settings) {
     (sim, pilot, settings)
 }
 
+const CORE_VENTS: [&str; 3] = ["Valvula_Core_Vent", "Valvula_Descargar_REF", "Valvula_Purgar_Coolant"];
+
+/// Les dix évents et vidanges que la maintenance ouvre, et leur position (%).
+fn vents(sim: &Sim) -> Vec<(&'static str, f64)> {
+    let ours = |name: &str| {
+        name.starts_with("VALVULA_VENT_TURBINA_0") || name.starts_with("VALVULA_DRAIN_EVA0") || name == "VALVULA_PURGA_C2_01" || CORE_VENTS.contains(&name)
+    };
+    let all: Vec<_> = sim.valves().into_iter().filter(|(name, _)| ours(name)).map(|(name, valve)| (name, valve.position)).collect();
+    assert_eq!(all.len(), 10);
+    all
+}
+
 fn missing(report: &MaintenanceReport, name: &str) -> Option<String> {
     let row = report.rows.iter().find(|r| r.name.french() == name).unwrap_or_else(|| panic!("{name} absent du tableau"));
     row.missing.as_ref().map(|why| why.french().to_string())
@@ -43,11 +55,13 @@ fn assert_repairable(sim: &Sim) {
 #[test]
 fn centrale_en_maintenance_puis_remise_en_service() {
     let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.maintenance.empty_circuits = false;
     s.enter_maintenance(MaintenanceTarget::Plant);
     assert!(wait(&mut sim, &mut pilot, &s, 300.0, |_, r| r.ready), "{:?}", pilot.report().maintenance.steps);
     assert_repairable(&sim);
     // Sans option : ni pression, ni eau des GV, ni combustible touchés.
     assert!(sim.pz_pressure > 100.0 && sim.sg_liquid.iter().all(|l| *l > 30_000.0));
+    assert!(vents(&sim).iter().all(|(_, position)| *position < 0.5));
     assert_eq!(sim.bays, [1, 1, 1, 0, 0, 0, 0, 0, 0]);
     let report = pilot.report();
     for sub in Subsystem::ALL {
@@ -109,6 +123,7 @@ fn rien_ne_s_arrete_avant_que_le_coeur_soit_froid() {
 #[test]
 fn options_pression_eau_des_gv_et_combustible() {
     let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.maintenance.empty_circuits = false;
     s.maintenance.depressurize = true;
     s.maintenance.drain = true;
     s.maintenance.lift_fuel = true;
@@ -120,7 +135,7 @@ fn options_pression_eau_des_gv_et_combustible() {
     assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |_, r| r.ready), "{:?}", pilot.report().maintenance.steps);
     assert_repairable(&sim);
     assert!(sim.pz_pressure <= 10.0, "{} bar", sim.pz_pressure);
-    assert!(sim.sg_liquid.iter().all(|l| *l < 700.0), "{:?}", sim.sg_liquid);
+    assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |sim, _| sim.sg_liquid.iter().all(|l| *l < 50.0)), "{:?}", sim.sg_liquid);
     assert_eq!(sim.bays, [2, 2, 2, 0, 0, 0, 0, 0, 0]);
     // Rien ne reste ouvert une fois vidé.
     run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {});
@@ -162,6 +177,7 @@ fn un_circuit_en_maintenance_pendant_que_les_autres_produisent() {
     sim.auto_couple = true;
     sim.demand_profile = vec![(0.0, 500.0)];
     run(&mut sim, &mut pilot, &s, 900.0, 0.5, |_, _| {});
+    s.maintenance.empty_circuits = false;
     s.maintenance.drain = true;
     s.enter_maintenance(MaintenanceTarget::Loop(1));
     let (mut hottest, mut coldest, mut fewest) = (0.0_f64, 999.0_f64, 3);
@@ -184,7 +200,8 @@ fn un_circuit_en_maintenance_pendant_que_les_autres_produisent() {
     // Le circuit 2 est prêt, les autres tournent toujours.
     assert!(sim.prim_speed[1] < 0.5 && sim.sec_speed[1] < 0.5 && !sim.breaker_closed[1] && sim.rpm[1] <= 10.0);
     assert!(sim.sg_feed[1].position < 0.5 && sim.core_outlet[1].position < 0.5);
-    assert!(sim.sg_pressure[1] <= 5.0 && sim.sg_liquid[1] < 700.0);
+    assert!(sim.sg_pressure[1] <= 5.0);
+    assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |sim, _| sim.sg_liquid[1] < 50.0 && sim.sg_drain[1].position < 0.5));
     let mut worst: f64 = 0.0;
     run(&mut sim, &mut pilot, &s, 900.0, 0.5, |sim, t| {
         assert!(sim.prim_speed[0] > 45.0 && sim.prim_speed[2] > 45.0 && sim.prim_speed[1] < 0.5);
@@ -306,9 +323,19 @@ fn de_la_production_a_la_maintenance() {
     run(&mut sim, &mut pilot, &s, 300.0, 0.5, |_, _| {});
     s.rods.cool_down = false;
     s.enter_maintenance(MaintenanceTarget::Plant);
-    let mut pumps_off_hot = false;
+    let (mut pumps_off_hot, mut lit_at) = (false, 0.0);
     let ready = wait(&mut sim, &mut pilot, &s, 4000.0, |sim, r| {
         pumps_off_hot |= sim.core_temp > 60.0 && sim.prim_speed.iter().any(|x| *x < 40.0);
+        // Évents et vidanges : jamais sur une turbine couplée ni un cœur chaud, et le cœur garde son eau tant
+        // que son combustible chauffe encore (30 min de jeu).
+        if sim.power_th > 1.0 {
+            lit_at = sim.time;
+        }
+        for (name, position) in vents(sim) {
+            let safe = sim.core_temp < 60.0 && sim.breaker_closed.iter().all(|b| !b);
+            let cooled = sim.time - lit_at >= 29.0 * GAME_MINUTE_S;
+            assert!(position < 0.5 || safe && (cooled || !CORE_VENTS.contains(&name)), "{name} ouverte à {:.0} °C", sim.core_temp);
+        }
         r.ready
     });
     assert!(ready, "{:?}", pilot.report().maintenance.steps);
@@ -317,4 +344,192 @@ fn de_la_production_a_la_maintenance() {
     eprintln!("prête en {:.0} s, cœur à {:.0} °C", sim.time - 300.0, sim.core_temp);
     run(&mut sim, &mut pilot, &s, 1200.0, 0.5, |sim, _| assert_repairable(sim));
     eprintln!("20 min plus tard : {:.0} °C", sim.core_temp);
+}
+
+/// Les dix vannes s'ouvrent une fois tout arrêté et se referment chacune une fois son circuit vide, sans
+/// retenir les réparations. Puis tout revient : l'eau, avant que les pompes repartent, puis le bore.
+#[test]
+fn les_circuits_se_vident_puis_se_remplissent() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    // De la vapeur est restée dans les turbines arrêtées.
+    sim.turbine_bar = [8.0; LOOPS];
+    let mut opened = std::collections::BTreeSet::new();
+    let seen = |sim: &Sim, opened: &mut std::collections::BTreeSet<&str>| opened.extend(vents(sim).into_iter().filter(|(_, x)| *x > 0.5).map(|(name, _)| name));
+    assert!(wait(&mut sim, &mut pilot, &s, 600.0, |sim, r| { seen(sim, &mut opened); r.ready }), "{:?}", pilot.report().maintenance.steps);
+    assert_repairable(&sim);
+    assert!(sim.core_water > 1000.0, "prête avant que l'eau soit partie");
+    let drained = |sim: &Sim| sim.core_water < 50.0 && sim.store_water < 50.0 && sim.cond_volume < 50.0 && sim.sg_liquid.iter().all(|l| *l < 50.0);
+    let empty = wait(&mut sim, &mut pilot, &s, 4000.0, |sim, r| {
+        seen(sim, &mut opened);
+        assert!(r.ready);
+        // Une vanne ne se referme que sur un circuit vide.
+        assert!(sim.core_drain.position > 0.5 || !opened.contains("Valvula_Descargar_REF") || sim.core_water < 200.0);
+        drained(sim) && vents(sim).iter().all(|(_, x)| *x < 0.5)
+    });
+    assert!(empty, "{:?} {:?}", pilot.report().maintenance.steps, vents(&sim));
+    assert_eq!(opened.len(), 10, "{opened:?}");
+    eprintln!("vide en {:.0} s", sim.time);
+    run(&mut sim, &mut pilot, &s, 5.0, 0.5, |_, _| {});
+    assert!(pilot.report().maintenance.steps.iter().all(|step| step.state == StepState::Done), "{:?}", pilot.report().maintenance.steps);
+    // Rien ne rouvre.
+    run(&mut sim, &mut pilot, &s, 300.0, 0.5, |sim, _| assert!(vents(sim).iter().all(|(_, x)| *x < 0.5)));
+    assert_repairable(&sim);
+
+    let start = sim.time;
+    s.maintenance.leave();
+    // Le cœur peut redémarrer avant que la réserve soit pleine.
+    assert!(wait(&mut sim, &mut pilot, &s, 3000.0, |_, r| r.job.as_ref().is_some_and(|j| j.released)), "{:?}", pilot.report().maintenance.steps);
+    eprintln!("prête à redémarrer en {:.0} s", sim.time - start);
+    assert!(sim.core_water > 111_000.0 && !sim.core_fill && sim.store_water < 100_000.0, "{:.0} L", sim.core_water);
+    assert!(sim.prim_speed.iter().all(|x| *x > 45.0) && !sim.mode_shutdown);
+    assert!(wait(&mut sim, &mut pilot, &s, 4000.0, |_, r| r.job.is_none()), "{:?}", pilot.report().maintenance.steps);
+    eprintln!("tout est rempli en {:.0} s", sim.time - start);
+    assert!(sim.store_water > 147_000.0 && !sim.store_pump && !sim.reservoir_pump && sim.store_feed.position < 0.5);
+    assert!(sim.sg_liquid.iter().all(|l| *l > 0.5 * SG_CAPACITY) && sim.boron_ppm > 650.0, "bore à {:.0} ppm", sim.boron_ppm);
+    assert!(vents(&sim).iter().all(|(_, x)| *x < 0.5), "{:?}", vents(&sim));
+    assert_eq!(sim.dry_running_s, 0.0, "pompes lancées à sec");
+    assert!(sim.cond_volume > 0.2 * CONDENSER_CAPACITY && sim.cond_volume < 0.7 * CONDENSER_CAPACITY);
+}
+
+/// Réserve du cœur gardée : sa vidange se referme dès que le cœur est vide, et le redémarrage vient plus vite.
+#[test]
+fn la_reserve_du_coeur_peut_etre_gardee() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.maintenance.empty_store = false;
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 2500.0, |sim, _| sim.core_water < 50.0 && sim.store_drain.position < 0.5 && sim.core_drain.position < 0.5));
+    run(&mut sim, &mut pilot, &s, 300.0, 0.5, |sim, _| assert!(sim.store_drain.position < 0.5 && sim.store_water > 145_000.0));
+    s.maintenance.leave();
+    let start = sim.time;
+    assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |_, r| r.job.as_ref().is_some_and(|j| j.released)), "{:?}", pilot.report().maintenance.steps);
+    eprintln!("prête à redémarrer en {:.0} s", sim.time - start);
+    assert!(sim.core_water > 111_000.0 && sim.dry_running_s == 0.0);
+    assert!(wait(&mut sim, &mut pilot, &s, 3000.0, |_, r| r.job.is_none()), "{:?}", pilot.report().maintenance.steps);
+    assert!(sim.store_water > 147_000.0);
+}
+
+/// Réservoir extérieur bas : sa pompe est lancée avec l'autre, puis arrêtée. Une vanne que le joueur avait
+/// ouverte reste ouverte.
+#[test]
+fn le_reservoir_exterieur_bas_est_rempli_aussi() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 4000.0, |sim, _| sim.store_water < 50.0 && sim.store_drain.position < 0.5));
+    sim.reservoir = 5_000.0;
+    sim.store_feed = SimValve::opened();
+    s.maintenance.leave();
+    let mut helped = false;
+    let done = wait(&mut sim, &mut pilot, &s, 5000.0, |sim, r| {
+        helped |= sim.reservoir_pump;
+        r.job.is_none()
+    });
+    assert!(done && helped, "{:?}", pilot.report().maintenance.steps);
+    assert!(!sim.reservoir_pump && !sim.store_pump && sim.store_water > 147_000.0 && sim.store_feed.position > 99.0);
+}
+
+/// Un seul circuit : son évent de turbine et sa vidange de GV, rien d'autre. Les autres produisent.
+#[test]
+fn un_circuit_seul_ne_vide_que_le_sien() {
+    let (mut sim, mut pilot, mut s) = (Sim::new(), Pilot::new(), all_auto());
+    sim.auto_couple = true;
+    sim.demand_profile = vec![(0.0, 500.0)];
+    run(&mut sim, &mut pilot, &s, 300.0, 0.5, |_, _| {});
+    s.enter_maintenance(MaintenanceTarget::Loop(1));
+    let mine = ["VALVULA_VENT_TURBINA_02", "VALVULA_DRAIN_EVA02"];
+    let asked = |r: &MaintenanceReport| matches!(&r.steps[0].state, StepState::Player(gesture) if gesture.french().contains("disjoncteur"));
+    assert!(wait(&mut sim, &mut pilot, &s, 600.0, |sim, r| vents(sim).iter().all(|(_, x)| *x < 0.5) && asked(r)));
+    sim.open_breaker(1);
+    let ready = wait(&mut sim, &mut pilot, &s, 4000.0, |sim, r| {
+        assert!(vents(sim).iter().all(|(name, x)| *x < 0.5 || mine.contains(name) && !sim.breaker_closed[1]), "{:?}", vents(sim));
+        r.ready
+    });
+    assert!(ready, "{:?}", pilot.report().maintenance.steps);
+    // Prêt sans attendre l'eau du GV, puis les deux vannes se referment.
+    assert!(wait(&mut sim, &mut pilot, &s, 2000.0, |sim, _| sim.sg_liquid[1] < 50.0 && vents(sim).iter().all(|(_, x)| *x < 0.5)));
+    s.maintenance.leave();
+    let back = wait(&mut sim, &mut pilot, &s, 4000.0, |sim, r| r.job.is_none() && sim.breaker_closed[1]);
+    assert!(back, "{:?}", pilot.report().maintenance.steps);
+    assert!(vents(&sim).iter().all(|(_, x)| *x < 0.5));
+    assert_eq!((sim.trips, sim.stalls, sim.bad_syncs, sim.dry_running_s), (0, 0, 0, 0.0));
+}
+
+/// Revenir en maintenance en plein remplissage : la pompe de charge s'arrête et les vidanges rouvrent.
+#[test]
+fn revenir_en_maintenance_arrete_le_remplissage() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 2500.0, |sim, r| r.ready && sim.core_water <= 0.0), "{:?}", pilot.report().maintenance.steps);
+    s.maintenance.leave();
+    assert!(wait(&mut sim, &mut pilot, &s, 300.0, |sim, _| sim.core_water > 50_000.0));
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |sim, r| r.ready && sim.core_water <= 0.0), "{:?}", pilot.report().maintenance.steps);
+    assert!(!sim.core_fill && sim.prim_speed.iter().all(|x| *x < 0.5));
+}
+
+/// La réserve ne se remplit pas (réservoir extérieur vide) : le pilote arrête la pompe, le dit et attend. Elle
+/// remonte : il reprend. Circuit primaire mis sur OFF : ses pompes de charge s'arrêtent.
+#[test]
+fn le_remplissage_attend_la_reserve_et_s_arrete_sur_off() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 4000.0, |sim, r| r.ready && sim.core_water <= 0.0 && sim.store_water <= 0.0 && sim.store_drain.position < 0.5));
+    sim.reservoir_blocked = true;
+    s.maintenance.leave();
+    let asks = |r: &MaintenanceReport| r.steps.iter().any(|step| matches!(&step.state, StepState::Player(g) if g.french().contains("ne se remplit pas")));
+    assert!(wait(&mut sim, &mut pilot, &s, 300.0, |_, r| asks(r)), "{:?}", pilot.report().maintenance.steps);
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |sim, _| assert!(sim.prim_speed.iter().all(|x| *x < 0.5)));
+    assert!(!sim.core_fill && !sim.store_pump);
+    // Le joueur relance la pompe lui-même.
+    sim.reservoir_blocked = false;
+    sim.store_pump = true;
+    assert!(wait(&mut sim, &mut pilot, &s, 900.0, |sim, r| !asks(r) && sim.core_fill && sim.core_water > 30_000.0), "{:?}", pilot.report().maintenance.steps);
+    s.modes.set(Subsystem::Primary, Mode::Manual);
+    run(&mut sim, &mut pilot, &s, 5.0, 0.5, |_, _| {});
+    assert!(!sim.core_fill && !sim.store_pump, "les pompes de charge continuent sans le pilote");
+}
+
+/// Pilote fermé pendant la maintenance puis rouvert : il referme les vannes et remet l'eau. Relancé par une
+/// mise à jour en plein remplissage, il le finit et arrête la pompe.
+#[test]
+fn la_remise_en_eau_survit_au_pilote() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 2500.0, |sim, r| r.ready && sim.core_water <= 0.0));
+    let (mut pilot, mut s) = (Pilot::new(), all_auto());
+    s.modes.all_manual();
+    run(&mut sim, &mut pilot, &s, 5.0, 0.5, |_, _| {});
+    assert!(pilot.report().maintenance.leftover);
+    s.recover_from_maintenance();
+    assert!(wait(&mut sim, &mut pilot, &s, 300.0, |sim, _| sim.core_water > 105_000.0), "{:?}", pilot.report().maintenance.steps);
+    let (mut pilot, s) = relaunched(&mut pilot, &mut sim, &s);
+    assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |_, r| r.job.is_none()), "{:?}", pilot.report().maintenance.steps);
+    assert!(vents(&sim).iter().all(|(_, x)| *x < 0.5), "{:?}", vents(&sim));
+    assert!(!sim.core_fill && (111_000.0..114_000.0).contains(&sim.core_water), "{:.0} L", sim.core_water);
+    assert!(sim.prim_speed.iter().all(|x| *x > 45.0) && sim.dry_running_s == 0.0);
+}
+
+/// Pilote fermé en plein remplissage : ses pompes s'arrêtent. Rouvert par une mise à jour, il reprend.
+#[test]
+fn fermer_le_pilote_arrete_les_remplissages() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 4000.0, |sim, _| sim.store_water < 50.0 && sim.store_drain.position < 0.5));
+    s.maintenance.leave();
+    assert!(wait(&mut sim, &mut pilot, &s, 600.0, |sim, _| sim.core_fill && sim.store_pump));
+    let (mut pilot, s) = relaunched(&mut pilot, &mut sim, &s);
+    assert!(!sim.core_fill && !sim.store_pump && !sim.reservoir_pump);
+    assert!(wait(&mut sim, &mut pilot, &s, 300.0, |sim, _| sim.core_fill && sim.store_pump), "{:?}", pilot.report().maintenance.steps);
+}
+
+/// Un évent que le joueur avait ouvert lui-même se referme aussi une fois son circuit vide.
+#[test]
+fn une_vanne_deja_ouverte_se_referme_aussi() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    sim.turbine_vent[0] = SimValve::opened();
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 600.0, |_, r| r.ready));
+    s.maintenance.leave();
+    assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |_, r| r.job.is_none()));
+    assert!(sim.turbine_vent.iter().all(|v| v.position < 0.5));
 }
