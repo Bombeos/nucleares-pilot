@@ -164,6 +164,11 @@ impl Layout {
         self.bays.iter().filter(|(fuel, _)| *fuel > 0.0).count()
     }
 
+    /// Une cellule sans barres.
+    pub fn has_bare_cell(&self) -> bool {
+        self.bays.iter().any(|&(fuel, rods)| fuel > 0.0 && rods == Rods::None)
+    }
+
     /// Particules émises en moyenne par cellule.
     pub fn mean_fuel(&self) -> f64 {
         self.bays.iter().map(|(fuel, _)| fuel).sum::<f64>() / self.cells().max(1) as f64

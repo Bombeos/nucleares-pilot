@@ -742,6 +742,7 @@ impl ValveReader {
                 let mut panel: Option<ValvePanel> = None;
                 let mut panel_asked: Option<Instant> = None;
                 let mut wear: Option<WearReport> = None;
+                let mut wear_blank = false;
                 let mut wear_asked: Option<Instant> = None;
                 let mut inventory: Option<Inventory> = None;
                 let folder_of = |target: &Option<Arc<GameClient>>| target.as_ref().and_then(|c| SaveFolder::locate(c.is_local()));
@@ -762,9 +763,17 @@ impl ValveReader {
                         }
                         if wear_asked.is_none_or(|at| at.elapsed() >= WEAR_INTERVAL) {
                             wear_asked = Some(Instant::now());
-                            wear = client.get_text("MAINTENANCE_REPORT_HTML", None).ok().and_then(|body| WearReport::parse(&body));
-                            // Une lecture ratée garde la précédente : sans elle, la capacité des
-                            // transformateurs retomberait sur le réglage de secours.
+                            // Une lecture ratée garde la précédente : sans elle, la page Maintenance se viderait,
+                            // et la capacité des transformateurs retomberait sur le réglage de secours.
+                            if let Ok(body) = client.get_text("MAINTENANCE_REPORT_HTML", None) {
+                                let fresh = WearReport::parse(&body);
+                                // Pendant une analyse, le jeu rend un rapport vide : une seule lecture vide ne compte pas.
+                                let blank = fresh.as_ref().is_some_and(WearReport::is_empty);
+                                if !blank || wear_blank || wear.is_none() {
+                                    wear = fresh;
+                                }
+                                wear_blank = blank;
+                            }
                             if let Some(fresh) = client.get_text("INVENTORY_HTML", None).ok().and_then(|body| Inventory::parse(&body)) {
                                 inventory = Some(fresh);
                             }

@@ -60,6 +60,7 @@ use std::collections::{BTreeMap, VecDeque};
 use serde_json::{Map, Value as Json, json};
 
 use crate::control::inventory::TRANSFORMERS;
+use crate::control::wear::Part;
 use crate::telemetry::Value;
 
 pub const LOOPS: usize = 3;
@@ -235,6 +236,23 @@ pub struct SimRods {
     pub ordered: f64,
     /// Barres bloquées : elles reçoivent les ordres mais ne bougent plus.
     pub blocked: bool,
+}
+
+/// Usure (%) d'un composant du faux jeu, sauf avis contraire de [`Sim::wear`].
+fn usual_wear(part: Part) -> f64 {
+    match part {
+        Part::Core => 9.0,
+        Part::PrimaryPump(_) | Part::SgPump(_) => 12.0,
+        Part::Turbine(_) => 26.0,
+        Part::VacuumPump => 21.0,
+        Part::Heaters => 7.0,
+        Part::Alternator(_) => 5.0,
+        Part::Ejectors => 4.0,
+        Part::CirculationPump => 3.5,
+        Part::Transformer(_) => 2.0,
+        Part::DosingPump | Part::FilterPump => 1.0,
+        _ => 0.0,
+    }
 }
 
 /// Xénon du faux jeu à l'équilibre à la puissance nominale, en % comme CORE_XENON_CUMULATIVE.
@@ -727,8 +745,17 @@ pub struct Sim {
     pub core_outlet: [SimValve; LOOPS],
     /// Interrupteur du chauffage du pressuriseur, manœuvré par le joueur seulement.
     pub heaters_switch: bool,
-    /// Usure (%) du cœur, des turbines et de la pompe à vide dans le rapport d'entretien.
-    pub wear: [f64; 3],
+    /// Usure et intégrité (%) d'un composant dans le rapport d'entretien ; les autres ont celles de
+    /// [`usual_wear`], et une intégrité de 100 %.
+    pub wear: BTreeMap<Part, (f64, f64)>,
+    /// Ce que le jeu signale sur un alternateur ou une turbine.
+    pub wear_notes: BTreeMap<Part, String>,
+    /// Le rapport commence par une autre de ses parties : leur ordre change d'une partie du jeu à l'autre.
+    pub report_shift: usize,
+    /// Rapport que le jeu garde depuis sa dernière analyse ; `None` : il vient toujours d'être refait.
+    pub old_report: Option<String>,
+    /// Vannes bloquées, dans le rapport.
+    pub bad_valves: u32,
 }
 
 /// Ce que l'API montre avec retard (journaux de l'auteur du 28/12/2026, vitesse ×4) : la chaleur suit un
@@ -877,7 +904,11 @@ impl Sim {
             sg_feed: [SimValve::opened(); LOOPS],
             core_outlet: [SimValve::opened(); LOOPS],
             heaters_switch: true,
-            wear: [9.0, 26.5, 41.0],
+            wear: BTreeMap::new(),
+            wear_notes: BTreeMap::new(),
+            report_shift: 0,
+            old_report: None,
+            bad_valves: 0,
         };
         sim.update_demand();
         // Cœur comme le jeu : le bore est calé pour que la puissance d'équilibre sorte des barres à 46,6 %.
@@ -1886,7 +1917,7 @@ impl Sim {
     pub fn panel(&self) -> crate::control::ValvePanel {
         let mut panel = crate::control::plant::parse_valve_panel(&self.valve_panel_json()).unwrap_or_default();
         panel.resistor_banks = crate::control::plant::parse_resistor_banks(&self.resistor_banks_json());
-        panel.wear = crate::control::wear::WearReport::parse(&self.maintenance_report());
+        panel.wear = crate::control::wear::WearReport::parse(self.old_report.as_ref().unwrap_or(&self.maintenance_report()));
         panel.inventory = crate::control::inventory::Inventory::parse(&self.inventory());
         panel.saves = self.saves.as_slice().into();
         panel
@@ -1925,49 +1956,134 @@ impl Sim {
         format!("<p style=\"font-family:consolas\">{sheets}</p>")
     }
 
-    /// Réponse de MAINTENANCE_REPORT_HTML : les parties du rapport du jeu, dans le même ordre.
+    /// Le jeu enregistre la partie. Le rapport de maintenance de la sauvegarde a été fait à `report_at`.
+    pub fn save_game(&mut self, report_at: f64) {
+        use crate::control::savegame::{SaveNote, SavedReport};
+        let pumps = (0..LOOPS).flat_map(|i| [Part::PrimaryPump(i), Part::SgPump(i)]);
+        let wears = pumps.map(|pump| self.wear_of(pump)).collect();
+        self.saves.push(SaveNote {
+            saved_at: (self.time / GAME_MINUTE_S).floor(),
+            modified: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(self.saves.len() as u64),
+            event: None,
+            rods: Some(self.rods_state()),
+            report: Some(SavedReport { at: report_at, wears }),
+        });
+    }
+
+    /// Usure d'un composant dans le rapport d'entretien (%).
+    pub fn wear_of(&self, part: Part) -> f64 {
+        self.wear.get(&part).map_or_else(|| usual_wear(part), |(_, wear)| *wear)
+    }
+
+    /// État des barres (%) : à fond, 8 barres neuves absorbent 104 particules des 100 d'une cellule neuve.
+    pub fn rods_state(&self) -> f64 {
+        100.0 * 100.0 / (1.04 * self.gc.onset)
+    }
+
+    /// Réponse de MAINTENANCE_REPORT_HTML : les parties du rapport du jeu, comme dans la partie de l'auteur.
     pub fn maintenance_report(&self) -> String {
-        let [core, turbine, vacuum] = self.wear;
-        let lines = |names: &[&str], wear: f64| -> String {
-            names.iter().map(|n| format!("{n}: Intégrité: 100% | Usure: {}%<br>", wear.to_string().replace('.', ","))).collect()
+        let integrity = |part: Part| match part {
+            Part::Transformer(i) => self.transformers.integrity[i],
+            part => self.wear.get(&part).map_or(100.0, |(integrity, _)| *integrity),
         };
-        let loops = ["Boucle 1", "Boucle 2", "Boucle 3"];
-        let one = |name: &str| format!("{name}: Intégrité: 100%<br>");
-        let transformers = (0..TRANSFORMERS)
-            .map(|i| match self.transformers.mw[i] {
-                Some(_) => format!("Unité {} : Intégrité : {:.0}% | Usure : 002%<br>", i + 1, self.transformers.integrity[i]),
-                None => format!("Unité {} : Intégrité : ---% | Usure : ---%<br>", i + 1),
+        // Les pompes donnent des centièmes, le reste des % entiers sur trois chiffres.
+        let fine = |name: &str, part: Part| {
+            let note = self.wear_notes.get(&part).map_or(String::new(), |note| format!("Événements : {note}"));
+            format!("{name}Intégrité : {:.0}% | Usure : {}%  | {note}<br>", integrity(part), format!("{:.2}", self.wear_of(part)).replace('.', ","))
+        };
+        let whole = |name: &str, part: Part, built: bool| {
+            if built {
+                format!("{name} : Intégrité : {:03.0}% | Usure : {:03}%<br>", integrity(part), self.wear_of(part) as u32)
+            } else {
+                format!("{name} : Intégrité : ---% | Usure : ---%<br>")
+            }
+        };
+        let vessel = |name: &str, part: Part| format!("{name}Intégrité: {:.0}%<br>", integrity(part));
+        let loops = |part: fn(usize) -> Part| -> String { (0..LOOPS).map(|i| fine(&format!("Boucle {} : ", i + 1), part(i))).collect() };
+        let turbines = |part: fn(usize) -> Part| -> String {
+            (0..LOOPS)
+                .map(|i| {
+                    let note = self.wear_notes.get(&part(i)).map_or("", String::as_str);
+                    format!("{}Événements : {note} <br><br>", whole(&format!("Boucle {}", i + 1), part(i), true))
+                })
+                .collect()
+        };
+        let built = |i: usize| self.banks.as_ref().is_some_and(|banks| banks.built[i]);
+        let rods: String = self
+            .banks_pos()
+            .iter()
+            .enumerate()
+            .map(|(i, pos)| {
+                let cell = pos.map_or(" | ---%".into(), |pos| format!(" | {:02}%", (self.rods_state() * pos / 100.0 + 1e-9).floor()));
+                format!("Groupe {}{}<br>", i + 1, cell.repeat(8))
             })
             .collect();
-        let sections = [
-            ("CŒUR DU RÉACTEUR", format!("Intégrité: 100%<br>Usure: {core:03}%<br>")),
-            ("BARRES DE CONTRÔLE", one("Globale")),
-            ("CARTE DES BARRES", String::new()),
+        let mut sections = vec![
+            ("CŒUR DU RÉACTEUR", format!("Intégrité: {:.0}%<br>Usure: {:03}% <br>", integrity(Part::Core), self.wear_of(Part::Core) as u32)),
+            (
+                "BARRES DE COMMANDE",
+                format!("{}<br>Capacité d'absorption :<br>Barres | 01 | 02 | 03 | 04 | 05 | 06 | 07 | 08<br>{rods}", vessel("", Part::Rods)),
+            ),
+            ("CARTE DES BARRES DE COMMANDE", "Statut : ACTIVE<br>Endommagée : ---<br>".into()),
             (
                 "POMPES DE CIRCULATION",
-                format!("Primaire<br>{0}Secondaire<br>{0}Refroidissement<br>{1}", lines(&loops, 12.0), lines(&["Condenseur"], 3.5)),
+                format!(
+                    "CIRCUIT PRIMAIRE<br>{}<br>CIRCUIT SECONDAIRE<br>{}<br>CIRCUIT DE REFROIDISSEMENT<br>{}",
+                    loops(Part::PrimaryPump),
+                    loops(Part::SgPump),
+                    fine("", Part::CirculationPump)
+                ),
             ),
-            ("POMPES DE FRET", lines(&["Externe", "Condenseur", "Interne", "Alimentation", "Vidange", "Réserve"], 0.0)),
-            ("PRESSURISEUR", one("Cuve")),
-            ("GÉNÉRATEURS DE VAPEUR", loops.map(one).concat()),
-            ("CONDENSEUR", one("Cuve")),
-            ("TURBINES", lines(&loops, turbine)),
-            ("ALTERNATEURS", lines(&loops, 5.0)),
-            ("GROUPES DIESEL", "Unité 1: Intégrité: 100 %<br>Unité 2: Intégrité: ---%<br>".into()),
-            ("VANNES", "Bloquées: 0<br>Corrodées: 0<br>".into()),
-            ("CHAUFFAGE DU PRESSURISEUR", lines(&["Résistances"], 7.0)),
-            ("TRANSFORMATEURS DE PUISSANCE", transformers),
-            ("POMPES CHIMIQUES", lines(&["Filtration", "Nettoyage"], 1.0)),
-            ("RÉSERVOIRS", one("Externe").repeat(10)),
-            ("POMPES HYDRAULIQUES", one("Banc").repeat(9)),
-            ("COMBUSTIBLE", "Fissile : 091%<br>".repeat(9)),
-            ("GRUE", one("Pont")),
-            ("COLONNE À IONS", one("Résine")),
-            ("INJECTION DE BORE", lines(&["Pompe"], 1.0)),
-            ("BANCS DE RÉSISTANCES", lines(&["Banc 1", "Banc 2", "Banc 3", "Banc 4"], 0.0)),
-            ("ÉJECTEURS", lines(&["Éjecteur"], 4.0)),
-            ("POMPE À VIDE", lines(&["Pompe"], vacuum)),
+            (
+                "POMPES DE REMPLISSAGE",
+                [
+                    ("Circuit primaire | ", Part::FillPump(0)),
+                    ("Circuit secondaire | ", Part::MakeupPump),
+                    ("Piscine du cœur | ", Part::FillPump(1)),
+                    ("Réservoir externe | ", Part::FillPump(2)),
+                    ("Réservoir interne | ", Part::FillPump(3)),
+                    ("Chimique | ", Part::FillPump(4)),
+                ]
+                .map(|(name, part)| fine(name, part))
+                .concat(),
+            ),
+            ("PRESSURISEUR", vessel("", Part::Pressurizer)),
+            ("GÉNÉRATEURS DE VAPEUR", (0..LOOPS).map(|i| vessel(&format!("Boucle {}: ", i + 1), Part::SteamGen(i))).collect()),
+            ("CONDENSEUR", vessel("", Part::Condenser)),
+            ("TURBINES", turbines(Part::Turbine)),
+            ("GROUPES TURBOALTERNATEURS", turbines(Part::Alternator)),
+            ("VANNES", format!("Vannes bloquées ou endommagées: {} sur 56 <br>Vannes touchées par la corrosion: 0<br>", self.bad_valves)),
+            ("RÉCHAUFFEURS DU PRESSURISEUR", whole("Unité", Part::Heaters, true)),
+            ("BANCS DE RÉSISTANCES", (0..BANKS).map(|i| whole(&format!("Banc {}", i + 1), Part::Bank(i), built(i))).collect()),
+            (
+                "TRANSFORMATEURS DE PUISSANCE",
+                (0..TRANSFORMERS)
+                    .map(|i| whole(&format!("Unité {}", i + 1), Part::Transformer(i), self.transformers.mw[i].is_some()))
+                    .collect(),
+            ),
+            (
+                "COLONNE D'IONS",
+                format!("{}Capacité d'absorption : {:03.0}%<br>", vessel("", Part::IonColumn), 100.0 - self.wear_of(Part::IonColumn)),
+            ),
+            (
+                "POMPES DE CIRCULATION CHIMIQUES",
+                fine("POMPE DU FILTRE AU BORE - ", Part::FilterPump) + &fine("POMPE DE NETTOYAGE - ", Part::CleaningPump),
+            ),
+            ("INTÉGRITÉ DES RÉSERVOIRS", format!("RÉSERVOIR EXTERNE {:.0}%<br><br>", integrity(Part::Tanks)).repeat(10)),
+            (
+                "POMPES HYDRAULIQUES DES BARRES DE COMMANDE",
+                (0..FUEL_BAYS).map(|i| whole(&format!("Banque {}", i + 1), Part::RodPump(i), true)).collect(),
+            ),
+            ("ÉTAT DES BARRES DE COMBUSTIBLE", "Baie | Intégrité : 100% | Fissile : 091%<br>".repeat(FUEL_BAYS)),
+            ("GRUE D'EXPLOITATION", "État : LA GRUE EST DISPONIBLE<br>".into()),
+            ("ÉJECTEUR À JET DE VAPEUR", fine("", Part::Ejectors)),
+            ("CÂBLES ÉLECTRIQUES", format!("{}Réparation nécessaire : 0 câbles<br>", vessel("", Part::Cables))),
+            ("POMPE D'INJECTION DE BORE", fine("", Part::DosingPump)),
+            ("GÉNÉRATEURS DIESEL", "Unité 1 : intégrité : 100 %<br>Unité 2 : intégrité : ---%<br>".into()),
+            ("POMPE À VIDE", fine("", Part::VacuumPump)),
         ];
+        let first = self.report_shift % sections.len();
+        sections.rotate_left(first);
         let body: String =
             sections.iter().map(|(title, text)| format!("<b><span style=\"color: yellow;\">{title}</span></b><br><br>{text}<br>")).collect();
         format!("<p style=\"font-family:consolas\">{body}</p>")
@@ -2234,6 +2350,8 @@ pub const POSTABLE: &[&str] = &[
 mod tests;
 #[cfg(test)]
 mod maintenance_tests;
+#[cfg(test)]
+mod condition_tests;
 #[cfg(test)]
 mod cells_tests;
 #[cfg(test)]

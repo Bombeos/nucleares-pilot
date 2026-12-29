@@ -1,9 +1,13 @@
-//! Événement « Demande totale » lu dans les sauvegardes du jeu, en lecture seule.
+//! Ce que le pilote lit dans les sauvegardes du jeu, en lecture seule : l'événement « Demande totale », et
+//! l'usure que l'API ne donne pas.
 //!
 //! L'API ne dit pas si l'événement est en cours (l'écran de la salle de contrôle affiche « MAXIMALE »,
 //! POWER_DEMAND_MW garde la demande habituelle). La sauvegarde, elle, contient son début et sa fin
 //! exacts (`EVENTO_DEMANDA_TOTAL`). Le jeu programme l'événement à minuit pour 6 h à 10 h, et sa
 //! sauvegarde automatique passe juste après : le pilote peut le connaître avant qu'il commence.
+//!
+//! La sauvegarde garde aussi l'usure exacte des barres de contrôle, et la date du rapport de maintenance que
+//! l'API recopie ([`super::condition`]).
 //!
 //! Le jeu ne dit pas non plus quelle sauvegarde est chargée. Elle se reconnaît à son heure de jeu : au
 //! moment où une partie vient d'être chargée ou enregistrée, l'horloge du jeu est à quelques minutes de
@@ -13,6 +17,7 @@
 //! XML, dont les balises sont échappées (`&lt;Dias&gt;7&lt;/Dias&gt;`).
 
 use std::io::Read;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use flate2::read::GzDecoder;
@@ -24,6 +29,8 @@ const MAX_BYTES: u64 = 128 * 1024 * 1024;
 /// Une sauvegarde est celle de la partie si l'horloge du jeu n'a pas avancé de plus que ça depuis
 /// (minutes de jeu).
 const LINK_MIN: f64 = 10.0;
+/// Cycles d'absorption au bout desquels une barre de contrôle n'absorbe plus rien.
+pub const ROD_CYCLES: f64 = 250_000.0;
 
 /// Début et fin de l'événement, en minutes de jeu (même horloge que TIME_STAMP).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,8 +51,17 @@ pub fn day_and_time(stamp: f64) -> (i64, String) {
     (minutes / 1440, format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60))
 }
 
+/// Le rapport de maintenance gardé dans une sauvegarde.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedReport {
+    /// Horloge du jeu quand l'analyse a été faite (minutes).
+    pub at: f64,
+    /// Toutes les usures qu'il contient (%) : elles disent si c'est le rapport que l'API donne.
+    pub wears: Arc<[f64]>,
+}
+
 /// Ce que le pilote retient d'une sauvegarde.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SaveNote {
     /// Horloge du jeu au moment de la sauvegarde (minutes).
     pub saved_at: f64,
@@ -53,6 +69,9 @@ pub struct SaveNote {
     pub modified: SystemTime,
     /// Événement programmé ou en cours.
     pub event: Option<EventWindow>,
+    /// État de la barre de contrôle la plus usée du cœur (% de ce qu'absorbe une neuve).
+    pub rods: Option<f64>,
+    pub report: Option<SavedReport>,
 }
 
 impl SaveNote {
@@ -72,8 +91,27 @@ impl SaveNote {
             .filter(|event| field(event, "Programado") == Some("true"))
             .and_then(|event| Some(EventWindow { start: stamp(event, "Inicio")?, end: stamp(event, "Fin")? }))
             .filter(|window| window.end > window.start);
-        Some(Self { saved_at, modified, event })
+        let rods = xml.split("<BarraDeControl>").skip(1).filter_map(rod_state).reduce(f64::min);
+        let report = element(&xml, "MANTENIMIENTO").and_then(saved_report);
+        Some(Self { saved_at, modified, event, rods, report })
     }
+}
+
+/// État d'une barre posée dans le cœur (%) ; `None` : elle est en réserve.
+fn rod_state(rod: &str) -> Option<f64> {
+    let (rod, _) = rod.split_once("</BarraDeControl>")?;
+    let number = |name: &str| field(rod, name)?.parse::<f64>().ok();
+    if number("_datosPos_IdBanco")? < 0.0 {
+        return None;
+    }
+    Some(number("_integridad")? * (1.0 - number("_ciclosAbsorvidos")? / ROD_CYCLES).clamp(0.0, 1.0))
+}
+
+/// `None` : le jeu n'a pas de rapport de maintenance.
+fn saved_report(element: &str) -> Option<SavedReport> {
+    let (_, date) = element.rsplit_once("&lt;Fecha&gt;")?;
+    let wears = element.split("&lt;Desgaste&gt;").skip(1).filter_map(|rest| rest.split_once("&lt;")?.0.trim().parse().ok());
+    Some(SavedReport { at: stamp(date, "")?, wears: wears.collect() })
 }
 
 /// Contenu d'un élément de premier niveau.
@@ -116,14 +154,14 @@ impl SaveLink {
         let matches = |save: &&SaveNote, at: f64| (-1.0..=LINK_MIN).contains(&(at - save.saved_at));
         let written = self.newest.and_then(|known| {
             let fresh = saves.iter().filter(|save| save.modified > known && matches(save, now));
-            fresh.max_by_key(|save| save.modified).copied()
+            fresh.max_by_key(|save| save.modified).cloned()
         });
         self.newest = Some(newest);
         let loaded = self.anchor.take().and_then(|at| {
             let mut candidates = saves.iter().filter(|save| matches(save, at));
-            let first = *candidates.next()?;
+            let first = candidates.next()?;
             // Deux parties différentes à la même heure de jeu : impossible de choisir si elles se contredisent.
-            candidates.all(|save| save.event == first.event).then_some(first)
+            candidates.all(|save| save.event == first.event).then(|| first.clone())
         });
         written.or(loaded)
     }
@@ -142,7 +180,7 @@ pub mod tests {
     }
 
     pub fn note(saved_at: f64, age: u64, event: Option<EventWindow>) -> SaveNote {
-        SaveNote { saved_at, modified: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 - age), event }
+        SaveNote { saved_at, modified: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 - age), event, rods: None, report: None }
     }
 
     pub const EVENT: EventWindow = EventWindow { start: 10_680.0, end: 12_120.0 };
@@ -156,7 +194,22 @@ pub mod tests {
              <EVENTO_DEMANDA_TOTAL>&lt;CSaveClass&gt;\n  &lt;Programado&gt;{scheduled}&lt;/Programado&gt;\n  \
              &lt;InicioDias&gt;7&lt;/InicioDias&gt;\n  &lt;InicioHora&gt;10&lt;/InicioHora&gt;\n  &lt;InicioMinuto&gt;0&lt;/InicioMinuto&gt;\n  \
              &lt;FinDias&gt;8&lt;/FinDias&gt;\n  &lt;FinHora&gt;10&lt;/FinHora&gt;\n  &lt;FinMinuto&gt;0&lt;/FinMinuto&gt;\n\
-             &lt;/CSaveClass&gt;</EVENTO_DEMANDA_TOTAL>\n</nucleares>"
+             &lt;/CSaveClass&gt;</EVENTO_DEMANDA_TOTAL>\n  <objetos>\n{}{}{}  </objetos>\n  \
+             <MANTENIMIENTO>&lt;CSaveClass&gt;\n  &lt;Elementos&gt;\n    &lt;CElemento&gt;\n      &lt;Desgaste&gt;25.56&lt;/Desgaste&gt;\n    \
+             &lt;/CElemento&gt;\n    &lt;CElemento&gt;\n      &lt;Desgaste&gt;0&lt;/Desgaste&gt;\n    &lt;/CElemento&gt;\n  &lt;/Elementos&gt;\n  \
+             &lt;Fecha&gt;\n    &lt;Hora&gt;17&lt;/Hora&gt;\n    &lt;Minuto&gt;14&lt;/Minuto&gt;\n    &lt;Dias&gt;6&lt;/Dias&gt;\n  &lt;/Fecha&gt;\n\
+             &lt;/CSaveClass&gt;</MANTENIMIENTO>\n</nucleares>",
+            rod(0, 4231),
+            rod(0, 4200),
+            rod(-1, 12_050)
+        )
+    }
+
+    fn rod(bank: i32, cycles: u32) -> String {
+        format!(
+            "    <BarraDeControl>BARRA_DE_CONTROL_49|BarraDeControl|&lt;CSaveClass&gt;\n  &lt;_integridad&gt;100&lt;/_integridad&gt;\n  \
+             &lt;_ciclosAbsorvidos&gt;{cycles}&lt;/_ciclosAbsorvidos&gt;\n  &lt;_datosPos_IdBanco&gt;{bank}&lt;/_datosPos_IdBanco&gt;\n\
+             &lt;/CSaveClass&gt;</BarraDeControl>\n"
         )
     }
 
@@ -171,7 +224,10 @@ pub mod tests {
     fn evenement_et_heure_lus_dans_la_sauvegarde() {
         let when = SystemTime::UNIX_EPOCH;
         let save = SaveNote::parse(&file(true), when).expect("sauvegarde lisible");
-        assert_eq!(save, SaveNote { saved_at: at(7, 20, 6), modified: when, event: Some(EVENT) });
+        assert_eq!((save.saved_at, save.modified, save.event), (at(7, 20, 6), when, Some(EVENT)));
+        // Deux barres posées, une usée en réserve.
+        assert!((save.rods.unwrap() - 98.3076).abs() < 1e-9, "{:?}", save.rods);
+        assert_eq!(save.report, Some(SavedReport { at: at(6, 17, 14), wears: [25.56, 0.0].into() }));
         assert_eq!((EVENT.start, EVENT.end), (at(7, 10, 0), at(8, 10, 0)));
         assert!(EVENT.contains(at(7, 10, 0)) && !EVENT.contains(at(7, 9, 59)) && !EVENT.contains(at(8, 10, 0)));
         assert_eq!(day_and_time(EVENT.end), (8, "10:00".to_string()));
@@ -180,6 +236,9 @@ pub mod tests {
         assert_eq!(SaveNote::parse(xml(true).as_bytes(), when), Some(save));
         let old = xml(true).replace("EVENTO_DEMANDA_TOTAL", "AUTRE");
         assert_eq!(SaveNote::parse(old.as_bytes(), when).unwrap().event, None);
+        // Aucun rapport de maintenance dans le jeu.
+        let cleared = xml(true).replace("&lt;Fecha&gt;", "");
+        assert_eq!(SaveNote::parse(cleared.as_bytes(), when).unwrap().report, None);
         let whole = file(true);
         assert_eq!(SaveNote::parse(&whole[..whole.len() / 2], when), None);
         assert_eq!(SaveNote::parse(b"autre chose", when), None);
@@ -190,7 +249,7 @@ pub mod tests {
         let saves = [note(at(5, 14, 47), 900, None), note(at(7, 0, 10), 500, Some(EVENT)), note(at(7, 20, 6), 100, Some(EVENT))];
         let mut link = SaveLink::default();
         link.restart(at(7, 20, 7));
-        assert_eq!(link.find(&saves, at(7, 20, 7)), Some(saves[2]));
+        assert_eq!(link.find(&saves, at(7, 20, 7)), Some(saves[2].clone()));
         // Cherchée une seule fois : une vieille sauvegarde n'est pas reconnue quand le jeu repasse à son heure.
         assert_eq!(link.find(&saves, at(7, 20, 8)), None);
         // Pilote ouvert longtemps après le chargement : aucune ne correspond.
@@ -202,7 +261,7 @@ pub mod tests {
         more.push(note(at(3, 8, 0), 60, None));
         assert_eq!(late.find(&more, at(7, 21, 30)), None);
         more.push(note(at(8, 0, 10), 50, Some(EVENT)));
-        assert_eq!(late.find(&more, at(8, 0, 11)), Some(more[4]));
+        assert_eq!(late.find(&more, at(8, 0, 11)), Some(more[4].clone()));
     }
 
     #[test]

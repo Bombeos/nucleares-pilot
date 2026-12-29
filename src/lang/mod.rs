@@ -233,6 +233,12 @@ pub fn decimal(number: &str) -> String {
     number.replace('.', current().decimal().encode_utf8(&mut [0; 4]))
 }
 
+/// Le même texte, avec une majuscule au début : une alerte (« Pompe à vide : prévois… ») sert aussi de phrase.
+pub fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or(String::new(), |first| current().uppercase(first.encode_utf8(&mut [0; 4])) + chars.as_str())
+}
+
 /// Séparateur de deux phrases mises bout à bout : l'espace avant « ; » est propre au français.
 pub fn semicolon() -> &'static str {
     if current() == Lang::French { " ; " } else { "; " }

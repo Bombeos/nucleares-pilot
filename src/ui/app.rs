@@ -52,6 +52,15 @@ const MENU_WIDTH: f32 = 240.0;
 const MENU_NARROW_WIDTH: f32 = 64.0;
 /// Fenêtre plus étroite : le menu se réduit à ses pictogrammes.
 const MENU_FULL_FROM: f32 = 1120.0;
+
+/// Pastille d'une entrée du menu.
+enum Mark {
+    None,
+    /// Mode d'un élément de la centrale.
+    Mode(Mode),
+    /// État des composants : sa couleur, et ce qu'elle veut dire.
+    State(egui::Color32, String),
+}
 /// Hauteur de la barre du haut (px).
 const TOP_BAR_HEIGHT: f32 = 68.0;
 /// Marge autour des pages (px).
@@ -371,28 +380,29 @@ impl PilotApp {
                 widgets::fixed(ui, "entrees", entries, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        self.entry(ui, full, Page::Overview, icons::SQUARES_FOUR, tr!("Vue d'ensemble"), None, None);
+                        self.entry(ui, full, Page::Overview, icons::SQUARES_FOUR, tr!("Vue d'ensemble"), Mark::None, None);
                         menu_section(ui, full, tr!("Centrale"));
                         for sub in overview::ORDER {
                             let mode = self.settings.modes.get(sub);
                             let alert = overview::worst(notices, sub);
-                            self.entry(ui, full, Page::Element(sub), icons::of(sub), overview::name(sub), Some(mode), alert);
+                            self.entry(ui, full, Page::Element(sub), icons::of(sub), overview::name(sub), Mark::Mode(mode), alert);
                         }
-                        menu_section(ui, full, tr!("Pilote"));
                         let waiting = maintenance_view::menu_alert(self.report.as_ref());
-                        self.entry(ui, full, Page::Maintenance, icons::WRENCH, tr!("Maintenance"), None, waiting);
-                        self.entry(ui, full, Page::Commands, icons::LIST_DASHES, tr!("Commandes"), None, None);
-                        self.entry(ui, full, Page::Variables, icons::TABLE, tr!("Variables"), None, None);
-                        self.entry(ui, full, Page::Tools, icons::GEAR_SIX, tr!("Réglages"), None, None);
+                        let state = maintenance_view::menu_state(self.report.as_ref()).map_or(Mark::None, |(color, hint)| Mark::State(color, hint));
+                        self.entry(ui, full, Page::Maintenance, icons::WRENCH, tr!("Maintenance"), state, waiting);
+                        menu_section(ui, full, tr!("Pilote"));
+                        self.entry(ui, full, Page::Commands, icons::LIST_DASHES, tr!("Commandes"), Mark::None, None);
+                        self.entry(ui, full, Page::Variables, icons::TABLE, tr!("Variables"), Mark::None, None);
+                        self.entry(ui, full, Page::Tools, icons::GEAR_SIX, tr!("Réglages"), Mark::None, None);
                     });
                 });
                 widgets::fixed(ui, "liaison", link.shrink2(vec2(if full { 20.0 } else { 0.0 }, 10.0)), |ui| self.link_status(ui, full));
             });
     }
 
-    /// Une entrée du menu : pictogramme, nom, et à droite le mode de l'élément ou son alerte.
+    /// Une entrée du menu : pictogramme, nom, et à droite sa pastille et son alerte.
     #[allow(clippy::too_many_arguments)]
-    fn entry(&mut self, ui: &mut egui::Ui, full: bool, page: Page, glyph: &str, name: &str, mode: Option<Mode>, alert: Option<Level>) {
+    fn entry(&mut self, ui: &mut egui::Ui, full: bool, page: Page, glyph: &str, name: &str, mark: Mark, alert: Option<Level>) {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
         let on = self.page == page;
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, name));
@@ -420,22 +430,25 @@ impl PilotApp {
         }
         // Mode : point plein en AUTO, cercle en ESSAI, rien sur OFF. Une alerte prend sa place à gauche.
         let dot = if full { pos2(pill.right() - 14.0, rect.center().y) } else { pos2(rect.center().x + 15.0, rect.center().y + 9.0) };
-        match mode {
-            Some(Mode::Auto) => drop(ui.painter().circle_filled(dot, 3.5, theme::GREEN)),
-            Some(Mode::Trial) => drop(ui.painter().circle_stroke(dot, 3.0, egui::Stroke::new(1.5, theme::AMBER))),
-            _ => {}
+        match mark {
+            Mark::Mode(Mode::Auto) => drop(ui.painter().circle_filled(dot, 3.5, theme::GREEN)),
+            Mark::Mode(Mode::Trial) => drop(ui.painter().circle_stroke(dot, 3.0, egui::Stroke::new(1.5, theme::AMBER))),
+            Mark::State(color, _) => drop(ui.painter().circle_filled(dot, 3.5, color)),
+            Mark::Mode(Mode::Manual) | Mark::None => {}
         }
         if let Some(level) = alert.filter(|l| *l > Level::Info) {
             let (glyph, color) = overview::level_style(level);
             let at = if full { pos2(dot.x - 18.0, dot.y) } else { pos2(dot.x, rect.center().y - 9.0) };
             ui.painter().text(at, egui::Align2::CENTER_CENTER, glyph, egui::FontId::new(if full { 15.0 } else { 12.0 }, theme::icons()), color);
         }
-        let hint = match mode {
-            Some(mode) => format!("{name} · {}", widgets::mode_name(mode)),
-            None => name.to_string(),
+        let plain = matches!(mark, Mark::None);
+        let hint = match mark {
+            Mark::Mode(mode) => format!("{name} · {}", widgets::mode_name(mode)),
+            Mark::State(_, hint) => format!("{name}\n{hint}"),
+            Mark::None => name.to_string(),
         };
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let response = if full && mode.is_none() { response } else { response.on_hover_text(hint) };
+        let response = if full && plain { response } else { response.on_hover_text(hint) };
         if response.clicked() {
             self.page = page;
         }

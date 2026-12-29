@@ -1,28 +1,74 @@
-//! Page « Maintenance » : mettre la centrale ou un seul circuit en maintenance, suivre les étapes, voir
-//! quels composants le jeu accepte de réparer, puis tout remettre en service.
+//! Page « Maintenance » : l'état de chaque composant et ce qu'il demande, mettre la centrale ou un seul circuit
+//! en maintenance, suivre les étapes, puis tout remettre en service.
 
-use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke, vec2};
+use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke, pos2, vec2};
 
 use super::element_view::section;
 use super::steady::steady;
 use super::widgets::{self, GAP, number};
 use super::{icons, overview, theme};
-use crate::control::maintenance::{ServiceRow, Step};
+use crate::control::condition::{Grade, Group, ServiceRow};
+use crate::control::maintenance::Step;
 use crate::control::plant::LOOPS;
 use crate::control::wear::SERVICEABLE_WEAR;
 use crate::control::{Level, MaintenanceReport, MaintenanceTarget, Mode, PilotReport, Settings, Stage, StepState};
-use crate::lang::tr;
+use crate::lang::{self, Joined, Text, tr};
 
-/// Usure (%) à partir de laquelle un composant est signalé en orange.
-const WORN: f64 = 50.0;
-/// Colonnes du tableau des composants (px) ; la dernière prend le reste.
-const NAME_WIDTH: f32 = 180.0;
-const WEAR_WIDTH: f32 = 58.0;
+/// Colonnes du tableau des composants (px) ; la dernière, les conseils, prend le reste.
+const DOT_WIDTH: f32 = 8.0;
+const NAME_WIDTH: f32 = 200.0;
+const WEAR_WIDTH: f32 = 84.0;
+const INTEGRITY_WIDTH: f32 = 70.0;
+const COLUMN_GAP: f32 = 14.0;
 
-/// Repère du menu : la maintenance attend un geste du joueur.
+/// Repère du menu : un composant n'attend plus, ou la maintenance demande un geste au joueur.
 pub fn menu_alert(report: Option<&PilotReport>) -> Option<Level> {
-    let waits = report?.maintenance.steps.iter().any(|s| matches!(s.state, StepState::Player(_)));
-    waits.then_some(Level::Warning)
+    let m = &report?.maintenance;
+    let waits = m.steps.iter().any(|s| matches!(s.state, StepState::Player(_)));
+    match worst(&m.rows) {
+        Grade::Stop => Some(Level::Critical),
+        _ => waits.then_some(Level::Warning),
+    }
+}
+
+/// Pastille du menu : la couleur du composant le plus mal en point, et ce qu'elle veut dire. Rien tant que
+/// l'usure n'est pas lue.
+pub fn menu_state(report: Option<&PilotReport>) -> Option<(Color32, String)> {
+    let rows = &report?.maintenance.rows;
+    let grade = worst(rows);
+    (grade > Grade::Unknown).then(|| (grade_color(grade), verdict(rows).into_iter().map(|(text, _)| text).collect::<Vec<_>>().join("\n")))
+}
+
+fn worst(rows: &[ServiceRow]) -> Grade {
+    rows.iter().map(ServiceRow::grade).max().unwrap_or_default()
+}
+
+/// Vert : rien à faire. Orange : à prévoir. Rouge : sans attendre.
+fn grade_color(grade: Grade) -> Color32 {
+    match grade {
+        Grade::Unknown => theme::MUTED,
+        Grade::Good | Grade::Serviceable => theme::GREEN,
+        Grade::Plan => theme::AMBER,
+        Grade::Stop => theme::RED,
+    }
+}
+
+/// L'état de tous les composants en une ou deux phrases : ceux qui demandent quelque chose, par leur nom.
+fn verdict(rows: &[ServiceRow]) -> Vec<(String, Color32)> {
+    let named = |grade: Grade| {
+        let names: Vec<Text> = rows.iter().filter(|r| r.grade() == grade).map(|r| r.name.clone()).collect();
+        (!names.is_empty()).then(|| names.joined(", ").shown().to_string())
+    };
+    let mut lines = Vec::new();
+    lines.extend(named(Grade::Stop).map(|names| (tr!("À traiter sans attendre : {names}"), theme::RED)));
+    lines.extend(named(Grade::Plan).map(|names| (tr!("Entretien à prévoir : {names}"), theme::AMBER)));
+    if lines.is_empty() {
+        lines.push(match worst(rows) {
+            Grade::Unknown => (tr!("L'usure des composants n'est pas encore lue").into(), theme::MUTED),
+            _ => (tr!("Tous les composants sont en bon état").into(), theme::GREEN),
+        });
+    }
+    lines
 }
 
 pub fn show(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&PilotReport>) {
@@ -30,19 +76,19 @@ pub fn show(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&PilotRep
         ui.spacing_mut().item_spacing.y = 0.0;
         widgets::card(ui, |ui| state_card(ui, settings, report));
         ui.add_space(GAP);
+        let steps = report.map_or(&[][..], |r| &r.maintenance.steps);
+        if !steps.is_empty() {
+            widgets::card(ui, |ui| steady(ui, "etapes_maintenance", |ui| steps_card(ui, steps)));
+            ui.add_space(GAP);
+        }
+        widgets::card(ui, |ui| components_card(ui, report.map(|r| &r.maintenance)));
+        ui.add_space(GAP);
         let zones = widgets::two_columns(ui);
         let left = widgets::column(ui, "maintenance_gauche", zones.left(), |ui| {
-            let steps = report.map_or(&[][..], |r| &r.maintenance.steps);
-            if !steps.is_empty() {
-                widgets::card(ui, |ui| steady(ui, "etapes_maintenance", |ui| steps_card(ui, steps)));
-                ui.add_space(GAP);
-            }
             widgets::card(ui, |ui| options_card(ui, settings, report));
-            ui.add_space(GAP);
-            widgets::card(ui, by_hand_card);
         });
         let right = widgets::column(ui, "maintenance_droite", zones.right(left), |ui| {
-            widgets::card(ui, |ui| components_card(ui, report.map_or(&[][..], |r| &r.maintenance.rows)));
+            widgets::card(ui, by_hand_card);
         });
         zones.finish(ui, left, right);
         ui.add_space(GAP);
@@ -88,6 +134,10 @@ fn state_card(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&PilotR
     };
     let m = &report.maintenance;
     ui.label(theme::title(tr!("Maintenance"), 20.0));
+    for (text, color) in verdict(&m.rows) {
+        paragraph(ui, text, 14.0, color);
+    }
+    ui.add_space(6.0);
     let (text, color) = headline(m);
     paragraph(ui, text, 14.0, color);
     if let Some(why) = &m.notice {
@@ -352,50 +402,169 @@ fn by_hand_card(ui: &mut egui::Ui) {
     }
 }
 
-/// Usure de chaque composant, et ce qui manque pour que le jeu accepte de le réparer.
-fn components_card(ui: &mut egui::Ui, rows: &[ServiceRow]) {
+fn group_name(group: Group) -> String {
+    match group {
+        Group::Core => tr!("Cœur et pressuriseur").into(),
+        Group::Loop(i) => tr!("Circuit {}", i + 1),
+        Group::Condenser => tr!("Condenseur").into(),
+        Group::Boron => tr!("Bore et chimie").into(),
+        Group::Power => tr!("Électricité").into(),
+        Group::Water => tr!("Eau et réservoirs").into(),
+    }
+}
+
+fn dot(ui: &mut egui::Ui, grade: Grade) {
+    let (rect, _) = ui.allocate_exact_size(vec2(DOT_WIDTH, 17.0), Sense::hover());
+    let color = grade_color(grade);
+    if grade == Grade::Unknown {
+        ui.painter().circle_stroke(rect.center(), 3.0, Stroke::new(1.5, color));
+    } else {
+        ui.painter().circle_filled(rect.center(), 3.5, color);
+    }
+}
+
+/// Largeurs des colonnes : nom, usure, intégrité, conseils.
+fn columns(width: f32) -> [f32; 4] {
+    let name = NAME_WIDTH.min(width * 0.26);
+    let rest = width - DOT_WIDTH - name - WEAR_WIDTH - INTEGRITY_WIDTH - 4.0 * COLUMN_GAP;
+    [name, WEAR_WIDTH, INTEGRITY_WIDTH, rest.max(80.0)]
+}
+
+/// Chaque composant : son usure, son intégrité, et à droite ce qu'il faut en faire.
+fn components_card(ui: &mut egui::Ui, m: Option<&MaintenanceReport>) {
     section(ui, tr!("Composants"));
-    if rows.is_empty() {
+    let Some(m) = m.filter(|m| !m.rows.is_empty()) else {
         paragraph(ui, tr!("En attente des premières mesures du jeu…"), 13.0, theme::MUTED);
         return;
-    }
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
+        for (grade, meaning) in
+            [(Grade::Good, tr!("bon état")), (Grade::Plan, tr!("entretien à prévoir")), (Grade::Stop, tr!("sans attendre"))]
+        {
+            dot(ui, grade);
+            ui.label(RichText::new(lang::sentence(meaning)).size(12.5).color(theme::SOFT));
+            ui.add_space(12.0);
+        }
+    });
     paragraph(
         ui,
-        tr!("Usure, puis ce qui manque pour que le jeu accepte la réparation. Il propose l'entretien à partir de {SERVICEABLE_WEAR:.0} % d'usure."),
+        tr!("Les deux repères de chaque barre sont ces seuils. Ils viennent des règles du jeu et changent d'un composant à l'autre. Le jeu \
+             accepte l'entretien au-dessus de {SERVICEABLE_WEAR:.0} % d'usure."),
         12.5,
         theme::MUTED,
     );
+    if let Some((reading, old)) = &m.reading {
+        paragraph(ui, reading.shown(), 12.5, if *old { theme::AMBER } else { theme::SOFT });
+        paragraph(
+            ui,
+            tr!("Elle ne change pas entre deux analyses. Pour la mettre à jour, demande à l'AO une analyse de maintenance préventive."),
+            12.5,
+            theme::MUTED,
+        );
+    }
+    if m.filtered {
+        paragraph(
+            ui,
+            tr!("Sur la tablette du jeu, le rapport d'entretien est filtré : il ne montre que ce qui se répare. Décoche ce filtre pour voir \
+                 l'usure de tous les composants."),
+            12.5,
+            theme::AMBER,
+        );
+    }
+    ui.add_space(4.0);
     let width = ui.available_width();
-    let name_width = NAME_WIDTH.min(width * 0.42);
-    let rest = (width - name_width - WEAR_WIDTH - 2.0 * 12.0).max(80.0);
-    ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
-    for (i, row) in rows.iter().enumerate() {
-        if i > 0 {
-            let left = ui.cursor().left();
-            ui.painter().hline(left..=(left + width), ui.cursor().top(), Stroke::new(1.0, theme::LINE));
+    let widths = columns(width);
+    ui.spacing_mut().item_spacing = vec2(COLUMN_GAP, 0.0);
+    ui.horizontal_top(|ui| {
+        ui.allocate_exact_size(vec2(DOT_WIDTH, 1.0), Sense::hover());
+        for (title, width) in ["", tr!("Usure"), tr!("Intégrité"), tr!("Ce qu'il faut faire")].into_iter().zip(widths) {
+            cell(ui, width, |ui| paragraph(ui, title, 12.0, theme::MUTED));
         }
+    });
+    let mut group = None;
+    for row in &m.rows {
+        if group.replace(row.part.group()) != Some(row.part.group()) {
+            ui.add_space(12.0);
+            ui.label(theme::overline(&group_name(row.part.group())));
+            ui.add_space(3.0);
+        }
+        let left = ui.cursor().left();
+        ui.painter().hline(left..=(left + width), ui.cursor().top(), Stroke::new(1.0, theme::LINE));
         ui.add_space(5.0);
-        ui.horizontal_top(|ui| {
-            let cell = |ui: &mut egui::Ui, width: f32, text: String, color: Color32| {
-                ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(width);
-                    paragraph(ui, text, 13.0, color);
-                });
+        component(ui, row, widths, m.job.is_some());
+        ui.add_space(5.0);
+    }
+}
+
+fn cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        add(ui);
+    });
+}
+
+/// Une ligne du tableau.
+fn component(ui: &mut egui::Ui, row: &ServiceRow, [name, wear, integrity, rest]: [f32; 4], in_maintenance: bool) {
+    let grade = row.grade();
+    // Un chiffre ne prend une couleur que s'il demande quelque chose.
+    let ink = |grade: Grade| match grade {
+        Grade::Plan | Grade::Stop => grade_color(grade),
+        Grade::Serviceable => theme::IVORY,
+        _ => theme::SOFT,
+    };
+    let read = row.wear.unwrap_or_default();
+    ui.horizontal_top(|ui| {
+        dot(ui, grade);
+        cell(ui, name, |ui| paragraph(ui, row.name.shown(), 13.0, theme::TEXT));
+        cell(ui, wear, |ui| {
+            let Some(x) = read.wear else {
+                paragraph(ui, "—", 13.0, theme::MUTED);
+                return;
             };
-            let wear = row.wear.and_then(|w| w.wear);
-            let wear_color = match wear {
-                Some(x) if x >= WORN => theme::AMBER,
-                Some(x) if x >= SERVICEABLE_WEAR => theme::IVORY,
-                _ => theme::MUTED,
-            };
-            cell(ui, name_width, row.name.shown().to_string(), theme::TEXT);
-            cell(ui, WEAR_WIDTH, wear.map_or("—".into(), |x| format!("{} %", number(Some(x), 0))), wear_color);
-            match &row.missing {
-                Some(why) => cell(ui, rest, why.shown().to_string(), theme::SOFT),
-                None => cell(ui, rest, tr!("prêt").to_string(), theme::GREEN),
-            }
+            let about = if row.estimated { "≈ " } else { "" };
+            ui.label(RichText::new(format!("{about}{} %", number(Some(x), 0))).family(theme::medium()).size(13.5).color(ink(row.wear_grade)));
+            wear_bar(ui, x, row.part.wear_limits(), row.wear_grade);
         });
-        ui.add_space(5.0);
+        cell(ui, integrity, |ui| match read.integrity {
+            Some(x) => paragraph(ui, format!("{} %", number(Some(x), 0)), 13.0, ink(row.integrity_grade)),
+            None => paragraph(ui, "—", 13.0, theme::MUTED),
+        });
+        cell(ui, rest, |ui| {
+            steady(ui, ("composant", row.part), |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let color = if grade >= Grade::Plan { grade_color(grade) } else { theme::TEXT };
+                paragraph(ui, lang::sentence(row.advice.shown()), 13.0, color);
+                if !row.details.is_empty() {
+                    paragraph(ui, lang::sentence(row.details.joined(" · ").shown()), 12.5, theme::SOFT);
+                }
+                if let Some(note) = &row.note {
+                    paragraph(ui, tr!("Le jeu signale : {note}"), 12.5, theme::SOFT);
+                }
+                if row.to_service || in_maintenance {
+                    match &row.missing {
+                        Some(why) => paragraph(ui, tr!("Pour réparer : {}", why.shown()), 12.5, theme::MUTED),
+                        None => paragraph(ui, tr!("Prêt : le jeu accepte la réparation"), 12.5, theme::GREEN),
+                    }
+                }
+            });
+        });
+    });
+}
+
+/// L'usure sur une barre, avec les deux seuils du composant.
+fn wear_bar(ui: &mut egui::Ui, wear: f64, limits: [f64; 2], grade: Grade) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
+    // Les barres de contrôle se changent bien avant 10 % d'usure : une échelle à leur mesure.
+    let full = if limits[1] < 10.0 { 1.25 * limits[1] } else { 100.0 };
+    let at = |x: f64| track.left() + track.width() * (x / full).clamp(0.0, 1.0) as f32;
+    let fill = if grade >= Grade::Plan { grade_color(grade) } else { theme::SOFT };
+    ui.painter().rect_filled(track, 2.0, theme::TRACK);
+    ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(at(wear), track.bottom())), 2.0, fill);
+    for (limit, color) in limits.into_iter().zip([theme::AMBER, theme::RED]) {
+        ui.painter().vline(at(limit), rect.y_range(), Stroke::new(1.5, color));
     }
 }
 
@@ -457,7 +626,7 @@ mod tests {
                         width(format!("état {n}"), &mut |ui| state_card(ui, &mut settings, Some(report)));
                         width(format!("étapes {n}"), &mut |ui| steps_card(ui, &report.maintenance.steps));
                         width(format!("options {n}"), &mut |ui| options_card(ui, &mut settings, Some(report)));
-                        width(format!("composants {n}"), &mut |ui| components_card(ui, &report.maintenance.rows));
+                        width(format!("composants {n}"), &mut |ui| components_card(ui, Some(&report.maintenance)));
                     }
                     for target in [MaintenanceTarget::Plant, MaintenanceTarget::Loop(2)] {
                         width(format!("confirmation {target:?}"), &mut |ui| {

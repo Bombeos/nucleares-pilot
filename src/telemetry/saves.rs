@@ -56,7 +56,7 @@ impl SaveFolder {
             found.insert(path, known);
         }
         self.read = found;
-        self.read.values().filter_map(|(_, _, note)| *note).collect()
+        self.read.values().filter_map(|(_, _, note)| note.clone()).collect()
     }
 }
 

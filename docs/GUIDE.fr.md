@@ -152,10 +152,11 @@ main dans le vrai jeu.
 
 ## L'écran
 
-- **Menu à gauche** : la vue d'ensemble, une page par élément de la centrale, puis Maintenance (voir
-  « Mode maintenance » plus bas), Commandes (les dernières commandes calculées), Variables (tout ce que le jeu donne) et Réglages (langue, mises à jour, adresse du jeu,
+- **Menu à gauche** : la vue d'ensemble, une page par élément de la centrale et la Maintenance (voir
+  « État des composants » plus bas), puis Commandes (les dernières commandes calculées), Variables (tout ce que le jeu donne) et Réglages (langue, mises à jour, adresse du jeu,
   composants améliorés, journal complet, format des commandes). Le point vert ou orange à droite
-  d'un nom : l'élément est en AUTO ou en ESSAI ; un triangle : il a une alerte. Fenêtre étroite
+  d'un nom : l'élément est en AUTO ou en ESSAI ; un triangle : il a une alerte. Le point de la Maintenance
+  suit l'usure : vert, tout va bien ; orange, un entretien est à prévoir ; rouge, il ne peut plus attendre. Fenêtre étroite
   (moins de 1 120 px) : le menu ne garde que ses pictogrammes, le nom s'affiche au survol.
 - **Vue d'ensemble** : production et demande avec leur courbe des 10 dernières minutes (valeurs au
   survol), quatre cadrans (cœur, barres, pressuriseur, vide du condenseur), les alertes, et une carte
@@ -323,6 +324,37 @@ les réglages ; Lent par défaut). Le profil se change à tout moment, même pen
   l'arrêt (le bore ne déplace pas la position d'allumage, il change seulement la chaleur par % de
   barres) et toute la conduite une fois en puissance (maintien, bore dans sa plage, mise à l'arrêt).
 
+### État des composants
+
+La page **« Maintenance »** du menu montre chaque composant de la centrale : son usure, son intégrité, et à droite ce
+qu'il faut en faire, pourquoi, combien de temps il reste, ce que le jeu signale sur lui, et ce qui manque encore pour
+que le jeu accepte sa réparation. Le chiffre change de couleur aux seuils marqués sur sa barre :
+
+| Composant | Orange : à prévoir | Rouge : sans attendre | Au-dessus du seuil rouge, dans le jeu |
+|---|---|---|---|
+| Pompes primaires, pompe de circulation | 50 % d'usure | 70 % | une panne peut les arrêter à tout moment |
+| Chauffage du pressuriseur | 50 % | 70 % | il s'abîme en continu : détruit en ≈ 167 h de jeu |
+| Pompe à vide | 30 % | 50 % | elle s'abîme en continu : détruite en ≈ 83 h de jeu |
+| Éjecteurs | 30 % | 50 % | ils s'abîment en continu : détruits en ≈ 17 h de jeu |
+| Colonne d'ions | 80 % | 95 % | sa résine est pleine, le bore n'est plus filtré |
+| Barres de contrôle | 2,4 % | 3,8 % | à fond, elles n'éteignent plus une cellule neuve |
+| Tous les autres | 50 % | 90 % | l'usure abîme leur intégrité |
+| Intégrité (tous) | sous 90 % | sous 50 % | fuites, moins de débit ou de puissance |
+| Intégrité du cœur | sous 98 % | sous 95 % | il laisse sortir sa radioactivité |
+
+- **Ce sont des conseils** : le pilote dit s'il faut arrêter toute la centrale, un seul circuit, ou rien du tout, et
+  affiche une alerte pour chaque composant en rouge. Il n'arrête jamais la centrale de lui-même pour une usure.
+- **L'usure date de la dernière analyse** : le jeu ne la mesure que pendant une « analyse de maintenance préventive »,
+  que tu demandes à l'AO. Entre deux analyses, les chiffres ne bougent pas. La page dit de quand ils datent, et le signale en
+  orange au bout d'un jour de jeu.
+- **Le temps restant** (« ≈ 8 h de jeu avant 50 % d'usure ») est mesuré d'une analyse à l'autre : il apparaît à partir de
+  la deuxième que le pilote connaît.
+- **Barres de contrôle** : le jeu ne donne leur usure nulle part, le pilote la lit dans la sauvegarde de la partie en
+  cours, sur ce PC. Elles perdent ≈ 0,6 % par jour de marche et ne se réparent pas : elles se changent.
+- **Filtre de la tablette** : si « seulement les dangers » est coché dans le rapport de maintenance du jeu, le pilote ne
+  reçoit que les composants à réparer. La page le dit.
+- Le jeu accepte l'entretien au-dessus de 10 % d'usure.
+
 ### Mode maintenance
 
 Le jeu ne laisse réparer ou remplacer un composant que dans un état précis : cœur froid, pompe arrêtée,
@@ -344,8 +376,6 @@ qui va se passer, et les éléments concernés passent en AUTO.
   centrale), si aucun autre circuit ne refroidit le cœur, ou s'il n'est pas construit. La page dit pourquoi.
 - **Chaque étape est affichée**, avec les gestes qui t'attendent (en orange, et en alerte sur toutes les pages).
   Un élément remis sur OFF n'est plus commandé : son étape te revient.
-- **Tableau des composants** : l'usure de chacun, et ce qui manque encore pour que le jeu accepte sa réparation.
-  Le jeu propose l'entretien à partir de 10 % d'usure.
 - **Trois options**, toutes désactivées par défaut car le jeu ne les exige pas : faire tomber la pression du
   circuit primaire, vider les générateurs de vapeur, remonter le combustible. À choisir avant l'étape 2 ; la
   première et la troisième ne servent que pour toute la centrale.
@@ -1070,7 +1100,8 @@ seulement quand le contenu du code a changé ou qu'une version plus récente est
 chaque heure même si le pilote est relancé, téléchargement abîmé refusé, mode maintenance : centrale entière depuis la pleine puissance jusqu'à l'état exigé pour réparer puis
 remise en service, rien d'arrêté avant que le cœur soit froid, ce qui est arrêté gardé à l'arrêt, un circuit retiré
 pendant que les autres produisent, dernière turbine jamais retirée, trois options, élément sur OFF laissé au joueur,
-reprise après une mise à jour ou une fermeture du programme…). La taille du journal sur une heure de faux jeu se mesure à part :
+reprise après une mise à jour ou une fermeture du programme, état des composants : couleurs et conseils aux seuils du jeu,
+rapport lu dans les sept langues du jeu et dans tous les ordres, âge du rapport, temps restant, usure des barres…). La taille du journal sur une heure de faux jeu se mesure à part :
 
 ```powershell
 cargo test --release -- --ignored --nocapture taille_du_journal
@@ -1097,7 +1128,7 @@ src/
     phase.rs           phase de conduite (arrêt, démarrage, puissance, baisse)
     capacity.rs        capacité de la centrale déduite du jeu (alternateurs, transformateurs, circuits, bancs)
     inventory.rs       capacité de chaque transformateur, banc et alternateur, lue dans l'inventaire du jeu
-    savegame.rs        événement « Demande totale » lu dans la sauvegarde de la partie en cours
+    savegame.rs        événement « Demande totale », usure des barres et date du rapport, lus dans la sauvegarde
     outbox.rs          commandes à envoyer (sans submerger le jeu, avec relecture)
     safety.rs          sécurités anti-SCRAM
     reactor.rs         cœur (démarrage, production, mise à l'arrêt) et bore (par phases)
@@ -1113,7 +1144,8 @@ src/
     handover.rs        passage de relais au pilote relancé par une mise à jour (modes, ordre au cœur)
     grid.rs            transformateur et bancs de résistances (réarmement, capacité, charge estimée)
     maintenance.rs     mode maintenance : arrêt dans l'ordre, maintien, remise en service
-    wear.rs            usure des composants, lue dans le rapport d'entretien du jeu
+    wear.rs            usure des composants, lue dans le rapport de maintenance du jeu
+    condition.rs       état des composants : seuils, conseils, temps restant
     components.rs      composants améliorés : mesure de l'effet réel, facteurs, data/composants.json
   sim/                 faux jeu (modèle simplifié + serveur HTTP) et tests en boucle fermée
   bin/faux_jeu.rs      programme du faux jeu
@@ -1122,7 +1154,7 @@ src/
     overview.rs        vue d'ensemble : production, cadrans, alertes, cartes des éléments
     element_view.rs    page d'un élément : alertes, mesures, réglages
     cells_view.rs      carte des 9 cellules de combustible, sur la page du cœur
-    maintenance_view.rs  page Maintenance : boutons, étapes, options, usure des composants
+    maintenance_view.rs  page Maintenance : boutons, étapes, état des composants, options
     pilot_view.rs      consignes, réglages avancés, outils, page Commandes
     trend.rs           courbe de production des 10 dernières minutes
     widgets.rs         briques : carte, cadran, jauge, interrupteur OFF / ESSAI / AUTO

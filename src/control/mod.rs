@@ -18,6 +18,7 @@
 //! - [`inventory`] : puissance des transformateurs, bancs et alternateurs, lue dans l'inventaire du jeu ;
 //! - [`savegame`] : événement « Demande totale », lu dans la sauvegarde de la partie en cours ;
 //! - [`wear`]      : usure des composants, lue dans le rapport d'entretien du jeu ;
+//! - [`condition`] : ce que cette usure annonce, quand s'en occuper et ce qu'il faut arrêter pour cela ;
 //! - [`handover`]  : passage de relais au pilote relancé par une mise à jour (modes, ordre au cœur en cours).
 //!
 //! [`Pilot::step`] est appelé à chaque lecture du jeu, dans le thread de télémétrie (jamais dans
@@ -30,6 +31,7 @@ pub mod capacity;
 pub mod cells;
 pub mod components;
 pub mod condenser;
+pub mod condition;
 pub mod core_model;
 pub mod gauges;
 pub mod grid;

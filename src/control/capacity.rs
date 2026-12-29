@@ -29,6 +29,7 @@ use super::inventory::{Inventory, TRANSFORMERS, Unit};
 use super::plant::{BANKS, LOOPS, Plant};
 use super::settings::{GridSettings, Settings};
 use super::show;
+use super::wear::Part;
 
 /// Puissance max d'un alternateur du jeu de base, sans amélioration (MW) : c'est pour elle que les
 /// réglages en MW du pilote ont été faits.
@@ -265,7 +266,7 @@ impl CapacityTracker {
         let banks_nominal_mw = inventory
             .filter(|inventory| inventory.banks.iter().any(Option::is_some))
             .map(|inventory| inventory.banks.iter().flatten().filter(|bank| bank.usable).map(|bank| bank.mw).sum());
-        let integrity = p.valves.wear.as_ref().map_or([None; TRANSFORMERS], |wear| wear.transformers.map(|t| t.integrity));
+        let integrity = std::array::from_fn(|i| p.valves.wear.as_ref()?.get(Part::Transformer(i))?.integrity);
         let transformers = Some(TransformerBank::new(inventory, integrity, &settings.grid));
         self.capacity = PlantCapacity {
             installed_mw,

@@ -15,10 +15,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::condition::{ConditionTracker, Grade, ServiceRow};
 use super::outbox::ValveAction;
 use super::plant::{BANKS, FUEL_BAYS, LOOP_STEAM_BAR, LOOPS, Plant};
 use super::settings::{MaintenanceTarget, Mode, Settings, Subsystem};
-use super::wear::{Wear, WearReport};
 use super::{CoreProgram, Ctx, DriftWatch, Level, condenser, grid, primary, reactor, secondary, turbine};
 use crate::lang::{Joined, Text, text};
 use crate::pid::ramp;
@@ -33,7 +33,7 @@ const SHUT: f64 = 1.0;
 /// Une pompe sous cette vitesse est arrêtée (%).
 const PUMP_STILL: f64 = 0.1;
 /// Vitesse maximale (tr/min) d'un alternateur que le jeu laisse réparer.
-const ALTERNATOR_RPM: f64 = 10.0;
+pub(super) const ALTERNATOR_RPM: f64 = 10.0;
 /// Rampe de la pompe primaire d'un circuit retiré ou remis en service, les autres en marche (%/s) :
 /// lente, pour que le cœur suive.
 const LOOP_PUMP_RAMP: f64 = 0.5;
@@ -135,22 +135,18 @@ pub struct Step {
     pub state: StepState,
 }
 
-/// Un composant dans le tableau d'entretien.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ServiceRow {
-    pub name: Text,
-    pub wear: Option<Wear>,
-    /// Ce qui manque pour que le jeu accepte de le réparer ; `None` : il est prêt.
-    pub missing: Option<Text>,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct MaintenanceReport {
     pub job: Option<Job>,
     pub steps: Vec<Step>,
     /// Toutes les étapes sont faites : le joueur peut réparer.
     pub ready: bool,
+    /// État de chaque composant (voir [`super::condition`]).
     pub rows: Vec<ServiceRow>,
+    /// Le rapport du jeu ne montre que ce qui se répare : filtre « seulement les dangers » de la tablette.
+    pub filtered: bool,
+    /// De quand date l'usure, et si elle est trop vieille pour s'y fier.
+    pub reading: Option<(Text, bool)>,
     /// Pourquoi la dernière demande est refusée.
     pub notice: Option<Text>,
     /// Ce qui empêche de mettre chaque circuit en maintenance ; `None` : possible.
@@ -174,6 +170,20 @@ fn core_ready(p: &Plant) -> bool {
         && p.core_temp.is_some_and(|t| t <= cold_limit(p))
 }
 
+/// Ce qui manque pour que le jeu accepte de réparer ce qui demande un cœur à l'arrêt.
+pub(super) fn core_missing(p: &Plant) -> Option<Text> {
+    let limit = cold_limit(p);
+    if p.service.core_lit == Some(true) || p.rods_extraction.is_some_and(|x| x > RODS_IN) {
+        Some(text!("mets le cœur à l'arrêt"))
+    } else if let Some(temp) = p.core_temp.filter(|t| *t > limit) {
+        Some(text!("cœur à {temp:.0} °C, il faut {limit:.0} °C au plus"))
+    } else if p.service.mode_shutdown == Some(false) {
+        Some(text!("mets le cœur en mode SHUTDOWN"))
+    } else {
+        None
+    }
+}
+
 fn valve_shut(p: &Plant, name: &str) -> Option<bool> {
     p.valves.get(name).map(|v| v.closed == Some(true) || v.position <= 0.5)
 }
@@ -188,10 +198,10 @@ fn shut(opening: Option<f64>) -> bool {
 fn stopped(running: bool, speed: Option<f64>) -> bool {
     !running && speed.is_none_or(|x| x <= PUMP_STILL) || speed.is_some_and(|x| x <= PUMP_STILL)
 }
-fn primary_off(p: &Plant, i: usize) -> bool {
+pub(super) fn primary_off(p: &Plant, i: usize) -> bool {
     stopped(p.primary[i].running(), p.primary[i].speed)
 }
-fn sg_pump_off(p: &Plant, i: usize) -> bool {
+pub(super) fn sg_pump_off(p: &Plant, i: usize) -> bool {
     stopped(p.loops[i].pump_running(), p.loops[i].pump_speed)
 }
 
@@ -201,7 +211,7 @@ fn others_coupled(p: &Plant, i: usize) -> bool {
 }
 
 /// Ce qui empêche de retirer le circuit `i` ; `None` : possible.
-fn loop_refusal(p: &Plant, i: usize) -> Option<Text> {
+pub(super) fn loop_refusal(p: &Plant, i: usize) -> Option<Text> {
     let l = &p.loops[i];
     if !l.installed {
         return Some(text!("ce circuit n'est pas construit"));
@@ -221,7 +231,7 @@ fn left_over(p: &Plant) -> bool {
     p.service.mode_shutdown == Some(true) && (0..LOOPS).any(|i| p.loops[i].installed && sg_isolated(p, i) == Some(true))
 }
 
-fn sg_isolated(p: &Plant, i: usize) -> Option<bool> {
+pub(super) fn sg_isolated(p: &Plant, i: usize) -> Option<bool> {
     Some(valve_shut(p, &feed_valve(i))? && valve_shut(p, &core_outlet_valve(i))?)
 }
 
@@ -286,6 +296,7 @@ pub struct Maintenance {
     venting: bool,
     /// Horloge du jeu (min) à la dernière production.
     last_energy: Option<f64>,
+    conditions: ConditionTracker,
     report: MaintenanceReport,
 }
 
@@ -427,10 +438,18 @@ impl Maintenance {
                 ),
             );
         }
+        let rows = self.conditions.rows(p, ctx.core, self.job.as_ref());
+        // Conseil au joueur : le pilote n'arrête rien de lui-même pour une usure.
+        // Pendant une maintenance, ce qui est prêt à être réparé n'a plus besoin d'alerte.
+        for row in rows.iter().filter(|row| row.grade() == Grade::Stop && (row.missing.is_some() || self.job.is_none())) {
+            ctx.alert(Level::Warning, row.part.subsystem(), row.warning());
+        }
         self.report = MaintenanceReport {
             steps,
             ready,
-            rows: service_rows(p),
+            rows,
+            filtered: p.valves.wear.as_ref().is_some_and(|w| w.filtered),
+            reading: self.conditions.reading(),
             notice: self.notice.as_ref().map(|(why, _)| why.clone()),
             loops: std::array::from_fn(|i| loop_refusal(p, i)),
             leftover: self.job.is_none() && left_over(p),
@@ -910,90 +929,4 @@ fn drain(run: &mut Run, job: &mut Job, loops: &[usize]) {
         }
         StepState::Doing(text!("niveau {}", super::show(Some(lowest), 0, "%")))
     });
-}
-
-/// Ce que le jeu exige pour réparer chaque composant, et ce qui manque encore.
-fn service_rows(p: &Plant) -> Vec<ServiceRow> {
-    let wear = p.valves.wear.as_ref();
-    let mut rows = Vec::new();
-    let mut row = |name: Text, built: Option<bool>, read: fn(&WearReport, usize) -> Wear, i: usize, missing: Option<Text>| {
-        let wear = wear.map(|w| read(w, i)).filter(Wear::present);
-        if wear.is_some() || built == Some(true) {
-            rows.push(ServiceRow { name, wear, missing });
-        }
-    };
-    let limit = cold_limit(p);
-    let core = if p.service.core_lit == Some(true) || p.rods_extraction.is_some_and(|x| x > RODS_IN) {
-        Some(text!("mets le cœur à l'arrêt"))
-    } else if let Some(temp) = p.core_temp.filter(|t| *t > limit) {
-        Some(text!("cœur à {temp:.0} °C, il faut {limit:.0} °C au plus"))
-    } else if p.service.mode_shutdown == Some(false) {
-        Some(text!("mets le cœur en mode SHUTDOWN"))
-    } else {
-        None
-    };
-    let running = |on: bool| on.then(|| text!("arrête-la"));
-    let pump_on = |status: Option<i64>| status.is_some_and(super::plant::pump_running);
-
-    row(text!("Cœur"), Some(true), |w, _| w.core, 0, core.clone());
-    row(text!("Barres de contrôle"), Some(true), |w, _| w.rods, 0, core.clone());
-    row(text!("Pressuriseur"), Some(true), |w, _| w.pressurizer, 0, core.clone());
-    row(
-        text!("Chauffage du pressuriseur"),
-        None,
-        |w, _| w.heaters,
-        0,
-        (p.service.heaters_on == Some(true)).then(|| text!("coupe-le sur place (chauffage et thermostat)")),
-    );
-    row(text!("Pompe d'injection de bore"), None, |w, _| w.dosing_pump, 0, running(pump_on(p.dosing_pump_status)));
-    row(text!("Pompe de filtration du bore"), None, |w, _| w.filter_pump, 0, running(pump_on(p.filter_pump_status)));
-    for i in 0..LOOPS {
-        let (l, n) = (&p.loops[i], i + 1);
-        row(text!("Pompe primaire {n}"), Some(p.primary[i].installed), |w, i| w.primary_pumps[i], i, running(!primary_off(p, i)));
-        let valves = match sg_isolated(p, i) {
-            Some(true) => None,
-            Some(false) => Some(text!("ferme ses vannes d'eau et de sortie du cœur")),
-            None => Some(text!("état de ses vannes illisible")),
-        };
-        row(text!("GV {n}"), Some(l.installed), |w, i| w.steam_gens[i], i, valves);
-        row(text!("Pompe du GV {n}"), Some(l.installed), |w, i| w.secondary_pumps[i], i, running(!sg_pump_off(p, i)));
-        // Le rapport donne une usure même à l'alternateur d'une turbine pas encore construite.
-        if !l.turbine_installed && !wear.is_some_and(|w| w.turbines[i].present()) {
-            continue;
-        }
-        row(text!("Turbine {n}"), Some(l.turbine_installed), |w, i| w.turbines[i], i, running(l.torque.is_some_and(|t| t > 0.0)));
-        let spinning = l.rpm.filter(|r| *r > ALTERNATOR_RPM);
-        row(
-            text!("Alternateur {n}"),
-            Some(l.turbine_installed),
-            |w, i| w.alternators[i],
-            i,
-            spinning.map(|rpm| text!("tourne encore à {rpm:.0} tr/min, il faut {ALTERNATOR_RPM:.0} au plus")),
-        );
-    }
-    let c = &p.condenser;
-    row(text!("Condenseur"), Some(true), |w, _| w.condenser, 0, core.clone());
-    row(text!("Pompe de circulation"), Some(true), |w, _| w.circulation_pump, 0, running(c.circ_active.or(c.circ_switch) == Some(true)));
-    row(text!("Pompe à vide"), None, |w, _| w.vacuum_pump, 0, running(c.vacuum_pump_active == Some(true)));
-    row(text!("Éjecteurs"), None, |w, _| w.ejector, 0, core);
-    row(text!("Pompe d'appoint"), None, |w, _| w.makeup_pump, 0, running(c.makeup_active.or(c.makeup_switch) == Some(true)));
-    for i in 0..BANKS {
-        let bank = p.valves.resistor_banks.map(|b| b[i]);
-        let connected = bank.is_some_and(|b| b.connected());
-        row(
-            text!("Banc de résistances {}", i + 1),
-            Some(bank.is_some_and(|b| b.present())),
-            |w, i| w.banks[i],
-            i,
-            connected.then(|| text!("débranche-le : danger de mort sous tension")),
-        );
-    }
-    for (i, running) in p.service.diesels_running.iter().enumerate() {
-        let on = *running == Some(true);
-        row(text!("Groupe diesel {}", i + 1), None, |w, i| w.diesels[i], i, on.then(|| text!("arrête-le sur place")));
-    }
-    for i in 0..3 {
-        row(text!("Transformateur {}", i + 1), None, |w, i| w.transformers[i], i, Some(text!("débranche-le sur place avant")));
-    }
-    rows
 }

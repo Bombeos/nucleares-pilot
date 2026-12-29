@@ -141,10 +141,11 @@ do by hand in the real game.
 
 ## The screen
 
-- **Menu on the left**: the overview, one page per plant system, then Maintenance (see "Maintenance mode"
-  below), Commands (the latest commands worked out), Variables (everything the game provides) and Settings (language, updates, game address, upgraded components, full
+- **Menu on the left**: the overview, one page per plant system and Maintenance (see "Component condition"
+  below), then Commands (the latest commands worked out), Variables (everything the game provides) and Settings (language, updates, game address, upgraded components, full
   log, command format). The green or orange dot to the right of a name means the system is in AUTO or in TEST; a
-  triangle means it has an alert. In a narrow window (under 1,120 px), the menu only keeps its icons and the
+  triangle means it has an alert. The dot of Maintenance follows the wear: green, all is well; orange, maintenance is to
+  be planned; red, it cannot wait any longer. In a narrow window (under 1,120 px), the menu only keeps its icons and the
   name appears on hover.
 - **Overview**: output and demand with their curve over the last 10 minutes (values on hover), four dials
   (core, rods, pressurizer, condenser vacuum), the alerts, and one card per system with its three most useful
@@ -301,6 +302,37 @@ default). You can change the profile at any time, even during a heat-up.
   ignition position, it only changes the heat per % of rod travel) and everything once at power (hold, boron in
   its range, shutdown).
 
+### Component condition
+
+The **"Maintenance"** page of the menu shows every component of the plant: its wear, its integrity, and on the right what
+to do about it, why, how long is left, what the game reports about it, and what is still missing for the game to accept
+its repair. The figure changes color at the limits marked on its bar:
+
+| Component | Orange: plan it | Red: do not wait | Above the red limit, in the game |
+|---|---|---|---|
+| Primary pumps, circulation pump | 50% wear | 70% | a breakdown can stop them at any time |
+| Pressurizer heaters | 50% | 70% | they get damaged continuously: destroyed in ≈ 167 h of game time |
+| Vacuum pump | 30% | 50% | it gets damaged continuously: destroyed in ≈ 83 h of game time |
+| Ejectors | 30% | 50% | they get damaged continuously: destroyed in ≈ 17 h of game time |
+| Ion column | 80% | 95% | its resin is full, boron is no longer filtered |
+| Control rods | 2.4% | 3.8% | fully in, they no longer put out a new cell |
+| All the others | 50% | 90% | wear damages their integrity |
+| Integrity (all) | under 90% | under 50% | leaks, less flow or less power |
+| Integrity of the core | under 98% | under 95% | it lets its radioactivity out |
+
+- **This is advice**: the pilot says whether to stop the whole plant, a single loop, or nothing at all, and shows an alert
+  for every component in red. It never shuts the plant down by itself because of wear.
+- **The wear dates from the last analysis**: the game only measures it during a "Preventive Maintenance Analysis", which
+  you ask AO for. Between two analyses the figures do not move. The page says when they were taken, in orange once
+  they are a game day old.
+- **The time left** ("≈ 8 h of game time before 50% wear") is measured from one analysis to the next: it shows up from the
+  second one the pilot knows of.
+- **Control rods**: the game does not give their wear anywhere, so the pilot reads it in the save of the current game, on
+  this PC. They lose ≈ 0.6% per day of operation and cannot be repaired, only replaced.
+- **Tablet filter**: when the maintenance report of the game is set to show dangers only, the pilot only receives the
+  components to repair. The page says so.
+- The game accepts maintenance above 10% wear.
+
 ### Maintenance mode
 
 The game only lets you repair or replace a component in a precise state: cold core, stopped pump, closed valves… and the
@@ -321,8 +353,6 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
   cooling the core, or if it is not built. The page says why.
 - **Every step is shown**, with what is waiting for you (in orange, and as an alert on every page). A system put back to
   OFF is no longer commanded: its step is yours.
-- **Component table**: the wear of each one, and what is still missing for the game to accept its repair. The game offers
-  maintenance from 10% wear.
 - **Three options**, all off by default because the game does not require them: lower the pressure of the primary
   circuit, drain the steam generators, raise the fuel. Choose them before step 2; the first and the third are only used
   for the whole plant.
@@ -977,6 +1007,8 @@ cargo test --release
 - **Maintenance mode**: whole plant from full power to the state required for repairs then back into service, nothing
   stopped before the core is cold, what is stopped kept stopped, one loop taken out while the others produce, last turbine
   never taken out, three options, system on OFF left to the player, resumed after an update or after the program was closed.
+- **Component condition**: colors and advice at the limits of the game, report read in the seven languages of the game and
+  in any order, age of the report, time left, wear of the control rods.
 - **Program**: TEST mode sends nothing, smooth change from TEST to AUTO, PID that reaches its limit, same behavior at ×1
   and ×3, everything frozen while paused, full reading loop, log read back identically, limited disk space and slow disk,
   screen areas without overlap from 520 to 2,600 px wide, missing or absurd values shown without crashing, readable text on
@@ -1010,7 +1042,7 @@ src/
     phase.rs           operating phase (shutdown, start-up, power, reduction)
     capacity.rs        plant capacity worked out from the game (generators, transformers, loops, banks)
     inventory.rs       capacity of each transformer, bank and generator, read in the inventory of the game
-    savegame.rs        "Total demand" event read in the save of the current game
+    savegame.rs        "Total demand" event, rod wear and date of the report, read in the save of the game
     outbox.rs          commands to send (without flooding the game, with read-back)
     safety.rs          anti-SCRAM safety
     reactor.rs         core (start-up, production, shutdown) and boron (by phase)
@@ -1027,6 +1059,7 @@ src/
     grid.rs            transformer and resistor banks (re-arming, capacity, estimated load)
     maintenance.rs     maintenance mode: ordered shutdown, holding, return to service
     wear.rs            component wear, read from the game's maintenance report
+    condition.rs       component condition: limits, advice, time left
     components.rs      upgraded components: measuring the real effect, factors, data/composants.json
   sim/                 mock game (simplified model + HTTP server) and closed-loop tests
   bin/faux_jeu.rs      the mock game program
@@ -1035,7 +1068,7 @@ src/
     overview.rs        overview: production, dials, alerts, system cards
     element_view.rs    system page: alerts, readings, settings
     cells_view.rs      map of the 9 fuel cells, on the core page
-    maintenance_view.rs  Maintenance page: buttons, steps, options, component wear
+    maintenance_view.rs  Maintenance page: buttons, steps, component condition, options
     pilot_view.rs      setpoints, advanced settings, tools, Commands page
     trend.rs           output curve over the last 10 minutes
     widgets.rs         building blocks: card, dial, gauge, OFF / TEST / AUTO switch
