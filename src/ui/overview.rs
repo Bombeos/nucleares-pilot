@@ -372,7 +372,7 @@ fn instruments(ui: &mut egui::Ui, rect: Rect, settings: &Settings, report: Optio
     let range = temperature_range(settings);
     let temp_color = match k.core_temp {
         Some(t) if t >= s.alarm_temp => theme::RED,
-        Some(t) if t >= settings.rods.target_temp + settings.rods.drift_alert => theme::AMBER,
+        Some(t) if t >= k.core_temp_due + settings.rods.drift_alert => theme::AMBER,
         _ => theme::GOLD,
     };
     let temperature = Dial {
@@ -382,12 +382,12 @@ fn instruments(ui: &mut egui::Ui, rect: Rect, settings: &Settings, report: Optio
         decimals: 2,
         unit: "°C",
         note: match k.core_program {
-            _ if k.holds_temp() => tr!("visée {:.0} °C", settings.rods.target_temp),
+            _ if k.holds_temp() => tr!("visée {:.0} °C", k.core_temp_target),
             Some(CoreProgram::Stop | CoreProgram::Cooldown) => tr!("vers {:.0} °C", k.core_cold_temp),
             _ => tr!("à l'arrêt").to_string(),
         },
         range,
-        target: k.holds_temp().then_some(settings.rods.target_temp),
+        target: k.holds_temp().then_some(k.core_temp_target),
         zones: vec![(s.scram_temp, range.1, theme::RED), (s.alarm_temp, s.scram_temp, theme::AMBER)],
         color: temp_color,
         hint: tr!("Repère champagne : température visée. Graduations orange : alarme ; rouges : SCRAM. Ces seuils se règlent sur la page du cœur."),

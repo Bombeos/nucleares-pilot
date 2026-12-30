@@ -33,6 +33,7 @@ pub mod components;
 pub mod condenser;
 pub mod condition;
 pub mod core_model;
+pub mod core_target;
 pub mod gauges;
 pub mod grid;
 pub mod handover;
@@ -61,6 +62,7 @@ pub use capacity::PlantCapacity;
 pub use cells::CellGauge;
 pub use components::{ComponentBook, ComponentRow, ComponentsReport, Factors};
 pub use core_model::{CoreModel, CoreView};
+pub use core_target::CoreTarget;
 pub use gauges::{Gauges, LoopGauge, PumpGauge};
 pub use grid::GridGauge;
 pub use handover::Handover;
@@ -166,7 +168,10 @@ pub struct KeyValues {
     /// Événement peut-être déjà en cours, pas encore vérifié (démarrage du pilote, partie rechargée).
     pub total_demand_check: Option<TotalDemandCheck>,
     pub core_temp: Option<f64>,
+    /// Température visée : celle du joueur, ou celle que le pilote a choisie ([`core_target`]).
     pub core_temp_target: f64,
+    /// Température que le cœur doit avoir en ce moment, en allant vers la précédente.
+    pub core_temp_due: f64,
     pub pressurizer_pressure: Option<f64>,
     pub pressurizer_operative: Option<f64>,
     pub boron_ppm: Option<f64>,
@@ -263,6 +268,8 @@ pub struct Ctx<'a> {
     pub factors: Factors,
     /// Modèle du cœur appris, à la chimie du moment.
     pub core: &'a CoreView,
+    /// Température du cœur visée ([`core_target`]).
+    pub core_target: &'a CoreTarget,
     /// Capacité de la centrale lue dans le jeu (alternateurs, circuits, bancs) : base des réglages en MW.
     pub capacity: &'a PlantCapacity,
     /// Cœur à refroidir au plus vite après un arrêt ([`reactor::RodsLoop::cooling`]) : pompes,
@@ -465,6 +472,7 @@ pub struct Pilot {
     grid: grid::GridLoop,
     components: components::ComponentTracker,
     core: core_model::CoreTracker,
+    core_target: core_target::CoreTargetLoop,
     xenon: xenon::XenonForecaster,
     capacity: capacity::CapacityTracker,
     maintenance: maintenance::Maintenance,
@@ -511,6 +519,7 @@ impl Pilot {
             grid: grid::GridLoop::default(),
             components: components::ComponentTracker::default(),
             core: core_model::CoreTracker::default(),
+            core_target: core_target::CoreTargetLoop::default(),
             xenon: xenon::XenonForecaster::default(),
             capacity: capacity::CapacityTracker::default(),
             maintenance: maintenance::Maintenance::default(),
@@ -648,7 +657,18 @@ impl Pilot {
         let capacity = self.capacity.update(&plant, settings, self.clock).clone();
         let temp_rate = self.temp_rate.update(plant.core_temp, dt);
         let secs_per_game_minute = self.game_clock.update(plant.time_stamp, self.clock);
-        let phase = self.phase.update(&plant, settings, self.clock, temp_rate);
+        // Température visée : celle du joueur, ou celle qu'il faut pour la vapeur du moment.
+        let turbines_led = self.is_engaged(Subsystem::Turbine) && settings.turbine.bypass_control;
+        let situation = core_target::Situation {
+            core_held: self.is_engaged(Subsystem::Rods) && self.rods.holds_production(),
+            loaded: std::array::from_fn(|i| turbines_led && self.turbine.unit_step(i) == TurbineStep::Loaded),
+            wanted_mw: self.turbine.wanted_mw(),
+            all_out: self.turbine.total_demand_setpoint().is_some(),
+            asleep,
+            temp_rate,
+        };
+        let core_target = self.core_target.update(&plant, settings, &self.last_key.phase, situation, dt, self.clock);
+        let phase = self.phase.update(&plant, settings, core_target.now, self.clock, temp_rate);
 
         let mut alerts = Vec::new();
         // Composants améliorés : mesures et facteurs, avant les automatismes qui s'en servent.
@@ -681,6 +701,7 @@ impl Pilot {
                         temp_rate,
                         factors,
                         core: &core,
+                        core_target: &core_target,
                         capacity: &capacity,
                         cooling: false,
                         asleep,
@@ -712,6 +733,7 @@ impl Pilot {
                 temp_rate,
                 factors,
                 core: &core,
+                core_target: &core_target,
                 capacity: &capacity,
                 cooling: false,
                 asleep,
@@ -797,7 +819,8 @@ impl Pilot {
             total_demand: self.turbine.total_demand_gauge(),
             total_demand_check: self.turbine.total_demand_check(),
             core_temp: plant.core_temp,
-            core_temp_target: settings.rods.target_temp,
+            core_temp_target: core_target.goal,
+            core_temp_due: core_target.now,
             pressurizer_pressure: plant.pressurizer_pressure,
             pressurizer_operative: plant.pressurizer_operative,
             boron_ppm: plant.boron_ppm,
@@ -880,6 +903,7 @@ impl Pilot {
         let mut alerts = Vec::new();
         let core = self.core.view().clone();
         let capacity = self.capacity.capacity().clone();
+        let core_target = CoreTarget { goal: settings.rods.target_temp, now: settings.rods.target_temp, ..CoreTarget::default() };
         for sub in Subsystem::ALL {
             if self.engaged[sub.index()] == Mode::Auto {
                 self.outbox.forget(sub);
@@ -891,6 +915,7 @@ impl Pilot {
                     temp_rate: None,
                     factors: self.components.factors(),
                     core: &core,
+                    core_target: &core_target,
                     capacity: &capacity,
                     cooling: false,
                     asleep: false,
@@ -911,6 +936,7 @@ impl Pilot {
             temp_rate: None,
             factors: self.components.factors(),
             core: &core,
+            core_target: &core_target,
             capacity: &capacity,
             cooling: false,
             asleep: false,

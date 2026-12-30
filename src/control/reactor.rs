@@ -134,15 +134,15 @@ pub fn regulation_floor(settings: &Settings, core: &CoreView) -> f64 {
 
 /// Barres au plancher du régulateur (ou plus bas), sans être enfoncées à fond, et cœur allumé qui
 /// chauffe encore : les barres ne peuvent plus rien, il faut du bore (puis la sécurité).
-pub fn rods_out_of_reach(settings: &Settings, plant: &Plant, temp_rate: Option<f64>, core: &CoreView) -> bool {
+/// (`due` : température que le cœur doit avoir en ce moment.)
+pub fn rods_out_of_reach(settings: &Settings, plant: &Plant, due: f64, temp_rate: Option<f64>, core: &CoreView) -> bool {
     let (Some(temp), Some(ext)) = (plant.core_temp, plant.rods_extraction) else { return false };
     if core.lit() == Some(false) {
         // Cœur éteint : il ne produit plus de chaleur, il va refroidir de lui-même.
         return false;
     }
-    let r = &settings.rods;
     let at_floor = ext > SHUTDOWN_EXTRACTION && ext <= regulation_floor(settings, core) + 0.5 / core.onset_steepness();
-    at_floor && (temp > r.target_temp + FLOOR_HOT_MARGIN || temp_rate.is_some_and(|rate| rate > fast_heating(settings)))
+    at_floor && (temp > due + FLOOR_HOT_MARGIN || temp_rate.is_some_and(|rate| rate > fast_heating(settings)))
 }
 
 /// Programme du cœur : ce que le joueur a demandé, ou l'état trouvé quand le pilote a pris la main.
@@ -343,6 +343,11 @@ impl RodsLoop {
         self.program.is_some() && !self.step.uses_pid()
     }
 
+    /// Production : le pilote tient la température du cœur.
+    pub fn holds_production(&self) -> bool {
+        self.program == Some(CoreProgram::Run) && self.step == Step::Regulate
+    }
+
     /// Programme en cours (`None` tant que le pilote n'a pas pris la main).
     pub fn program(&self) -> Option<CoreProgram> {
         self.program
@@ -434,6 +439,7 @@ impl RodsLoop {
         let settings = ctx.settings;
         let s = &settings.rods;
         let p = ctx.plant;
+        let target = ctx.core_target.goal;
         let inserted_100 = settings.commands.rods_100_is_inserted;
         let clock = ctx.clock;
         // Un ordre donné pendant que le cœur est sur OFF est oublié, jamais rejoué plus tard.
@@ -444,7 +450,7 @@ impl RodsLoop {
 
         if !active {
             self.program = None;
-            rep.line(text!("Température cœur"), text!("{} (cible {:.0} °C)", show(p.core_temp, 1, "°C"), s.target_temp));
+            rep.line(text!("Température cœur"), text!("{} (cible {:.0} °C)", show(p.core_temp, 1, "°C"), target));
             rep.line(text!("Barres"), rods_text(p, inserted_100));
             self.check_cells(ctx, &mut rep);
             self.quench.conclude(ctx, None);
@@ -453,7 +459,7 @@ impl RodsLoop {
             return rep;
         }
         let (Some(temp), Some(ext)) = (p.core_temp, p.rods_extraction) else {
-            rep.line(text!("Température cœur"), text!("{} (cible {:.0} °C)", show(p.core_temp, 1, "°C"), s.target_temp));
+            rep.line(text!("Température cœur"), text!("{} (cible {:.0} °C)", show(p.core_temp, 1, "°C"), target));
             rep.line(text!("Barres"), rods_text(p, inserted_100));
             rep.state = LoopState::Waiting(text!("température du cœur ou position des barres illisible"));
             return rep;
@@ -490,7 +496,7 @@ impl RodsLoop {
                 let step = if self.step.uses_pid() && p.any_coupled() { Step::Unload } else { Step::FinalInsertion };
                 if step == Step::Unload {
                     // Température tenue où elle est, même en pleine montée (dont le PID est un autre).
-                    self.hold_temp = temp.min(s.target_temp);
+                    self.hold_temp = temp.min(ctx.core_target.now);
                     if self.step == Step::HeatUp {
                         self.pid = Pid::new(PidGains::default(), 0.0, 1.0);
                         self.sp_eff = Some(temp);
@@ -591,9 +597,12 @@ impl RodsLoop {
         let heat = if matches!(self.step, Step::Idle | Step::FinalInsertion | Step::Cooling | Step::Quenching) {
             text!("{temp:.1} °C ({rate})")
         } else {
-            text!("{temp:.1} °C (cible {:.0} °C, {})", s.target_temp, rate)
+            text!("{temp:.1} °C (cible {:.0} °C, {})", target, rate)
         };
         rep.line(text!("Température cœur"), heat);
+        if let Some(note) = &ctx.core_target.note {
+            rep.line(text!("Température adaptée"), note.clone());
+        }
         rep.line(text!("Barres"), rods_text(p, inserted_100));
 
         match self.step {
@@ -1057,10 +1066,11 @@ impl RodsLoop {
         let temp = if self.step == Step::Regulate { self.confirmed_temp(temp, clock) } else { temp };
         let settled = self.rods_settled(ext, p.sim_speed.unwrap_or(1.0), clock);
         let heatup_rate = settings.startup().heatup_rate;
+        let aim = ctx.core_target.goal;
         let (target, rate_up, rate_down) = match self.step {
-            Step::HeatUp => (s.target_temp, heatup_rate, s.temp_ramp),
+            Step::HeatUp => (aim, heatup_rate, s.temp_ramp),
             Step::Unload => (self.hold_temp, s.temp_ramp, s.temp_ramp),
-            _ => (s.target_temp, s.temp_ramp, s.temp_ramp),
+            _ => (aim, s.temp_ramp, s.temp_ramp),
         };
         let prev = self.sp_eff.unwrap_or(temp);
         let rate = if target >= prev { rate_up } else { rate_down };
@@ -1141,7 +1151,7 @@ impl RodsLoop {
         );
         // La température tient sur toute une plage de chaleur : la plus basse fait le moins de xénon.
         let frugal = match core.factor {
-            Some(factor) if self.step == Step::Regulate && !self.realign && (sp - s.target_temp).abs() < 0.05 && lowest_heat_helps(ctx) => {
+            Some(factor) if self.step == Step::Regulate && !self.realign && (sp - aim).abs() < 0.05 && lowest_heat_helps(ctx) => {
                 let reading = lowest_heat::Reading {
                     temp,
                     raw,
@@ -1170,7 +1180,7 @@ impl RodsLoop {
             // puissance) plutôt que la température, qui ne réagit qu'en retard à basse puissance.
             let rate = ctx.temp_rate.unwrap_or(0.0);
             let wanted = (heatup_rate + (sp - temp) / CATCH_UP_S)
-                .min((s.target_temp - temp) / LANDING_S)
+                .min((aim - temp) / LANDING_S)
                 .clamp_safe(-heatup_rate, 2.0 * heatup_rate);
             rep.line(text!("Vitesse de chauffe"), text!("{rate:+.2} °C/s (visée {wanted:+.2} °C/s)"));
             self.pid.update(wanted, rate, ctx.dt)
@@ -1272,7 +1282,7 @@ impl RodsLoop {
         if self.drift.check((temp - sp).abs() > s.drift_alert, clock, 30.0) {
             ctx.alert(Level::Warning, Subsystem::Rods, text!("Cœur loin de sa consigne : {temp:.0} °C pour {sp:.0} °C"));
         }
-        if want <= floor + 0.5 && rods_out_of_reach(settings, p, ctx.temp_rate, core) {
+        if want <= floor + 0.5 && rods_out_of_reach(settings, p, ctx.core_target.now, ctx.temp_rate, core) {
             let what = if settings.modes.is_auto(Subsystem::Boron) {
                 text!("borication d'urgence en cours (voir la carte du bore)")
             } else {
@@ -1310,7 +1320,7 @@ impl RodsLoop {
             // Le maintien de la température prend le relais, sans à-coup : à la cible, ou dès la
             // phase « puissance » (cible − 20 °C), où les turbines peuvent prendre la vapeur et
             // demander d'un coup bien plus de chaleur que la montée.
-            if ((sp - s.target_temp).abs() < 0.05 && temp >= s.target_temp - HEATUP_DONE) || phase.phase == Phase::Power {
+            if ((sp - aim).abs() < 0.05 && temp >= aim - HEATUP_DONE) || phase.phase == Phase::Power {
                 self.step = Step::Regulate;
                 self.pid = Pid::new(PidGains::default(), 0.0, 1.0);
                 self.drift.reset();
@@ -1835,7 +1845,7 @@ impl BoronLoop {
         let was = self.emergency;
         let rate = ctx.temp_rate.unwrap_or(0.0);
         let overheat = p.core_temp.is_some_and(|t| t >= settings.safety.alarm_temp);
-        let out_of_reach = rods_out_of_reach(settings, p, ctx.temp_rate, ctx.core);
+        let out_of_reach = rods_out_of_reach(settings, p, ctx.core_target.now, ctx.temp_rate, ctx.core);
         if matches!(phase.phase, Phase::Shutdown | Phase::Unknown) {
             self.emergency = false;
         } else if (overheat && rate > -0.05) || out_of_reach {
@@ -2080,7 +2090,7 @@ impl BoronLoop {
         let ppm = p.boron_ppm.unwrap_or(0.0);
         let goal = goal.map(|goal| goal.min(s.max_ppm));
         self.latch = goal.filter(|_| p.boron_ppm.is_some()).map(|goal| if goal > ppm { Need::Add } else { Need::Dilute });
-        let cold = p.core_temp.is_some_and(|t| t < ctx.settings.rods.target_temp - DOSE_MAX_COLD);
+        let cold = p.core_temp.is_some_and(|t| t < ctx.core_target.now - DOSE_MAX_COLD);
         let blocked = match self.latch {
             _ if ov.rods_max_extraction.is_some() => Some(text!("sécurité active : le bore attend")),
             _ if !core_stable => Some(text!("attend que la température du cœur se stabilise")),

@@ -2615,3 +2615,5 @@ mod quench_tests;
 
 #[cfg(test)]
 mod boron_tests;
+#[cfg(test)]
+mod core_target_tests;

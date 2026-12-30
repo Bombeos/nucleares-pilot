@@ -132,7 +132,16 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
         }
         Subsystem::Rods => {
             core_program(ui, s, report);
-            row(ui, tr!("Température cœur visée"), &mut s.rods.target_temp, 50.0..=700.0, 1.0, " °C", tr!("Zone verte du cadran du jeu : 300-400 °C"));
+            let label = if s.rods.follow_steam { tr!("Température cœur la plus haute") } else { tr!("Température cœur visée") };
+            row(ui, label, &mut s.rods.target_temp, 50.0..=700.0, 1.0, " °C", tr!("Zone verte du cadran du jeu : 300-400 °C"));
+            ui.label(tr!("Température adaptée"));
+            ui.checkbox(&mut s.rods.follow_steam, tr!("suivre la demande, la vapeur des GV et le condenseur"))
+                .on_hover_text(tr!(
+                    "Le pilote baisse la température du cœur quand les GV font plus de vapeur que les turbines n'en prennent, et la remonte \
+                     quand la demande monte, sans dépasser la température réglée. Moins de vapeur part au condenseur, et un cœur moins chaud \
+                     fait moins de xénon. Le minimum est dans les réglages avancés"
+                ));
+            ui.end_row();
             ui.label(tr!("Chaleur au plus juste"));
             ui.checkbox(&mut s.rods.lowest_heat, tr!("chercher la chaleur la plus basse qui tient la température"))
                 .on_hover_text(tr!(
@@ -583,6 +592,7 @@ fn advanced_rows(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
         }
         Subsystem::Rods => {
             row(ui, tr!("Vitesse de changement de la température visée"), &mut s.rods.temp_ramp, 0.01..=10.0, 0.01, " °C/s", tr!("En puissance, quand tu changes la température visée, le pilote y va à cette vitesse"));
+            row(ui, tr!("Température adaptée : minimum"), &mut s.rods.follow_steam_min, 200.0..=700.0, 1.0, " °C", tr!("La température adaptée ne descend jamais plus bas. 300 °C est le bas de la zone verte du cadran du jeu ; plus froid, les GV perdent vite leur pression"));
             alarm_temps(ui, &mut s.safety);
             startup_speeds(ui, s);
             let x = &mut s.rods;

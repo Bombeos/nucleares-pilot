@@ -1,0 +1,232 @@
+//! Température du cœur adaptée à la vapeur que prennent les turbines, face au faux jeu réglé comme la partie
+//! de l'auteur du 30/12/2026 : une turbine, 350 °C, pompe primaire à 50 %, contournement ouvert à 70 %.
+
+use super::tests::{all_auto, run, run_at_speed};
+use super::*;
+use crate::control::settings::TotalDemandMode;
+use crate::control::{Phase, Pilot, Settings, Subsystem, TurbineStep};
+
+/// Le circuit 1 seul en service, à 350 °C et 65 bar. Vapeur du GV et MW par % d'admission comme dans ses
+/// journaux : à 350 °C, le GV remplit 75 % d'ouverture, et 1 % d'admission donne ≈ 6 MW.
+fn one_turbine(demand: f64) -> (Sim, Settings, Pilot) {
+    let mut settings = all_auto();
+    settings.rods.target_temp = 350.0;
+    settings.turbine.in_service = [true, false, false];
+    let mut sim = Sim::new().with_game_poison(66.0, 64.0);
+    sim.demand_profile = vec![(0.0, demand)];
+    sim.upgrades.primary_pumps = [0.42; LOOPS];
+    for i in 1..LOOPS {
+        sim.open_breaker(i);
+        sim.prim_switch[i] = false;
+        sim.sec_switch[i] = false;
+        sim.prim_speed[i] = 0.0;
+        sim.sec_speed[i] = 0.0;
+        sim.mscv[i] = 0.0;
+        sim.mscv_ordered[i] = 0.0;
+        sim.bypass[i] = 0.0;
+        sim.bypass_ordered[i] = 0.0;
+        sim.rpm[i] = 0.0;
+        sim.torque[i] = 0.0;
+        sim.sg_pressure[i] = 1.0;
+    }
+    sim.bypass_rate = 1.25;
+    sim.sg_outlet_max[0] = 1160.0;
+    sim.bypass_k[0] = 17.8;
+    sim.mscv_k[0] = 17.8;
+    sim.bypass = [70.0, 0.0, 0.0];
+    sim.bypass_ordered = sim.bypass;
+    sim.mscv = [5.0, 0.0, 0.0];
+    sim.mscv_ordered = sim.mscv;
+    sim.sg_pressure[0] = 65.0;
+    sim.set_core_temp(350.0);
+    sim = sim.with_game_heat().with_game_readings(4.0);
+    sim.gc.onset = 100.0;
+    sim.gc.slope_unit = 1.04;
+    sim.fuel[0] = 88.0;
+    sim.boron_ppm = 1500.0;
+    let chem = sim.gc.chemistry(1500.0, 64.0);
+    sim.set_all_rods(88.0 - 3.9 / 1.04 / chem);
+    sim.gc.factor = 3.9;
+    sim.power_th = 3.9 * sim.gc.mw_per_factor;
+    (sim, settings, Pilot::new())
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    temp: (f64, f64),
+    bar: (f64, f64),
+    bypass: f64,
+    /// Temps passé sous 95 % de la demande (s).
+    short_s: f64,
+    moves: u32,
+    travel: f64,
+    left_power: bool,
+}
+
+/// `seconds` s de jeu à vitesse ×4, avec une ligne toutes les 100 s.
+fn watch(name: &str, sim: &mut Sim, pilot: &mut Pilot, settings: &Settings, seconds: f64) -> Seen {
+    const DT: f64 = 0.65;
+    let mut seen = Seen { temp: (1e9, 0.0), bar: (1e9, 0.0), bypass: 0.0, short_s: 0.0, moves: 0, travel: 0.0, left_power: false };
+    let (mut last, mut next) = (sim.rods_ordered, 0.0);
+    let steps = (seconds / DT) as usize;
+    for step in 0..steps {
+        run(sim, pilot, settings, DT, DT, |_, _| {});
+        let k = pilot.report().key;
+        let widen = |range: (f64, f64), x: f64| (range.0.min(x), range.1.max(x));
+        seen.temp = widen(seen.temp, sim.core_temp);
+        seen.bar = widen(seen.bar, sim.sg_pressure[0]);
+        seen.bypass = sim.bypass[0];
+        seen.short_s += if sim.grid_mw() < 0.95 * sim.demand_mw { DT } else { 0.0 };
+        if (sim.rods_ordered - last).abs() > 1e-6 {
+            seen.moves += 1;
+            seen.travel += (sim.rods_ordered - last).abs();
+            last = sim.rods_ordered;
+        }
+        if step > 10 {
+            seen.left_power |= k.phase.phase != Phase::Power;
+        }
+        if step as f64 * DT >= next {
+            next += 100.0;
+            eprintln!(
+                "{name} {:5.0} s : {:.1} °C (vers {:.0}, dû {:.0}), GV {:.1} bar, contournement {:.0} %, admission {:.0} %, {:.0} MW pour {:.0}, CF {:.2}, bore {:.0}, barres {:.1}, {} mouvements · {}",
+                step as f64 * DT, sim.core_temp, k.core_temp_target, k.core_temp_due, sim.sg_pressure[0], sim.bypass[0], sim.mscv[0], sim.grid_mw(),
+                sim.demand_mw, sim.gc.factor, sim.boron_ppm, sim.rods_pos, seen.moves, line(pilot)
+            );
+        }
+    }
+    seen
+}
+
+/// Ce que la carte du cœur dit de la température adaptée.
+fn line(pilot: &Pilot) -> String {
+    let report = pilot.report();
+    let rods = report.subsystems.iter().find(|s| s.subsystem == Subsystem::Rods).unwrap();
+    rods.lines.iter().find(|(label, _)| label.french() == "Température adaptée").map_or(String::new(), |(_, text)| text.french().to_string())
+}
+
+fn dumping_alert(pilot: &Pilot) -> bool {
+    pilot.report().alerts.iter().any(|a| a.message.french().starts_with("Contournement ouvert à"))
+}
+
+/// La même partie, une fois le cœur réglé par le pilote, option décochée.
+fn settled(demand: f64) -> (Sim, Settings, Pilot) {
+    let (mut sim, settings, mut pilot) = one_turbine(demand);
+    run(&mut sim, &mut pilot, &settings, 400.0, 0.65, |_, _| {});
+    (sim, settings, pilot)
+}
+
+/// La même, option cochée, cœur descendu à la température de cette demande.
+fn adapted(demand: f64) -> (Sim, Settings, Pilot) {
+    let (mut sim, mut settings, mut pilot) = settled(demand);
+    settings.rods.follow_steam = true;
+    run(&mut sim, &mut pilot, &settings, 1500.0, 0.65, |_, _| {});
+    (sim, settings, pilot)
+}
+
+fn set_demand(sim: &mut Sim, mw: f64) {
+    sim.demand_profile = vec![(0.0, mw)];
+}
+
+#[test]
+fn sans_l_option_rien_ne_change() {
+    let (mut sim, settings, mut pilot) = settled(30.0);
+    assert!(!settings.rods.follow_steam, "option désactivée par défaut");
+    let seen = watch("sans", &mut sim, &mut pilot, &settings, 900.0);
+    eprintln!("{seen:?}");
+    assert!(seen.temp.0 > 347.0 && seen.temp.1 < 352.0, "{seen:?}");
+    assert!(seen.bypass > 55.0 && dumping_alert(&pilot), "comme chez l'auteur : contournement {:.0} %", seen.bypass);
+    assert_eq!(line(&pilot), "");
+}
+
+#[test]
+fn a_faible_demande_le_coeur_descend_et_le_contournement_se_referme() {
+    let (mut sim, mut settings, mut pilot) = settled(30.0);
+    settings.rods.follow_steam = true;
+    let down = watch("descente", &mut sim, &mut pilot, &settings, 1100.0);
+    let calm = watch("calme", &mut sim, &mut pilot, &settings, 3000.0);
+    eprintln!("{down:?}\n{calm:?}, pics {}", sim.gc.peaks);
+    assert!(calm.temp.0 > 298.0 && calm.temp.1 < 302.0, "{calm:?}");
+    assert!(calm.bypass < 20.0 && !dumping_alert(&pilot), "{calm:?}");
+    assert!(down.short_s < 5.0 && calm.short_s == 0.0 && calm.bar.0 > 60.0, "la turbine garde sa vapeur : {down:?} {calm:?}");
+    assert!(!down.left_power && !calm.left_power && sim.gc.peaks == 0);
+    assert_eq!(pilot.turbine_step(0), TurbineStep::Loaded);
+}
+
+/// La demande passe à `to` MW : le contournement cède d'abord, puis le cœur se réchauffe juste ce qu'il faut.
+fn demand_rises(from: f64, to: f64, temp: (f64, f64)) {
+    let (mut sim, settings, mut pilot) = adapted(from);
+    set_demand(&mut sim, to);
+    let up = watch(&format!("{from} → {to}"), &mut sim, &mut pilot, &settings, 700.0);
+    let (mut plain, off, mut other) = settled(from);
+    set_demand(&mut plain, to);
+    let fixed = watch(&format!("{from} → {to}, sans"), &mut plain, &mut other, &off, 300.0);
+    eprintln!("{from} → {to} : {up:?}, pics {}\n  sans : {fixed:?}", sim.gc.peaks);
+    assert!(up.short_s < fixed.short_s + 5.0, "la production monte aussi vite qu'à 350 °C : {up:?} {fixed:?}");
+    assert!(sim.core_temp > temp.0 && sim.core_temp < temp.1 && up.temp.1 < temp.1, "{up:?}");
+    assert!(up.bar.0 > 55.0 && up.bypass < 20.0 && !dumping_alert(&pilot), "{up:?}");
+    assert!(!up.left_power && sim.gc.peaks == 0);
+}
+
+#[test]
+fn une_petite_hausse_ne_fait_pas_bouger_le_coeur() {
+    demand_rises(30.0, 60.0, (298.0, 302.0));
+}
+
+#[test]
+fn une_forte_hausse_rechauffe_le_coeur_sans_retard() {
+    demand_rises(30.0, 300.0, (328.0, 342.0));
+}
+
+#[test]
+fn condenseur_trop_chaud_moins_de_vapeur() {
+    // Réserve de vapeur : le contournement. Condenseur trop chaud (pompe de circulation presque sans effet) :
+    // il n'en reçoit plus.
+    let (mut sim, mut settings, mut pilot) = settled(30.0);
+    settings.rods.follow_steam = true;
+    settings.rods.follow_steam_min = 280.0;
+    let normal = watch("condenseur normal", &mut sim, &mut pilot, &settings, 1100.0);
+    sim.upgrades.circulation_pump = 0.02;
+    let hot = watch("condenseur chaud", &mut sim, &mut pilot, &settings, 1100.0);
+    eprintln!("{normal:?}\n{hot:?}, condenseur {:.1} °C · {}", sim.cond_temp, line(&pilot));
+    assert!(sim.cond_temp > settings.condenser.temp_target + 10.0, "essai sans effet : {:.1} °C", sim.cond_temp);
+    assert!(hot.bypass < normal.bypass - 4.0 && hot.short_s == 0.0 && hot.bar.0 > 60.0, "{normal:?} {hot:?}");
+    assert!(line(&pilot).contains("condenseur est trop chaud"), "{}", line(&pilot));
+}
+
+#[test]
+fn pas_de_descente_pendant_le_sommeil() {
+    let (mut sim, mut settings, mut pilot) = settled(30.0);
+    settings.rods.follow_steam = true;
+    // (Le jeu va à ×20 pendant le sommeil.)
+    let mut coldest = f64::MAX;
+    run_at_speed(&mut sim, &mut pilot, &settings, 900.0, 0.05, 20.0, |sim| coldest = coldest.min(sim.core_temp));
+    assert!(coldest > 348.0, "{coldest:.1} °C pendant le sommeil");
+    run_at_speed(&mut sim, &mut pilot, &settings, 900.0, 0.1, 4.0, |_| {});
+    assert!((sim.core_temp - 300.0).abs() < 2.0, "{:.1} °C au réveil", sim.core_temp);
+}
+
+#[test]
+fn pilote_relance_puis_option_decochee() {
+    let (mut sim, settings, _) = adapted(30.0);
+    // Pilote relancé : le cœur reste où il est.
+    let mut fresh = Pilot::new();
+    let again = watch("relancé", &mut sim, &mut fresh, &settings, 500.0);
+    assert!(again.temp.0 > 298.0 && again.temp.1 < 303.0 && !again.left_power && again.short_s == 0.0, "{again:?}");
+    // Option décochée : il remonte à la température réglée, sans se croire au démarrage.
+    let mut off = settings.clone();
+    off.rods.follow_steam = false;
+    let back = watch("décochée", &mut sim, &mut fresh, &off, 700.0);
+    eprintln!("{again:?}\n{back:?}, pics {}", sim.gc.peaks);
+    assert!((sim.core_temp - 350.0).abs() < 2.0 && back.temp.1 < 354.0, "{back:?}");
+    assert!(!back.left_power && back.short_s == 0.0 && sim.gc.peaks == 0, "{back:?}");
+}
+
+#[test]
+fn demande_totale_coeur_a_la_temperature_reglee() {
+    let (mut sim, mut settings, mut pilot) = adapted(30.0);
+    settings.turbine.total_demand = TotalDemandMode::Forced;
+    let all = watch("demande totale", &mut sim, &mut pilot, &settings, 900.0);
+    eprintln!("{all:?}, {:.0} MW, pics {}", sim.grid_mw(), sim.gc.peaks);
+    assert!((sim.core_temp - 350.0).abs() < 3.0 && all.temp.1 < 356.0, "{all:?}");
+    assert!(sim.grid_mw() > 300.0 && !all.left_power && sim.gc.peaks == 0, "{:.0} MW {all:?}", sim.grid_mw());
+}

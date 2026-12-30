@@ -1174,6 +1174,8 @@ pub struct TurbineLoop {
     total: TotalDemand,
     /// Demande proche de ce que peuvent donner les turbines couplées (il faudra une turbine de plus).
     capacity_watch: DriftWatch,
+    /// Production visée pour toute la centrale (MW).
+    wanted_mw: Option<f64>,
 }
 
 impl TurbineLoop {
@@ -1236,6 +1238,11 @@ impl TurbineLoop {
                  transformateur ne suffit pas"
             ),
         );
+    }
+
+    /// Production visée pour toute la centrale au dernier cycle (MW).
+    pub fn wanted_mw(&self) -> Option<f64> {
+        self.wanted_mw
     }
 
     /// Événement « Demande totale » du jeu repéré en cours (le jeu ne dérive plus le surplus).
@@ -1398,7 +1405,7 @@ impl TurbineLoop {
         if td_on || td_kept.is_some() {
             if let Some(t) = p.core_temp {
                 let alarm = settings.safety.alarm_temp;
-                let target = settings.rods.target_temp;
+                let target = ctx.core_target.now;
                 if t >= alarm {
                     td_back.push(text!("cœur à {t:.0} °C, au-delà de l'alarme ({alarm:.0} °C)"));
                 } else if t >= alarm - TD_ALARM_MARGIN_C {
@@ -1473,6 +1480,7 @@ impl TurbineLoop {
             Some(sp) if td_on => Some(sp),
             _ => td_kept.or(base_total),
         };
+        self.wanted_mw = target_total;
 
         let program = if core == Some(CoreProgram::Stop) && matches!(ph, Phase::Power | Phase::Startup) {
             text!("Mise à l'arrêt du cœur : baisse de charge, puis découplage par toi")
@@ -2333,7 +2341,7 @@ impl TurbineLoop {
                 if bypass_ceiling < TURNING_BYPASS_MAX - 0.5 {
                     yielding.push(text!("{bypass_ceiling:.0} % au plus pour la turbine {n}"));
                 }
-                if gv_high && uses_steam && !cooling {
+                if gv_high && uses_steam && !cooling && !ctx.core_target.adapting {
                     ctx.alerts.push(super::Alert {
                         level: Level::Info,
                         subsystem: Subsystem::Turbine,
@@ -2709,12 +2717,14 @@ impl TurbineLoop {
             self.drift.reset();
         }
         // Vapeur envoyée au condenseur en production : le cœur fait plus de vapeur que les turbines
-        // n'en prennent (c'est de l'énergie perdue).
+        // n'en prennent (c'est de l'énergie perdue). Rien à dire si le pilote s'en occupe déjà
+        // ([`super::core_target`]) : il garde exprès une réserve.
         let dump_open = (0..LOOPS)
             .filter(|&i| p.loops[i].turbine_installed && self.units[i].step == TurbineStep::Loaded)
             .filter_map(|i| p.loops[i].bypass_actual)
             .fold(0.0_f64, f64::max);
-        if self.dumping.check(s.bypass_control && n_loaded > 0 && dump_open > DUMPING_PCT, clock, DUMPING_S) {
+        let handled = ctx.core_target.adapting && !td_on;
+        if self.dumping.check(s.bypass_control && n_loaded > 0 && dump_open > DUMPING_PCT && !handled, clock, DUMPING_S) {
             ctx.alerts.push(super::Alert {
                 level: Level::Info,
                 subsystem: Subsystem::Turbine,
@@ -2732,13 +2742,14 @@ impl TurbineLoop {
                 } else {
                     text!(
                     "Contournement ouvert à {dump_open:.0} % en production : de la vapeur part au condenseur au lieu des \
-                     turbines (le cœur en fait plus que la demande ; baisse sa température cible ou monte la consigne \
-                     de pression du contournement si les GV tiennent plus)"
+                     turbines, le cœur en fait plus que la demande. Pour que le pilote baisse sa température tout seul : cœur sur \
+                     AUTO, et « Température adaptée » cochée sur sa page"
                     )
                 },
             });
         }
-        if at_max {
+        // (Le pilote monte lui-même la température jusqu'au maximum réglé.)
+        if at_max && (!ctx.core_target.adapting || ctx.core_target.goal >= settings.rods.target_temp) {
             ctx.alerts.push(super::Alert {
                 level: Level::Info,
                 subsystem: Subsystem::Turbine,

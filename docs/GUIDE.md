@@ -499,6 +499,23 @@ On the mock game set up like the author's game (clean core, 732 ppm, low demand)
 temperature after 3 and a half game days; with these two settings, 29% insertion is left after 7 days. This is a calculation:
 the real time depends on your demand, your temperature and your fuel.
 
+**Adaptive temperature** (core page, "Settings", off by default). At 350 °C, a single SG makes far more steam than a low demand
+needs: in the author's game, with the primary pump at 50%, the bypass was open at 70% and sent that steam to the condenser to
+produce 30 MW. The steam of an SG follows the gap between the core temperature and that of its water (281 °C at 65 bar). With this
+box ticked, the pilot picks the lowest temperature that is enough, in steps of 5 °C:
+
+- it counts the steam each turbine needs for the target output, plus a reserve of 10% of bypass, which is used right away when
+  demand goes up;
+- it heats the core up as soon as half of this reserve is missing, or if the pressure of an SG drops; it only cools it down after
+  5 minutes of excess steam (at normal speed), so that the rods do not move all the time;
+- condenser too hot or losing its vacuum: no more reserve, it gets as little steam as possible;
+- during the Total demand, the core goes to the temperature you set.
+
+The temperature you set becomes a maximum; the minimum (300 °C, the bottom of the green zone of the dial in the game) is in the
+advanced settings. The "Adaptive temperature" line of the card says what the pilot is doing and why. On the mock game set up like
+this game, the core goes down to 300 °C for 30 MW and the bypass goes from 70% to 13%; at 300 MW it goes back up to 335 °C, and
+output rises as fast as if the core had stayed at 350 °C.
+
 When even the best boron level is no longer enough, an alert says so one game day ahead: plan a shutdown. A new cell gives some
 margin back, and in the game's code, repairing the core (maintenance) resets iodine and xenon to zero.
 
@@ -702,7 +719,7 @@ stages, shown on the card:
   only below 2% torque, for 6 s. If the SG goes 10 bar above the held pressure (75 bar), it is an **information
   message**: its output is at the cap, the core temperature is what sets its pressure (core at 350 °C: SG around
   75 bar), and reopening the bypass would not bring it down. Lower the core target temperature for lower SG
-  pressures; the SG vent is still the relief. Before December 18, the SG came first: on December 17 at 23:53,
+  pressures (or tick "Adaptive temperature"); the SG vent is still the relief. Before December 18, the SG came first: on December 17 at 23:53,
   the bypass went up to 100% and took all the steam of turbine 1 at 1,250 rpm, which fell back to 0 before
   starting again two minutes later.
 - **Bypass and turbine on the grid**: in the game, the output of an SG is 0.5 × (bypass + MSCV), 50 at most (log
@@ -1102,6 +1119,7 @@ src/
     cells.rs           fuel cells and their rod banks: heat of the whole core, banks that follow
     xenon.rs           xenon forecast (equilibrium, delay, enough rods or boron to filter), best boron level
     lowest_heat.rs     lowest heat that holds the core temperature
+    core_target.rs     target core temperature: yours, or adapted to the steam needed
     primary.rs         primary pumps and pressurizer
     secondary.rs       steam generators (by phase, three-element control, vents)
     turbine.rs         turbines and production (start, synchronization, load, reduction, overspeed)

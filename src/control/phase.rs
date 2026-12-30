@@ -74,9 +74,9 @@ impl PhaseTracker {
         Self { phase: Phase::Power, ..Self::default() }
     }
 
-    pub fn update(&mut self, plant: &Plant, settings: &Settings, clock: f64, temp_rate: Option<f64>) -> PhaseInfo {
+    /// `target` : température que le cœur doit avoir en ce moment ([`super::core_target`]).
+    pub fn update(&mut self, plant: &Plant, settings: &Settings, target: f64, clock: f64, temp_rate: Option<f64>) -> PhaseInfo {
         let ps = &settings.phase;
-        let target = settings.rods.target_temp;
         let threshold = target - ps.power_margin;
         let heating = temp_rate.is_some_and(|r| r > ps.heating_rate);
 
@@ -134,7 +134,7 @@ mod tests {
         let settings = Settings::default(); // cœur visé 350 °C : puissance à partir de 330 °C
         let mut t = PhaseTracker::default();
         let at = |t: &mut PhaseTracker, clock: f64, temp: f64, ext: f64, rate: f64| {
-            t.update(&plant(temp, ext), &settings, clock, Some(rate))
+            t.update(&plant(temp, ext), &settings, 350.0, clock, Some(rate))
         };
         assert_eq!(at(&mut t, 0.0, 20.0, 0.0, 0.0).phase, Phase::Shutdown);
         let info = at(&mut t, 1.0, 20.0, 90.0, 0.0);
@@ -154,7 +154,7 @@ mod tests {
         assert_eq!(info.phase, Phase::Shutdown);
         assert_eq!(info.previous, Phase::Lowering);
         // Mesure illisible.
-        let info = t.update(&Plant::default(), &settings, 81.0, None);
+        let info = t.update(&Plant::default(), &settings, 350.0, 81.0, None);
         assert_eq!(info.phase, Phase::Unknown);
     }
 
@@ -163,7 +163,7 @@ mod tests {
         // Xénon : à la puissance, les barres sortent à fond et le cœur refroidit quand même.
         let settings = Settings::default();
         let mut t = PhaseTracker::default();
-        t.update(&plant(350.0, 70.0), &settings, 0.0, Some(0.0));
-        assert_eq!(t.update(&plant(300.0, 95.0), &settings, 10.0, Some(-0.2)).phase, Phase::Startup);
+        t.update(&plant(350.0, 70.0), &settings, 350.0, 0.0, Some(0.0));
+        assert_eq!(t.update(&plant(300.0, 95.0), &settings, 350.0, 10.0, Some(-0.2)).phase, Phase::Startup);
     }
 }

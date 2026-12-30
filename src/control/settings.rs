@@ -400,6 +400,11 @@ pub struct StartupTuning {
 pub struct RodsSettings {
     /// Température du cœur visée (°C).
     pub target_temp: f64,
+    /// Adapter la température du cœur à la vapeur que prennent les turbines ([`super::core_target`]) :
+    /// `target_temp` devient alors un maximum.
+    pub follow_steam: bool,
+    /// Dans ce cas, température la plus basse (°C) : le bas de la zone verte du cadran du jeu.
+    pub follow_steam_min: f64,
     /// En puissance, vitesse maximale de la consigne effective quand la cible change (°C/s).
     pub temp_ramp: f64,
     /// Profil de démarrage : Lent, Moyen ou Rapide.
@@ -486,6 +491,8 @@ impl Default for RodsSettings {
     fn default() -> Self {
         Self {
             target_temp: 350.0,
+            follow_steam: false,
+            follow_steam_min: 300.0,
             temp_ramp: 0.2,
             startup_profile: StartupProfile::Slow,
             heatup_rate: SLOW_SPEEDS.heatup_rate,
@@ -1392,6 +1399,7 @@ impl Settings {
             speeds.dilution_wait_s = speeds.dilution_wait_s.max(0.0);
         }
         r.ramp_lead = r.ramp_lead.max(1.0);
+        r.follow_steam_min = r.follow_steam_min.clamp_safe(200.0, 700.0);
         r.approach_increment = r.approach_increment.clamp(0.2, 50.0);
         r.approach_wait_s = r.approach_wait_s.max(0.0);
         let pz = &mut self.pressurizer;
