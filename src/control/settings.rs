@@ -97,7 +97,7 @@ impl Subsystem {
                  bore au niveau qui fait tenir le cœur le plus longtemps malgré le xénon, ou garde les barres dans la plage \
                  idéale, selon le réglage ; à l'arrêt suivant, remet la dose.")
             }
-            Subsystem::Primary => text!("Amène les 3 pompes primaires à la vitesse voulue, en rampe douce."),
+            Subsystem::Primary => text!("Règle la vitesse de chaque pompe primaire sur la vapeur que prend sa turbine. Hors production, l'amène à la vitesse réglée, en rampe douce."),
             Subsystem::Pressurizer => {
                 text!("Le jeu tient déjà la pression avec son thermostat. En plus, en cas de surpression, ouvre \
                  la vanne de refroidissement (aspersion) puis la vanne de purge (évent), puis les referme.")
@@ -350,9 +350,9 @@ impl OperatingProfile {
     }
 }
 
-/// Réserve de vapeur gardée au contournement, profils Éco et Puissance (% d'ouverture : ≈ 6 MW par % dans la partie
-/// de l'auteur).
-const ECO_RESERVE_PCT: f64 = 10.0;
+/// Réserve de vapeur gardée au contournement, profils Éco et Normal, puis Puissance (% d'ouverture : ≈ 6 MW par %
+/// dans la partie de l'auteur).
+const RESERVE_PCT: f64 = 10.0;
 const POWER_RESERVE_PCT: f64 = 25.0;
 
 /// Ce qu'un profil de fonctionnement demande à la centrale ([`Settings::plan`]).
@@ -365,10 +365,9 @@ pub struct OperatingPlan {
     pub core_max: f64,
     /// Réserve de vapeur en cas de hausse de la demande (% d'ouverture du contournement).
     pub reserve_pct: f64,
-    /// Vitesse des pompes primaires (%). La vapeur d'un GV lui est proportionnelle, l'usure de la pompe aussi. Une
-    /// vitesse fixe plus haute ne va pas pour Puissance : à faible demande la vapeur en trop part au condenseur, et à
-    /// forte demande le GV se vide si sa pompe secondaire est déjà à fond (vu dans le simulateur à 75 %).
-    pub pump_speed: f64,
+    /// Les pompes primaires vont au moins à leur vitesse réglée, même si la turbine prend peu de vapeur
+    /// ([`super::pump_speed`]).
+    pub pumps_never_slower: bool,
 }
 
 impl OperatingPlan {
@@ -691,15 +690,19 @@ impl Default for PhaseSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrimarySettings {
-    /// Vitesse voulue des pompes primaires (%).
+    /// Vitesse voulue des pompes primaires (%) ; avec `auto`, celle en dehors de la production.
     pub speed: f64,
+    /// En production, le pilote règle la vitesse sur la vapeur que prennent les turbines
+    /// ([`super::pump_speed`]), sans descendre sous `min_speed` (%).
+    pub auto: bool,
+    pub min_speed: f64,
     /// Vitesse de la rampe (%/s).
     pub ramp: f64,
 }
 
 impl Default for PrimarySettings {
     fn default() -> Self {
-        Self { speed: 50.0, ramp: 2.0 }
+        Self { speed: 50.0, auto: true, min_speed: 20.0, ramp: 2.0 }
     }
 }
 
@@ -1392,11 +1395,11 @@ impl Settings {
     pub fn plan_with(&self, profile: OperatingProfile) -> OperatingPlan {
         let target = self.rods.target_temp;
         let (core_min, reserve_pct) = match profile {
-            OperatingProfile::Eco => (self.rods.eco_min_temp.min(target), ECO_RESERVE_PCT),
-            OperatingProfile::Normal => (target, 0.0),
+            OperatingProfile::Eco => (self.rods.eco_min_temp.min(target), RESERVE_PCT),
+            OperatingProfile::Normal => (target, RESERVE_PCT),
             OperatingProfile::Power => (target, POWER_RESERVE_PCT),
         };
-        OperatingPlan { profile, core_min, core_max: target, reserve_pct, pump_speed: self.primary.speed }
+        OperatingPlan { profile, core_min, core_max: target, reserve_pct, pumps_never_slower: profile == OperatingProfile::Power }
     }
 
     /// Réglages de démarrage selon le profil choisi sur la carte du cœur.
@@ -1451,6 +1454,8 @@ impl Settings {
         ph.power_hysteresis = ph.power_hysteresis.max(0.0);
         ph.stable_delay_s = ph.stable_delay_s.max(0.0);
         ph.heating_rate = ph.heating_rate.max(0.0);
+        // Le jeu demande l'arrêt d'urgence sous 7,5 % (10 % en difficulté avancée).
+        self.primary.min_speed = self.primary.min_speed.clamp(10.0, 100.0);
         let r = &mut self.rods;
         r.regulation_floor = r.regulation_floor.clamp(SHUTDOWN_EXTRACTION + 0.5, 50.0);
         r.max_extraction = r.max_extraction.max(r.regulation_floor);
@@ -1837,17 +1842,17 @@ mod tests {
 
     #[test]
     fn profils_de_fonctionnement() {
-        // Fichier d'avant les profils : Normal, donc rien ne change.
+        // Fichier d'avant les profils : Normal, la température ne change pas.
         let mut s: Settings = serde_json::from_str(r#"{"rods":{"target_temp":345.0},"primary":{"speed":45.0}}"#).unwrap();
         let plan = s.plan();
-        assert_eq!((plan.profile, plan.core_min, plan.core_max, plan.pump_speed), (OperatingProfile::Normal, 345.0, 345.0, 45.0));
-        assert!(!plan.adapts_core());
+        assert_eq!((plan.profile, plan.core_min, plan.core_max), (OperatingProfile::Normal, 345.0, 345.0));
+        assert!(!plan.adapts_core() && !plan.pumps_never_slower);
         let (eco, power) = (s.plan_with(OperatingProfile::Eco), s.plan_with(OperatingProfile::Power));
         assert_eq!((eco.core_min, eco.core_max), (325.0, 345.0));
         assert!(eco.adapts_core());
         // Puissance : pas plus chaud (le jeu demanderait un arrêt d'urgence), mais plus de réserve.
         assert_eq!((power.core_min, power.core_max), (345.0, 345.0));
-        assert!(!power.adapts_core() && power.reserve_pct > eco.reserve_pct);
+        assert!(!power.adapts_core() && power.reserve_pct > eco.reserve_pct && power.pumps_never_slower);
         // Éco ne chauffe jamais plus que la température réglée.
         s.rods.target_temp = 290.0;
         let eco = s.plan_with(OperatingProfile::Eco);

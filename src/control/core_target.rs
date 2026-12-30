@@ -27,7 +27,8 @@
 //! monte de 50 °C ferait croire que le cœur est retombé sous sa température de puissance.
 
 use super::condenser::smsi_bypass_floor;
-use super::plant::{LOOPS, Plant};
+use super::plant::{LOOPS, Plant, SteamLoop};
+use super::pump_speed::useful_speed;
 use super::settings::{OperatingPlan, Settings};
 use super::{DriftWatch, Phase, PhaseInfo};
 use crate::lang::{Text, text};
@@ -50,6 +51,8 @@ const MEASURED_AFTER_S: f64 = 60.0;
 const STEADY_RATE: f64 = 0.1;
 /// Ouverture minimale (contournement + admission, %) pour savoir ce que débite 1 %.
 const MIN_OPENING: f64 = 2.0;
+/// Admission et contournement ensemble : au-delà, la sortie du GV n'augmente plus (%).
+const FULL_OPENING: f64 = 100.0;
 /// Production visée rapportée à la production du moment : bornes, le temps que la turbine suive.
 const DEMAND_RATIO: (f64, f64) = (0.5, 3.0);
 /// Pression d'un GV en charge (bar sous celle que tient le contournement) qui montre que la vapeur manque :
@@ -90,6 +93,9 @@ pub struct Situation {
     pub asleep: bool,
     /// Variation de la température du cœur (°C/s).
     pub temp_rate: Option<f64>,
+    /// Vitesse des pompes primaires pour laquelle choisir la température (%), quand le pilote règle les deux
+    /// ([`super::pump_speed`]) ; `None` : celle du moment.
+    pub pump_speed: [Option<f64>; LOOPS],
 }
 
 #[derive(Debug, Default)]
@@ -99,18 +105,24 @@ struct SteamGen {
     measured_s: f64,
 }
 
-/// Vapeur demandée à un GV, traduite en température du cœur (°C).
-struct Need {
-    /// Avec toute la réserve, puis avec le minimum sous lequel la température monte.
-    full: f64,
-    least: f64,
+/// Vapeur demandée à un GV, traduite en température du cœur (°C) ou en vitesse de sa pompe primaire (%).
+pub struct Need {
+    /// Avec toute la réserve, puis avec le minimum sous lequel la température ou la vitesse monte.
+    pub full: f64,
+    pub least: f64,
+}
+
+/// Loi mesurée sur chaque GV : sa vapeur suit la vitesse de sa pompe primaire et l'écart entre le cœur et son eau.
+#[derive(Debug, Default)]
+pub struct SteamLaw {
+    steam_gens: [SteamGen; LOOPS],
 }
 
 #[derive(Debug, Default)]
 pub struct CoreTargetLoop {
     goal: Option<f64>,
     now: Option<f64>,
-    steam_gens: [SteamGen; LOOPS],
+    law: SteamLaw,
     /// Dernière montée faite parce que la pression d'un GV baissait (horloge du pilote).
     short_at: Option<f64>,
     raise: DriftWatch,
@@ -126,9 +138,9 @@ fn steady_note(goal: f64) -> Text {
     text!("{goal:.0} °C : la vapeur des turbines, et une réserve si la demande monte")
 }
 
-/// Vitesse de la pompe primaire d'un circuit (%).
+/// Vitesse de la pompe primaire d'un circuit (%), sans ce qui n'augmente plus le débit.
 fn flow(p: &Plant, i: usize) -> f64 {
-    p.primary[i].speed.unwrap_or(100.0)
+    p.primary[i].speed.unwrap_or(100.0).min(useful_speed(p.primary[i].capacity))
 }
 
 /// Température au pas juste au-dessus.
@@ -136,14 +148,101 @@ fn step_up(temp: f64) -> f64 {
     (temp / STEP).ceil() * STEP
 }
 
+impl SteamLaw {
+    /// Vapeur faite par degré d'écart, sur un GV qui débite.
+    fn measure(&mut self, i: usize, p: &Plant, steady: bool, dt: f64) {
+        let (l, sg) = (&p.loops[i], &mut self.steam_gens[i]);
+        if !p.primary[i].running() {
+            *sg = SteamGen::default();
+            return;
+        }
+        let (Some(temp), Some(bar), Some(steam)) = (p.core_temp, l.sg_pressure, l.sg_evaporated) else { return };
+        let gap = temp - l.sg_temperature.unwrap_or_else(|| boiling(bar));
+        let flow = flow(p, i);
+        if !steady || gap < MIN_GAP || flow < MIN_FLOW || steam <= 0.0 || dt <= 0.0 {
+            return;
+        }
+        let seen = steam / gap / flow;
+        let share = dt / (MEASURE_S.min(sg.measured_s) + dt);
+        let per_degree = sg.per_degree.get_or_insert(seen);
+        *per_degree += share * (seen - *per_degree);
+        sg.measured_s += dt;
+    }
+
+    /// Vapeur par °C et par % de vitesse de pompe, une fois mesurée.
+    fn per_degree(&self, i: usize) -> Option<f64> {
+        let sg = &self.steam_gens[i];
+        sg.per_degree.filter(|k| *k > 0.0 && sg.measured_s >= MEASURED_AFTER_S)
+    }
+
+    /// Température du cœur qu'il faut pour la vapeur du circuit `i`, sa pompe primaire à `speed` %.
+    fn temp_needed(&self, i: usize, p: &Plant, settings: &Settings, at: Situation, speed: f64) -> Option<Need> {
+        let per_degree = self.per_degree(i)? * speed.max(MIN_FLOW);
+        let water = held_water(&p.loops[i], settings)?;
+        Some(steam_needed(i, p, settings, at)?.map(|steam| water + steam / per_degree))
+    }
+
+    /// Vitesse de la pompe primaire du circuit `i` (%) qu'il faut pour sa vapeur, le cœur tel qu'il est ; s'il
+    /// doit descendre, pour la température où il va.
+    pub fn speed_needed(&self, i: usize, p: &Plant, settings: &Settings, at: Situation, core: &CoreTarget) -> Option<Need> {
+        let gap = p.core_temp?.min(core.goal) - held_water(&p.loops[i], settings)?;
+        let per_pct = self.per_degree(i)? * gap.max(MIN_GAP);
+        Some(steam_needed(i, p, settings, at)?.map(|steam| steam / per_pct))
+    }
+}
+
+impl Need {
+    fn map(self, f: impl Fn(f64) -> f64) -> Self {
+        Self { full: f(self.full), least: f(self.least) }
+    }
+}
+
+/// Température de l'eau d'un GV (°C) à la pression que tient le contournement.
+fn held_water(l: &SteamLoop, settings: &Settings) -> Option<f64> {
+    let bar = l.sg_pressure?;
+    Some(l.sg_temperature.unwrap_or_else(|| boiling(bar)) + boiling(settings.turbine.steam_pressure_max) - boiling(bar))
+}
+
+/// Vapeur que doit faire le GV du circuit `i` : celle de sa turbine pour la production visée, et la réserve.
+fn steam_needed(i: usize, p: &Plant, settings: &Settings, at: Situation) -> Option<Need> {
+    let l = &p.loops[i];
+    let (valve, bypass) = (l.mscv_actual?.max(0.0), l.bypass_actual?.max(0.0));
+    if valve + bypass < MIN_OPENING {
+        return None;
+    }
+    let ratio = match (at.wanted_mw, p.power_mw()) {
+        (Some(wanted), Some(power)) if power > 1.0 => (wanted / power).clamp_safe(DEMAND_RATIO.0, DEMAND_RATIO.1),
+        _ => 1.0,
+    };
+    let per_pct = l.sg_outlet? / (valve + bypass);
+    let smsi = smsi_bypass_floor(&p.condenser, &settings.condenser);
+    let reserve = if condenser_tired(p, settings) { 0.0 } else { settings.plan().reserve_pct };
+    Some(Need { full: reserve, least: (reserve - RESERVE_SLACK_PCT).max(0.0) }.map(|reserve| per_pct * (valve * ratio + smsi.max(reserve)).min(FULL_OPENING)))
+}
+
+fn losing_vacuum(p: &Plant, settings: &Settings) -> bool {
+    let cs = &settings.condenser;
+    p.condenser.pressure.is_some_and(|bar| bar > 0.5 * (cs.vacuum_ready_pressure + cs.vacuum_lost_pressure))
+}
+
+/// Le condenseur est trop chaud ou perd son vide : pas de vapeur en réserve pour lui.
+fn condenser_tired(p: &Plant, settings: &Settings) -> bool {
+    losing_vacuum(p, settings) || p.condenser.temperature.is_some_and(|t| t > settings.condenser.temp_target + CONDENSER_HOT)
+}
+
 impl CoreTargetLoop {
+    /// Loi de la vapeur mesurée sur chaque GV.
+    pub fn law(&self) -> &SteamLaw {
+        &self.law
+    }
+
     /// `phase` : celle du cycle précédent.
     pub fn update(&mut self, p: &Plant, settings: &Settings, phase: &PhaseInfo, at: Situation, dt: f64, clock: f64) -> CoreTarget {
         let plan = settings.plan();
         let (min, max) = (plan.core_min, plan.core_max);
         let steady = at.temp_rate.is_some_and(|rate| rate.abs() < STEADY_RATE);
         for i in 0..LOOPS {
-            self.measure(i, p, steady, dt);
+            self.law.measure(i, p, steady, dt);
         }
         // Premier cycle du pilote, turbine couplée : la phase n'est pas encore connue.
         let first = self.now.is_none() && p.any_coupled();
@@ -192,43 +291,6 @@ impl CoreTargetLoop {
         *self.now.insert(now)
     }
 
-    /// Vapeur faite par degré d'écart, sur un GV qui débite.
-    fn measure(&mut self, i: usize, p: &Plant, steady: bool, dt: f64) {
-        let (l, sg) = (&p.loops[i], &mut self.steam_gens[i]);
-        if !p.primary[i].running() {
-            *sg = SteamGen::default();
-            return;
-        }
-        let (Some(temp), Some(bar), Some(steam)) = (p.core_temp, l.sg_pressure, l.sg_evaporated) else { return };
-        let gap = temp - l.sg_temperature.unwrap_or_else(|| boiling(bar));
-        let flow = flow(p, i);
-        if !steady || gap < MIN_GAP || flow < MIN_FLOW || steam <= 0.0 || dt <= 0.0 {
-            return;
-        }
-        let seen = steam / gap / flow;
-        let share = dt / (MEASURE_S.min(sg.measured_s) + dt);
-        let per_degree = sg.per_degree.get_or_insert(seen);
-        *per_degree += share * (seen - *per_degree);
-        sg.measured_s += dt;
-    }
-
-    /// Température du cœur qu'il faut pour la vapeur du circuit `i`.
-    fn need(&self, i: usize, p: &Plant, settings: &Settings, ratio: f64, reserve: f64) -> Option<Need> {
-        let (l, sg) = (&p.loops[i], &self.steam_gens[i]);
-        let per_degree = sg.per_degree.filter(|k| *k > 0.0 && sg.measured_s >= MEASURED_AFTER_S)? * flow(p, i).max(MIN_FLOW);
-        let (valve, bypass) = (l.mscv_actual?.max(0.0), l.bypass_actual?.max(0.0));
-        let bar = l.sg_pressure?;
-        if valve + bypass < MIN_OPENING {
-            return None;
-        }
-        let per_pct = l.sg_outlet? / (valve + bypass);
-        // L'eau du GV à la pression que tient le contournement.
-        let water = l.sg_temperature.unwrap_or_else(|| boiling(bar)) + boiling(settings.turbine.steam_pressure_max) - boiling(bar);
-        let smsi = smsi_bypass_floor(&p.condenser, &settings.condenser);
-        let at = |reserve: f64| water + per_pct * (valve * ratio + smsi.max(reserve)) / per_degree;
-        Some(Need { full: at(reserve), least: at((reserve - RESERVE_SLACK_PCT).max(0.0)) })
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn choose(&mut self, p: &Plant, settings: &Settings, plan: &OperatingPlan, phase: &PhaseInfo, at: Situation, goal: f64, clock: f64) -> (f64, Text) {
         let (min, max) = (plan.core_min, plan.core_max);
@@ -241,10 +303,8 @@ impl CoreTargetLoop {
             self.wait();
             return (goal, text!("{goal:.0} °C gardés, le temps qu'une turbine soit en charge et le cœur stable"));
         }
-        let c = &p.condenser;
-        let cs = &settings.condenser;
-        let losing_vacuum = c.pressure.is_some_and(|bar| bar > 0.5 * (cs.vacuum_ready_pressure + cs.vacuum_lost_pressure));
-        let tired = losing_vacuum || c.temperature.is_some_and(|t| t > cs.temp_target + CONDENSER_HOT);
+        let losing_vacuum = losing_vacuum(p, settings);
+        let tired = condenser_tired(p, settings);
 
         // Pression qui tombe : le calcul s'est trompé, ou la demande a monté plus vite que le cœur.
         let low_bar = settings.turbine.steam_pressure_max - SHORT_BAR;
@@ -261,14 +321,9 @@ impl CoreTargetLoop {
             }
         }
 
-        let ratio = match (at.wanted_mw, p.power_mw()) {
-            (Some(wanted), Some(power)) if power > 1.0 => (wanted / power).clamp_safe(DEMAND_RATIO.0, DEMAND_RATIO.1),
-            _ => 1.0,
-        };
-        let reserve = if tired { 0.0 } else { plan.reserve_pct };
         let mut need = Need { full: f64::MIN, least: f64::MIN };
         for &i in &loaded {
-            let Some(one) = self.need(i, p, settings, ratio, reserve) else {
+            let Some(one) = self.law.temp_needed(i, p, settings, at, at.pump_speed[i].unwrap_or_else(|| flow(p, i))) else {
                 return (goal, text!("{goal:.0} °C : mesure de la vapeur de chaque GV en cours"));
             };
             need = Need { full: need.full.max(one.full), least: need.least.max(one.least) };

@@ -225,7 +225,8 @@ fn un_circuit_en_maintenance_pendant_que_les_autres_produisent() {
     assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |sim, _| sim.sg_liquid[1] < 50.0 && sim.sg_drain[1].position < 0.5));
     let mut worst: f64 = 0.0;
     run(&mut sim, &mut pilot, &s, 900.0, 0.5, |sim, t| {
-        assert!(sim.prim_speed[0] > 45.0 && sim.prim_speed[2] > 45.0 && sim.prim_speed[1] < 0.5);
+        // (Vitesse automatique : au moins le minimum réglé.)
+        assert!(sim.prim_speed[0] > 19.0 && sim.prim_speed[2] > 19.0 && sim.prim_speed[1] < 0.5);
         if t % 3600.0 > 0.0 {
             worst = worst.max((sim.grid_mw() - sim.demand_mw).abs());
         }

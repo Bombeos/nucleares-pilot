@@ -189,7 +189,19 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
             ui.end_row();
         }
         Subsystem::Primary => {
-            row(ui, tr!("Vitesse des pompes"), &mut s.primary.speed, 0.0..=100.0, 0.5, tr!(" %"), tr!("Au-delà de 50 %, peu utile d'après les joueurs"));
+            let hint = if s.primary.auto {
+                tr!("Vitesse des pompes en dehors de la production. Profil Puissance et Demande totale : le pilote ne descend pas en dessous")
+            } else {
+                tr!("La vapeur des GV suit cette vitesse, l'usure des pompes aussi. La tuyauterie du jeu passe 1 000 L/min par circuit : une grosse pompe ne donne plus rien au-delà")
+            };
+            row(ui, tr!("Vitesse des pompes"), &mut s.primary.speed, 0.0..=100.0, 0.5, tr!(" %"), hint);
+            ui.label(tr!("Vitesse automatique"));
+            ui.checkbox(&mut s.primary.auto, tr!("en production, suivre la vapeur que prennent les turbines"))
+                .on_hover_text(tr!(
+                    "Le pilote ralentit une pompe quand son GV fait bien plus de vapeur que la turbine n'en prend, et l'accélère quand la \
+                     demande monte. Moins de vapeur part au condenseur, et la pompe s'use moins. La vitesse minimale est dans les réglages avancés"
+                ));
+            ui.end_row();
         }
         Subsystem::Pressurizer => {
             row(ui, tr!("Aspersion ouverte à"), &mut s.pressurizer.spray_open_above, 0.0..=100.0, 0.5, tr!(" bar au-delà du service"), tr!("Vanne de refroidissement, qui fait baisser la pression. « Service » : la pression normale, donnée par le jeu"));
@@ -766,6 +778,7 @@ fn advanced_rows(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
         }
         Subsystem::Primary => {
             row(ui, tr!("Changement max de la vitesse des pompes"), &mut s.primary.ramp, 0.1..=50.0, 0.1, " %/s", "");
+            row(ui, tr!("Vitesse automatique : minimum"), &mut s.primary.min_speed, 10.0..=100.0, 0.5, tr!(" %"), tr!("Si aucune pompe primaire n'atteint 7,5 % (10 % en difficulté avancée), le jeu demande un arrêt d'urgence. Une petite pompe garde au moins 250 L/min, le débit le plus bas essayé en production"));
         }
         Subsystem::Pressurizer => {
             let x = &mut s.pressurizer;

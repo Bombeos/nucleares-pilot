@@ -831,8 +831,8 @@ pub fn metrics(sub: Subsystem, settings: &Settings, report: Option<&PilotReport>
                 return Metric::new(label, "—".into(), "%", if report.is_some() { tr!("absente") } else { "" });
             }
             Metric::new(label, number(p.speed, 0), "%", if p.running { tr!("en marche") } else { tr!("arrêtée") })
-                .bar(Bar::percent(p.speed).target_percent(settings.plan().pump_speed))
-                .hint(tr!("Vitesse de la pompe. Repère champagne : vitesse réglée."))
+                .bar(Bar::percent(p.speed).target_percent(k.pump_speeds[i].unwrap_or(settings.primary.speed)))
+                .hint(tr!("Vitesse de la pompe. Repère champagne : vitesse visée."))
         }),
         Subsystem::Pressurizer => {
             let gap = match (k.pressurizer_pressure, k.pressurizer_operative) {

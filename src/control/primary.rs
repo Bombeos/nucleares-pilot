@@ -3,6 +3,7 @@
 //! - Pompes : amenées à la vitesse voulue en rampe douce (COOLANT_CORE_CIRCULATION_PUMP_x_ORDERED_SPEED).
 //!   Pompe améliorée (capacité annoncée plus grande) : au choix du joueur, vitesse visée divisée par
 //!   le facteur pour garder le débit d'origine (voir [`super::components`]).
+//!   Vitesse automatique ([`super::pump_speed`]) : la vitesse visée est celle que choisit le pilote.
 //!   Cœur à refroidir après un arrêt ([`super::reactor::RodsLoop::cooling`]) : toutes à fond.
 //! - Pressuriseur : le chauffage n'est pas commandable (le jeu le gère). Le pilote ne peut donc
 //!   que faire baisser la pression : aspersion (spray) puis évent quand elle dépasse la pression de
@@ -11,7 +12,7 @@
 use crate::lang::{Joined, Text, text};
 use super::outbox::ValveAction;
 use super::plant::{LOOPS, Plant};
-use super::{Ctx, Level, LoopState, Subsystem, SubsystemReport, show};
+use super::{Ctx, Level, LoopState, Subsystem, SubsystemReport, pump_speed, show};
 use crate::pid::ramp;
 
 pub const SPRAY_VALVE: &str = "Valvula_Pressurizer_Spray";
@@ -34,7 +35,6 @@ impl PrimaryLoop {
     pub fn step(&mut self, ctx: &mut Ctx, active: bool) -> SubsystemReport {
         let settings = ctx.settings;
         let s = &settings.primary;
-        let speed = settings.plan().pump_speed;
         let p = ctx.plant;
         let mut rep = SubsystemReport::new(Subsystem::Primary);
         let installed: Vec<usize> = (0..LOOPS).filter(|&i| p.primary[i].installed).collect();
@@ -83,31 +83,32 @@ impl PrimaryLoop {
             );
             return rep;
         }
-        let keep_flow = settings.components.keep_primary_flow;
         let mut adapted = Vec::new();
         for &i in &managed {
             let factor = ctx.factors.primary_pumps[i];
-            let target = if ctx.cooling {
-                100.0
-            } else if keep_flow {
-                (speed / factor).clamp(0.0, 100.0)
-            } else {
-                speed
-            };
-            if !ctx.cooling && (target - speed).abs() > 0.05 {
-                adapted.push(text!("pompe {} à {target:.0} % (×{factor:.2})", i + 1));
+            let set = pump_speed::set_speed(i, settings, &ctx.factors);
+            let chosen = ctx.pump_speeds.target[i].filter(|_| !ctx.cooling);
+            let target = if ctx.cooling { 100.0 } else { chosen.unwrap_or(set) };
+            if !ctx.cooling && (set - s.speed).abs() > 0.05 {
+                adapted.push(text!("pompe {} à {target:.0} % (×{factor:.2})", i + 1, target = set));
             }
             let current = self.sp_eff[i].or(p.primary[i].ordered).unwrap_or(target);
-            let next = ramp(current, target, s.ramp, ctx.dt);
+            let rate = if chosen.is_some() { ctx.pump_speeds.ramp_rate(i, current, s.ramp) } else { s.ramp };
+            let next = ramp(current, target, rate, ctx.dt);
             self.sp_eff[i] = Some(next);
             ctx.out.number(Subsystem::Primary, &pump_var(i), next, 0.5, ctx.clock);
         }
+        for &i in managed.iter().filter(|_| !ctx.cooling) {
+            if let Some(note) = &ctx.pump_speeds.note[i] {
+                rep.line(text!("Vitesse automatique, pompe {}", i + 1), note.clone());
+            }
+        }
         rep.line(
-            text!("Consigne"),
+            if ctx.pump_speeds.adapting() && !ctx.cooling { text!("Vitesse réglée") } else { text!("Consigne") },
             if ctx.cooling {
-                text!("100 % pour refroidir le cœur (rampe {:.1} %/s), puis {:.0} %", s.ramp, speed)
+                text!("100 % pour refroidir le cœur (rampe {:.1} %/s), puis {:.0} %", s.ramp, s.speed)
             } else {
-                text!("{:.0} % (rampe {:.1} %/s)", speed, s.ramp)
+                text!("{:.0} % (rampe {:.1} %/s)", s.speed, s.ramp)
             },
         );
         if !adapted.is_empty() {

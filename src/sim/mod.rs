@@ -200,7 +200,11 @@ const GAME_MINUTE_S: f64 = 8.0;
 const NOMINAL_THERMAL: f64 = 3000.0;
 /// Capacités annoncées par le jeu pour les pompes d'origine (partie de l'auteur, 2026-12-17).
 pub const SEC_PUMP_CAPACITY: f64 = 90.0;
-pub const PRIMARY_PUMP_CAPACITY: f64 = 3000.0;
+/// Pompe primaire de classe A, celle d'une partie qui commence : 50 % donnent 500 L/min, et la tuyauterie ne la
+/// bride pas.
+pub const PRIMARY_PUMP_CAPACITY: f64 = 1000.0;
+/// Débit au plus dans un circuit primaire (L/min) : une pompe plus forte n'y passe pas davantage.
+const PRIMARY_PIPE: f64 = 1000.0;
 
 /// Composants améliorés : chaque facteur multiplie l'effet du composant (1 = d'origine).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1536,13 +1540,20 @@ impl Sim {
         let mut q_total = 0.0;
         let mut q = [0.0; LOOPS];
         for i in 0..LOOPS {
-            let flow = (self.prim_speed[i] / 100.0 * up.primary_pumps[i]).max(0.0);
+            let flow = (self.prim_speed[i] / 100.0 * up.primary_pumps[i]).clamp(0.0, PRIMARY_PIPE / PRIMARY_PUMP_CAPACITY);
+            // Chaleur comme dans le jeu : proportionnelle au débit. Sinon elle suit moins bien ; les deux lois
+            // donnent la même à 50 %.
+            let carried = if self.steady.is_some() && self.game_cooling.is_none() {
+                flow * 0.5_f64.powf(0.8) / 0.5
+            } else {
+                flow.powf(0.8)
+            };
             let wet = (self.sg_liquid[i] / 5000.0).min(1.0);
             q[i] = match &self.game_cooling {
-                None => UA * flow.powf(0.8) * (self.core_temp - saturation_temp(self.sg_pressure[i])).max(0.0) * wet,
+                None => UA * carried * (self.core_temp - saturation_temp(self.sg_pressure[i])).max(0.0) * wet,
                 Some(water) => {
                     let gap = self.core_temp - water[i];
-                    (if gap > 0.0 { UA } else { UA_BACK }) * flow.powf(0.8) * gap * wet
+                    (if gap > 0.0 { UA } else { UA_BACK }) * carried * gap * wet
                 }
             } * self.core_outlet[i].position
                 / 100.0;
@@ -2617,3 +2628,5 @@ mod quench_tests;
 mod boron_tests;
 #[cfg(test)]
 mod core_target_tests;
+#[cfg(test)]
+mod pump_speed_tests;

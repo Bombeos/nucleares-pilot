@@ -45,6 +45,7 @@ pub mod outbox;
 pub mod phase;
 pub mod plant;
 pub mod primary;
+pub mod pump_speed;
 pub mod quench;
 pub mod reactor;
 pub mod safety;
@@ -71,6 +72,7 @@ pub use outbox::{Command, CommandValue, Outbox, ValveAction};
 pub use phase::{Phase, PhaseInfo};
 pub use plant::{Plant, ValvePanel, Values};
 pub use quench::{Care, StillLit};
+pub use pump_speed::PumpSpeeds;
 pub use reactor::CoreProgram;
 pub use settings::{CoreOrder, MaintenanceTarget, Mode, Modes, SUBSYSTEMS, Settings, Subsystem};
 pub use turbine::{TotalDemandCheck, TotalDemandGauge, TurbineStep};
@@ -172,6 +174,8 @@ pub struct KeyValues {
     pub core_temp_target: f64,
     /// Température que le cœur doit avoir en ce moment, en allant vers la précédente.
     pub core_temp_due: f64,
+    /// Vitesses des pompes primaires choisies par le pilote (%), circuit par circuit.
+    pub pump_speeds: [Option<f64>; plant::LOOPS],
     pub pressurizer_pressure: Option<f64>,
     pub pressurizer_operative: Option<f64>,
     pub boron_ppm: Option<f64>,
@@ -270,6 +274,8 @@ pub struct Ctx<'a> {
     pub core: &'a CoreView,
     /// Température du cœur visée ([`core_target`]).
     pub core_target: &'a CoreTarget,
+    /// Vitesses des pompes primaires choisies par le pilote ([`pump_speed`]).
+    pub pump_speeds: &'a PumpSpeeds,
     /// Capacité de la centrale lue dans le jeu (alternateurs, circuits, bancs) : base des réglages en MW.
     pub capacity: &'a PlantCapacity,
     /// Cœur à refroidir au plus vite après un arrêt ([`reactor::RodsLoop::cooling`]) : pompes,
@@ -288,6 +294,11 @@ pub struct Ctx<'a> {
 impl Ctx<'_> {
     pub fn alert(&mut self, level: Level, subsystem: Subsystem, message: impl Into<Text>) {
         self.alerts.push(Alert { level, subsystem, message: message.into() });
+    }
+
+    /// Le pilote règle lui-même la vapeur : par la température du cœur, ou par la vitesse des pompes primaires.
+    pub fn adapts_steam(&self) -> bool {
+        self.core_target.adapting || self.pump_speeds.adapting()
     }
 }
 
@@ -473,6 +484,7 @@ pub struct Pilot {
     components: components::ComponentTracker,
     core: core_model::CoreTracker,
     core_target: core_target::CoreTargetLoop,
+    pump_speed: pump_speed::PumpSpeedLoop,
     xenon: xenon::XenonForecaster,
     capacity: capacity::CapacityTracker,
     maintenance: maintenance::Maintenance,
@@ -520,6 +532,7 @@ impl Pilot {
             components: components::ComponentTracker::default(),
             core: core_model::CoreTracker::default(),
             core_target: core_target::CoreTargetLoop::default(),
+            pump_speed: pump_speed::PumpSpeedLoop::default(),
             xenon: xenon::XenonForecaster::default(),
             capacity: capacity::CapacityTracker::default(),
             maintenance: maintenance::Maintenance::default(),
@@ -618,6 +631,11 @@ impl Pilot {
         self.engaged[s.index()] != Mode::Manual
     }
 
+    /// Mode voulu par le joueur, sauf si la maintenance suspend cet élément.
+    fn wanted_mode(&self, sub: Subsystem, settings: &Settings) -> Mode {
+        if self.maintenance.holds(sub) { Mode::Manual } else { settings.modes.get(sub) }
+    }
+
     /// Un cycle de régulation. `dt_wall` : temps réel écoulé depuis la lecture précédente (s).
     ///
     /// Tous les automatismes comptent en temps de jeu : `dt` = temps réel × vitesse du jeu
@@ -658,6 +676,9 @@ impl Pilot {
         let temp_rate = self.temp_rate.update(plant.core_temp, dt);
         let secs_per_game_minute = self.game_clock.update(plant.time_stamp, self.clock);
         // Température visée : celle du joueur, ou celle qu'il faut pour la vapeur du moment.
+        let pumps_mode = self.wanted_mode(Subsystem::Primary, settings);
+        let pumps_led = settings.primary.auto && pumps_mode == Mode::Auto;
+        let past = self.components.factors();
         let turbines_led = self.is_engaged(Subsystem::Turbine) && settings.turbine.bypass_control;
         let situation = core_target::Situation {
             core_held: self.is_engaged(Subsystem::Rods) && self.rods.holds_production(),
@@ -666,6 +687,7 @@ impl Pilot {
             all_out: self.turbine.total_demand_setpoint().is_some(),
             asleep,
             temp_rate,
+            pump_speed: std::array::from_fn(|i| pumps_led.then(|| pump_speed::usual(i, &plant, settings, &past))),
         };
         let core_target = self.core_target.update(&plant, settings, &self.last_key.phase, situation, dt, self.clock);
         let phase = self.phase.update(&plant, settings, core_target.now, self.clock, temp_rate);
@@ -673,6 +695,10 @@ impl Pilot {
         let mut alerts = Vec::new();
         // Composants améliorés : mesures et facteurs, avant les automatismes qui s'en servent.
         let factors = self.components.update(&plant, settings, dt, self.clock, &mut alerts);
+        // Vitesse des pompes primaires, une fois connue la température du cœur.
+        let law = self.core_target.law();
+        let pump_speeds =
+            self.pump_speed.update(pumps_mode != Mode::Manual, &plant, settings, &factors, &phase, situation, &core_target, law, self.clock);
         // Modèle du cœur : appris à chaque lecture, même cœur sur OFF.
         let core = self.core.update(&plant, settings, dt, self.clock).clone();
         if let Some(message) = self.core.file_message() {
@@ -688,7 +714,7 @@ impl Pilot {
         // repart des valeurs actuelles du jeu (sans à-coup, même après un essai).
         // Centrale en maintenance : les automatismes sont suspendus de la même façon.
         for sub in Subsystem::ALL {
-            let want = if self.maintenance.holds(sub) { Mode::Manual } else { settings.modes.get(sub) };
+            let want = self.wanted_mode(sub, settings);
             let was = self.engaged[sub.index()];
             if want != was {
                 self.outbox.forget(sub);
@@ -702,6 +728,7 @@ impl Pilot {
                         factors,
                         core: &core,
                         core_target: &core_target,
+                        pump_speeds: &pump_speeds,
                         capacity: &capacity,
                         cooling: false,
                         asleep,
@@ -734,6 +761,7 @@ impl Pilot {
                 factors,
                 core: &core,
                 core_target: &core_target,
+                pump_speeds: &pump_speeds,
                 capacity: &capacity,
                 cooling: false,
                 asleep,
@@ -821,6 +849,7 @@ impl Pilot {
             core_temp: plant.core_temp,
             core_temp_target: core_target.goal,
             core_temp_due: core_target.now,
+            pump_speeds: pump_speeds.target,
             pressurizer_pressure: plant.pressurizer_pressure,
             pressurizer_operative: plant.pressurizer_operative,
             boron_ppm: plant.boron_ppm,
@@ -904,6 +933,7 @@ impl Pilot {
         let core = self.core.view().clone();
         let capacity = self.capacity.capacity().clone();
         let core_target = CoreTarget { goal: settings.rods.target_temp, now: settings.rods.target_temp, ..CoreTarget::default() };
+        let pump_speeds = PumpSpeeds::default();
         for sub in Subsystem::ALL {
             if self.engaged[sub.index()] == Mode::Auto {
                 self.outbox.forget(sub);
@@ -916,6 +946,7 @@ impl Pilot {
                     factors: self.components.factors(),
                     core: &core,
                     core_target: &core_target,
+                    pump_speeds: &pump_speeds,
                     capacity: &capacity,
                     cooling: false,
                     asleep: false,
@@ -937,6 +968,7 @@ impl Pilot {
             factors: self.components.factors(),
             core: &core,
             core_target: &core_target,
+            pump_speeds: &pump_speeds,
             capacity: &capacity,
             cooling: false,
             asleep: false,

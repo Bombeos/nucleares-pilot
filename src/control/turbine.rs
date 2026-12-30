@@ -2341,7 +2341,7 @@ impl TurbineLoop {
                 if bypass_ceiling < TURNING_BYPASS_MAX - 0.5 {
                     yielding.push(text!("{bypass_ceiling:.0} % au plus pour la turbine {n}"));
                 }
-                if gv_high && uses_steam && !cooling && !ctx.core_target.adapting {
+                if gv_high && uses_steam && !cooling && !ctx.adapts_steam() {
                     ctx.alerts.push(super::Alert {
                         level: Level::Info,
                         subsystem: Subsystem::Turbine,
@@ -2718,12 +2718,12 @@ impl TurbineLoop {
         }
         // Vapeur envoyée au condenseur en production : le cœur fait plus de vapeur que les turbines
         // n'en prennent (c'est de l'énergie perdue). Rien à dire si le pilote s'en occupe déjà
-        // ([`super::core_target`]) : il garde exprès une réserve.
+        // ([`super::core_target`], [`super::pump_speed`]) : il garde exprès une réserve.
         let dump_open = (0..LOOPS)
             .filter(|&i| p.loops[i].turbine_installed && self.units[i].step == TurbineStep::Loaded)
             .filter_map(|i| p.loops[i].bypass_actual)
             .fold(0.0_f64, f64::max);
-        let handled = ctx.core_target.adapting && !td_on;
+        let handled = ctx.adapts_steam() && !td_on;
         if self.dumping.check(s.bypass_control && n_loaded > 0 && dump_open > DUMPING_PCT && !handled, clock, DUMPING_S) {
             ctx.alerts.push(super::Alert {
                 level: Level::Info,
@@ -2742,14 +2742,15 @@ impl TurbineLoop {
                 } else {
                     text!(
                     "Contournement ouvert à {dump_open:.0} % en production : de la vapeur part au condenseur au lieu des \
-                     turbines, le cœur en fait plus que la demande. Pour que le pilote baisse sa température tout seul : cœur sur \
-                     AUTO, et profil « Éco » choisi sur sa page"
+                     turbines, les GV en font plus que la demande. Pour que le pilote s'en occupe : pompes primaires sur AUTO \
+                     avec « Vitesse automatique » cochée, ou cœur sur AUTO avec le profil « Éco »"
                     )
                 },
             });
         }
-        // (Le pilote monte lui-même la température jusqu'au maximum réglé.)
-        if at_max && (!ctx.core_target.adapting || ctx.core_target.goal >= settings.plan().core_max) {
+        // (Le pilote monte lui-même la température jusqu'au maximum réglé, et la vitesse des pompes primaires.)
+        let rising = ctx.core_target.adapting && ctx.core_target.goal < settings.plan().core_max || ctx.pump_speeds.can_rise.contains(&true);
+        if at_max && !rising {
             ctx.alerts.push(super::Alert {
                 level: Level::Info,
                 subsystem: Subsystem::Turbine,

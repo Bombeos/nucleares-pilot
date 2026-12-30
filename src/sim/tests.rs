@@ -138,6 +138,8 @@ fn le_bore_ramene_les_barres_dans_la_plage() {
     let mut pilot = Pilot::new();
     let mut settings = all_auto();
     settings.rods.target_temp = 303.0;
+    // (Pompes primaires tenues à 50 % : ralenties, le cœur chaufferait moins et ferait moins de xénon.)
+    settings.primary.auto = false;
     let mut max_temp: f64 = 0.0;
     let mut min_temp: f64 = 1000.0;
     let mut first_in_band = None;
@@ -190,6 +192,8 @@ fn passer_le_bore_en_manuel_arrete_l_injection() {
     let mut pilot = Pilot::new();
     let mut settings = all_auto();
     settings.rods.target_temp = 303.0;
+    // (Pompes primaires tenues à 50 % : ralenties, le cœur chaufferait moins et ferait moins de xénon.)
+    settings.primary.auto = false;
     let mut injecting_seen = false;
     // On avance jusqu'au premier à-coup d'injection (le pilote attend d'abord que le xénon soit stable).
     for _ in 0..3600 {
@@ -625,6 +629,8 @@ fn partie_22_12() -> (Sim, Settings, Pilot) {
     sim.rods_ordered = 84.0;
     let mut settings = all_auto();
     settings.rods.target_temp = 303.0;
+    // (Pompes primaires tenues à 50 % : ralenties, le cœur chaufferait moins et ferait moins de xénon.)
+    settings.primary.auto = false;
     // La centrale se pose à la faible demande, bore sur OFF ; puis on remet le bore et le poison
     // du moment où l'auteur a lancé le pilote.
     settings.modes.set(Subsystem::Boron, Mode::Manual);
@@ -750,6 +756,8 @@ fn a_forte_puissance_le_bore_attend_que_le_xenon_se_stabilise() {
     let mut pilot = Pilot::new();
     let mut settings = all_auto();
     settings.rods.target_temp = 303.0;
+    // (Pompes primaires tenues à 50 % : ralenties, le cœur chaufferait moins et ferait moins de xénon.)
+    settings.primary.auto = false;
     let mut first = None;
     let mut waiting = String::new();
     for _ in 0..40 {
@@ -2485,7 +2493,8 @@ fn turbine_en_montee_garde_sa_vapeur_et_ne_se_croit_pas_couplee() {
     sim.bypass_ordered = [60.0; LOOPS];
     sim.bypass = [60.0; LOOPS];
     sim.sg_outlet_max[0] = 450.0;
-    let settings = all_auto();
+    let mut settings = all_auto();
+    settings.primary.auto = false;
     let mut pilot = Pilot::new();
     let mut loaded_uncoupled = false;
     let mut t_sync = None;
@@ -3020,7 +3029,9 @@ fn composants_turbines_ameliorees_sans_battement() {
 
 #[test]
 fn composants_pompes_gv_capacite_lue_tout_de_suite_puis_mesuree() {
-    let settings = all_auto();
+    let mut settings = all_auto();
+    // (Pompes primaires tenues à 50 % : ralenties, le cœur chaufferait moins et ferait moins de xénon.)
+    settings.primary.auto = false;
     let (mut sim, mut pilot) = plant_then_upgrade(Upgrades { sec_pumps: [3.0; LOOPS], ..Upgrades::default() }, &settings);
     // Le jeu annonce la nouvelle capacité : le facteur suit dès la lecture suivante.
     run(&mut sim, &mut pilot, &settings, 2.0, 0.5, |_, _| {});
@@ -3083,6 +3094,8 @@ fn composants_pompe_de_bore_amelioree_a_coups_plus_courts() {
     let mut pilot = Pilot::new();
     let mut settings = all_auto();
     settings.rods.target_temp = 303.0;
+    // Pompes primaires tenues à 50 % : ralenties, elles feraient bouger ce que l'essai mesure.
+    settings.primary.auto = false;
     run(&mut sim, &mut pilot, &settings, 3600.0, 1.0, |_, _| {});
     let book = pilot.components_book().clone();
     let reference = book.dosing.reference.expect("référence du dosage prise pendant l'injection");
@@ -3119,6 +3132,7 @@ fn composants_pompe_de_bore_amelioree_a_coups_plus_courts() {
 #[test]
 fn composants_pompes_primaires_debit_garde_sur_option() {
     let mut settings = all_auto();
+    settings.primary.auto = false;
     let (mut sim, mut pilot) = plant_then_upgrade(Upgrades { primary_pumps: [2.0; LOOPS], ..Upgrades::default() }, &settings);
     let normal = settings.primary.speed;
     // Par défaut on profite du débit en plus : vitesse inchangée.
@@ -3873,7 +3887,10 @@ fn turbine_suit_une_forte_hausse_de_demande_le_contournement_cede_d_avance() {
     // de 20 à 150 MW, la turbine prend sa part de cette vapeur : le contournement lui laisse la place de
     // son admission d'avance (contournement + admission ≤ 98 %), la sortie du GV ne bouge pas, donc ni
     // la pression du GV, ni le cœur. Avant, il ne cédait qu'une fois la turbine à court de vapeur.
-    let (mut sim, settings, mut pilot) = game_like_coupled(20.0, 600.0);
+    // Pompe primaire de nouveau à 50 %, comme ce jour-là : le pilote l'avait ralentie, faute de demande.
+    let (mut sim, mut settings, mut pilot) = game_like_coupled(20.0, 600.0);
+    settings.primary.auto = false;
+    run(&mut sim, &mut pilot, &settings, 300.0, 0.5, |_, _| {});
     let consumption = sim.consumption_kw / 1000.0;
     let p0 = sim.sg_pressure[0];
     let out0 = sim.sg_outlet[0];

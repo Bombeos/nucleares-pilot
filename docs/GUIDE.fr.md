@@ -222,7 +222,7 @@ langue, pour comparer les parties d'un joueur à l'autre.
 |---|---|
 | Sécurités | Alarme à 390 °C. Enfonce les barres par paliers si le cœur dépasse 400 °C, monte trop vite, ou si le jeu affiche une alarme de température. **SCRAM automatique à 420 °C** (option cochée par défaut, décochable sur la carte du cœur). Pompe GV à fond si un GV se vide. Vanne de décharge du pressuriseur en surpression. Prévient quand la centrale n'a plus ni turbine ni alimentation externe. Si « Sécurités » est sur OFF, le pilote n'appuie jamais sur le SCRAM : une alerte rouge te demande de le faire. |
 | Pressuriseur | Le jeu tient déjà la pression avec son thermostat. En plus, en surpression : vanne de refroidissement puis vanne de purge, refermées ensuite. |
-| Pompes primaires | Amène les pompes à la vitesse voulue (50 %), en rampe douce. |
+| Pompes primaires | En production, règle la vitesse de chaque pompe sur la vapeur que prend sa turbine (« Vitesse automatique », cochée par défaut). Le reste du temps, ou case décochée, amène les pompes à la vitesse voulue (50 %), en rampe douce. |
 
 Les **alertes** (alarmes du jeu, cœur chaud, vide faible, niveaux, pompes à sec…) s'affichent
 toujours, même sur OFF.
@@ -531,8 +531,11 @@ réelle dépend de ta demande, de ta température et de ton combustible.
 | Profil | Température du cœur | Vapeur en réserve |
 |---|---|---|
 | **Éco** | la plus basse qui suffit aux turbines, de 325 °C à la température que tu règles | 10 % de contournement |
-| **Normal** | celle que tu règles (350 °C), sans changer | aucune consigne |
-| **Puissance** | celle que tu règles, sans changer | 25 % de contournement, par la vitesse des pompes primaires |
+| **Normal** | celle que tu règles (350 °C), sans changer | 10 % de contournement |
+| **Puissance** | celle que tu règles, sans changer | 25 % de contournement, pompes primaires jamais sous leur vitesse réglée |
+
+Dans les trois profils, la vitesse des pompes primaires ajuste ensuite la vapeur (voir « Vitesse automatique des pompes primaires »
+plus bas). Cette case décochée, Normal et Puissance sont identiques.
 
 Puissance ne chauffe pas plus : vers 361 °C (355 °C en difficulté avancée), la pression du cœur est telle que le jeu demande un
 arrêt d'urgence. Le panneau « Niveau opérationnel » du jeu ne regarde que la température du cœur : Faible sous 324 °C, Normal
@@ -551,8 +554,28 @@ qui suffit, par pas de 5 °C :
 - pendant la Demande totale, le cœur va à la température que tu as réglée ; pendant ton sommeil, il ne descend pas.
 
 La ligne « Température adaptée » de la carte dit ce que le pilote fait et pourquoi. Sur le faux jeu réglé comme cette partie, le
-cœur descend à 325 °C pour 30 MW et le contournement passe de 70 % à 41 % ; à 300 MW il remonte à 335 °C, et la production monte
-aussi vite que si le cœur était resté à 350 °C.
+cœur descend à 325 °C pour 30 MW et le contournement passe de 70 % à 41 % avec la pompe tenue à 50 %, 18 % avec la vitesse
+automatique ; à 300 MW il remonte à 335 °C, et la production monte aussi vite que si le cœur était resté à 350 °C. La température
+se choisit pour des pompes primaires à leur vitesse réglée, pas à celle du moment : les deux réglages ne se courent pas après.
+
+**Vitesse automatique des pompes primaires** (page des pompes primaires, « Réglages », cochée par défaut). La vapeur d'un GV suit le
+débit de sa pompe primaire (mesuré dans les journaux de l'auteur, de 250 à 750 L/min), et l'usure d'une pompe suit sa vitesse. En
+production, pour chaque circuit dont la turbine est en charge, le pilote choisit la vitesse la plus basse qui donne la vapeur de la
+turbine et la réserve du profil, par pas de 5 % :
+
+- il accélère après 5 s quand la vapeur manque, sans attendre le cœur ; il ne ralentit qu'après 5 min de vapeur en trop, doucement
+  (0,1 % par seconde), pour que le cœur garde sa température avec peu de mouvements de barres ;
+- il ne descend pas sous 20 % (réglages avancés), ni sous 250 L/min ou 25 % pour une petite pompe : le jeu demande un arrêt
+  d'urgence si aucune pompe primaire n'atteint 7,5 % (10 % en difficulté avancée) ;
+- il ne dépasse pas ce que la tuyauterie laisse passer, 1 000 L/min par circuit : une pompe de 1 500 L/min ne donne plus rien
+  au-delà de 67 % ;
+- il n'accélère pas si la pompe du GV est déjà à fond ou si le GV manque d'eau : plus de vapeur le viderait ;
+- profil Puissance, Demande totale, ou cœur trop chaud de plus de 10 °C : jamais sous la vitesse que tu as réglée ;
+- hors production, ou 30 s après le découplage d'une turbine : retour à la vitesse réglée. Pendant ton sommeil, il ne ralentit pas.
+
+Les lignes « Vitesse automatique » de la carte disent ce que le pilote fait et pourquoi. Sur le faux jeu réglé comme la partie de
+l'auteur, à 30 MW et 350 °C, la pompe passe de 50 à 25 % et le contournement de 70 à 33 %, le cœur restant à 1 °C près ; de 30 à
+300 MW, la production monte aussi vite qu'avec la pompe à 50 %. Pas encore essayé dans le vrai jeu.
 
 Quand même le meilleur niveau de bore ne suffit plus, une alerte le dit un jour de jeu à l'avance : il faut prévoir un arrêt. Une
 cellule neuve rend de la marge, et dans le code du jeu réparer le cœur (maintenance) remet l'iode et le xénon à zéro.
@@ -619,7 +642,7 @@ vaut pour une nouvelle partie à une turbine non améliorée et pour une central
   trop basse pour plusieurs.
 - **Restent réglés à la main** : aucune capacité. Les réglages « (secours) » ne servent que si le jeu ne
   donne pas son inventaire. Ce qui reste à toi : les températures et pressions de conduite (elles ne
-  dépendent pas de la taille de la centrale), les seuils d'alerte et la vitesse des pompes primaires.
+  dépendent pas de la taille de la centrale), les seuils d'alerte et la vitesse des pompes primaires hors production.
 
 ### Circuits en service
 
@@ -1216,6 +1239,7 @@ src/
     lowest_heat.rs     chaleur la plus basse qui tient la température du cœur
     core_target.rs     température du cœur visée : la tienne, ou adaptée à la vapeur qu'il faut
     primary.rs         pompes primaires et pressuriseur
+    pump_speed.rs      vitesse automatique des pompes primaires
     secondary.rs       générateurs de vapeur (par phase, trois éléments, évents)
     turbine.rs         turbines et production (lancement, synchro, charge, baisse, survitesse)
     condenser.rs       condenseur (par phase : appoint, circulation, vide, éjecteurs, rétention)

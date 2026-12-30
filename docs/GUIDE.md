@@ -204,7 +204,7 @@ from different players can be compared.
 |---|---|
 | Safety | Alarm at 390 °C. Inserts the rods in steps if the core goes above 400 °C, heats too fast, or if the game shows a temperature alarm. **Automatic SCRAM at 420 °C** (on by default, can be unticked on the core card). SG pump at full speed if an SG is running dry. Pressurizer relief valve on overpressure. Warns when the plant has neither a turbine nor the external supply. If "Safety" is OFF, the pilot never presses SCRAM: a red alert asks you to do it. |
 | Pressurizer | The game already holds the pressure with its own thermostat. On top of that, on overpressure: spray valve, then vent valve, closed again afterwards. |
-| Primary pumps | Brings the pumps to the chosen speed (50%), in a gentle ramp. |
+| Primary pumps | In production, sets the speed of each pump from the steam its turbine takes ("Automatic speed", on by default). The rest of the time, or with the box unticked, brings the pumps to the chosen speed (50%), in a gentle ramp. |
 
 **Alerts** (game alarms, hot core, weak vacuum, levels, dry pumps…) are always shown, even when OFF.
 
@@ -504,8 +504,11 @@ the real time depends on your demand, your temperature and your fuel.
 | Profile | Core temperature | Steam in reserve |
 |---|---|---|
 | **Eco** | the lowest that is enough for the turbines, from 325 °C to the temperature you set | 10% of bypass |
-| **Normal** | the one you set (350 °C), unchanged | no target |
-| **Power** | the one you set, unchanged | 25% of bypass, through the speed of the primary pumps |
+| **Normal** | the one you set (350 °C), unchanged | 10% of bypass |
+| **Power** | the one you set, unchanged | 25% of bypass, primary pumps never below the speed you set |
+
+In all three profiles, the speed of the primary pumps then adjusts the steam (see "Automatic speed of the primary pumps" below).
+With that box unticked, Normal and Power are the same.
 
 Power does not run any hotter: around 361 °C (355 °C on advanced difficulty), the core pressure is such that the game calls for an
 emergency shutdown. The "Operational level" panel in the game only looks at the core temperature: Low below 324 °C, Normal up to
@@ -524,8 +527,27 @@ enough, in steps of 5 °C:
 - during the Total demand, the core goes to the temperature you set; while you sleep, it does not go down.
 
 The "Adaptive temperature" line of the card says what the pilot is doing and why. On the mock game set up like this game, the core
-goes down to 325 °C for 30 MW and the bypass goes from 70% to 41%; at 300 MW it goes back up to 335 °C, and output rises as fast as
-if the core had stayed at 350 °C.
+goes down to 325 °C for 30 MW and the bypass goes from 70% to 41% with the pump held at 50%, 18% with the automatic speed; at
+300 MW it goes back up to 335 °C, and output rises as fast as if the core had stayed at 350 °C. The temperature is chosen for
+primary pumps at the speed you set, not at their speed of the moment: the two settings do not chase each other.
+
+**Automatic speed of the primary pumps** (primary pumps page, "Settings", on by default). The steam of an SG follows the flow of
+its primary pump (measured in the author's logs, from 250 to 750 L/min), and the wear of a pump follows its speed. In production, for
+each loop whose turbine is loaded, the pilot picks the lowest speed that gives the steam of the turbine and the reserve of the
+profile, in steps of 5%:
+
+- it speeds up after 5 s when steam is missing, without waiting for the core; it only slows down after 5 minutes of excess steam,
+  gently (0.1% per second), so that the core keeps its temperature with few rod movements;
+- it does not go below 20% (advanced settings), nor below 250 L/min or 25% for a small pump: the game calls for an emergency
+  shutdown if no primary pump reaches 7.5% (10% on advanced difficulty);
+- it does not go above what the piping lets through, 1,000 L/min per loop: a 1,500 L/min pump gives nothing more beyond 67%;
+- it does not speed up if the SG pump is already flat out or if the SG is short of water: more steam would empty it;
+- Power profile, Total demand, or core more than 10 °C too hot: never below the speed you set;
+- outside production, or 30 s after a turbine goes off the grid: back to the speed you set. While you sleep, no slowing down.
+
+The "Automatic speed" lines of the card say what the pilot is doing and why. On the mock game set up like the author's game, at 30 MW
+and 350 °C, the pump goes from 50 to 25% and the bypass from 70 to 33%, with the core within 1 °C; from 30 to 300 MW, output rises as
+fast as with the pump at 50%. Not tried in the real game yet.
 
 When even the best boron level is no longer enough, an alert says so one game day ahead: plan a shutdown. A new cell gives some
 margin back, and in the game's code, repairing the core (maintenance) resets iodine and xenon to zero.
@@ -589,7 +611,7 @@ and a fully upgraded plant.
   taking a turbine off the grid when demand is too low for several.
 - **Still set by hand**: no capacity. The "(fallback)" settings are only used if the game does not give its
   inventory. What stays yours: the operating temperatures and pressures (they do not depend on the size of the
-  plant), the alert thresholds, and the speed of the primary pumps.
+  plant), the alert thresholds, and the speed of the primary pumps outside production.
 
 ### Loops in service
 
@@ -1132,6 +1154,7 @@ src/
     lowest_heat.rs     lowest heat that holds the core temperature
     core_target.rs     target core temperature: yours, or adapted to the steam needed
     primary.rs         primary pumps and pressurizer
+    pump_speed.rs      automatic speed of the primary pumps
     secondary.rs       steam generators (by phase, three-element control, vents)
     turbine.rs         turbines and production (start, synchronization, load, reduction, overspeed)
     condenser.rs       condenser (by phase: make-up, circulation, vacuum, ejectors, retention tank)

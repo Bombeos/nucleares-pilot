@@ -12,6 +12,8 @@ const HOUR: f64 = 60.0 * GAME_MINUTE_S;
 fn partie_28_12(ppm: f64, iodine: f64, xenon: f64) -> (Sim, Settings, Pilot) {
     let mut settings = all_auto();
     settings.rods.target_temp = 303.0;
+    // Pompes primaires à 50 %, comme ce jour-là ([`barres_calmes_pompes_automatiques`] : vitesse automatique).
+    settings.primary.auto = false;
     let mut sim = Sim::new().with_game_poison(iodine, xenon).with_game_heat();
     sim.demand_profile = vec![(0.0, 150.0)];
     sim.gc.onset = 100.0;
@@ -258,6 +260,28 @@ fn barres_calmes_quand_le_bore_et_la_demande_changent() {
             });
             assert!(c.per_min <= 6.0 && c.low > 299.0 && c.high < 306.0 && c.peaks == 0, "{c:?}");
         });
+    });
+}
+
+#[test]
+fn barres_calmes_pompes_automatiques() {
+    // Vitesse automatique des pompes primaires : la baisse se paie de quelques mouvements, étalés, puis elles sont aussi calmes qu'à vitesse fixe.
+    std::thread::scope(|scope| {
+        for (speed, dt, refresh) in [("×1", 0.4, 2.0), ("×4", 0.65, 4.0), ("plus vite", 1.3, 11.0)] {
+            for settled in [false, true] {
+                scope.spawn(move || {
+                    let c = clicks(&format!("{speed}, pompes automatiques, déjà ralenties {settled}"), dt, |sim, s| {
+                        *sim = std::mem::take(sim).with_game_heat().with_game_readings(refresh);
+                        s.primary.auto = true;
+                        if settled {
+                            run(sim, &mut Pilot::new(), s, 1500.0, dt, |_, _| {});
+                        }
+                    });
+                    assert!(c.per_min <= if settled { 2.3 } else { 4.0 } && c.travel < 16.0, "{speed} : les barres claquent, {c:?}");
+                    assert!(c.low > 301.0 && c.high < 304.5 && c.peaks == 0, "{speed} : {c:?}");
+                });
+            }
+        }
     });
 }
 

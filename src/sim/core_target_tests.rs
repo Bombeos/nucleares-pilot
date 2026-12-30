@@ -8,13 +8,15 @@ use crate::control::{Phase, Pilot, Settings, Subsystem, TurbineStep};
 
 /// Le circuit 1 seul en service, à 350 °C et 65 bar. Vapeur du GV et MW par % d'admission comme dans ses
 /// journaux : à 350 °C, le GV remplit 75 % d'ouverture, et 1 % d'admission donne ≈ 6 MW.
-fn one_turbine(demand: f64) -> (Sim, Settings, Pilot) {
+pub(super) fn one_turbine(demand: f64) -> (Sim, Settings, Pilot) {
     let mut settings = all_auto();
     settings.rods.target_temp = 350.0;
     settings.turbine.in_service = [true, false, false];
+    // Pompe tenue à 50 % : la température seule ([`super::pump_speed_tests`] pour les deux).
+    settings.primary.auto = false;
     let mut sim = Sim::new().with_game_poison(66.0, 64.0);
     sim.demand_profile = vec![(0.0, demand)];
-    sim.upgrades.primary_pumps = [0.42; LOOPS];
+    sim.upgrades.primary_pumps = [0.5; LOOPS];
     for i in 1..LOOPS {
         sim.open_breaker(i);
         sim.prim_switch[i] = false;
@@ -123,7 +125,7 @@ fn adapted(demand: f64) -> (Sim, Settings, Pilot) {
     (sim, settings, pilot)
 }
 
-fn set_demand(sim: &mut Sim, mw: f64) {
+pub(super) fn set_demand(sim: &mut Sim, mw: f64) {
     sim.demand_profile = vec![(0.0, mw)];
 }
 
