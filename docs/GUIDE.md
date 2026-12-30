@@ -366,17 +366,23 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
     difficulty, or at once if the fuel is raised. Right after its launch, the pilot does not know how long the core has
     been out: it counts from there;
   - the core water goes through the CST, which empties after it. Untick "Also empty the core water reserve (CST)" to keep
-    it: the return to service is about three times faster.
+    it: the return to service is about ten minutes shorter at ×1 speed.
 - **Return to service** fills what was emptied, in this order:
   1. drain valves closed;
-  2. CST filled from the external reservoir (internal freight pump and its valve; the external pump too if that reservoir is
-     low), while the core fills from the CST;
-  3. condenser filled by its make-up, then SG pumps and primary pumps restarted;
-  4. **"You can restart the core"** (about 20 minutes at ×1 speed, 7 if the CST was kept): the automatic controls fill the
+  2. CST filled from the external reservoir by the internal freight pump: valve M03 open, M01 and M02 closed, then put back
+     as they were. If the external reservoir does not hold enough water, its own pump fills it too;
+  3. core filled from the CST, and condenser by its make-up at the same time;
+  4. SG pumps then primary pumps restarted;
+  5. **"You can restart the core"** (about 25 minutes at ×1 speed, 15 if the CST was kept): the automatic controls fill the
      SGs and put back the boron that left with the core water, and the CST finishes filling.
 
-  If the CST does not rise, the pilot stops the pump and tells you what to check. Closing the pilot stops the filling
-  pumps it had started.
+  **Each pump waits until the tank it draws from holds enough water**, instead of stopping and starting again: the core pump
+  starts once the CST holds everything the core is missing. The step then shows the volume reached and the volume needed. A
+  pump running dry, or into a full tank, wears out in the game.
+
+  The pilot tells you what to do when it cannot fill a tank itself: CST or external reservoir that does not rise, freight
+  pump switched on but not turning, condenser empty while its system is OFF, no boric acid left to put the boron back.
+  Closing the pilot stops the filling pumps it had started.
 - **Three other options**, off by default because the game does not require them: lower the pressure of the primary
   circuit, drain only the steam generators (not needed with the previous option), raise the fuel. Choose them before
   step 2; the first and the third are only used for the whole plant.

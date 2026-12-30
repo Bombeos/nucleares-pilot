@@ -649,6 +649,8 @@ pub struct ServiceReadings {
     pub primary_store: Option<f64>,
     /// FREIGHT_PUMP_FEEDWATER_SWITCH : pompe de charge du circuit primaire (le jeu la nomme « feedwater »).
     pub core_fill_switch: Option<bool>,
+    /// FREIGHT_PUMP_FEEDWATER_ACTIVE : cette pompe tourne vraiment.
+    pub core_fill_active: Option<bool>,
     /// CORE_EXTERNAL_COOLANT_RESERVOIR_VOLUME : réservoir extérieur (L), où se remplit le CST.
     pub reservoir: Option<f64>,
     /// FREIGHT_PUMP_INTERNAL_SWITCH : du réservoir extérieur au CST. FREIGHT_PUMP_EXTERNAL_SWITCH : remplit ce
@@ -679,6 +681,7 @@ impl ServiceReadings {
             core_water: num(values, "COOLANT_CORE_QUANTITY_IN_VESSEL"),
             primary_store: num(values, "CORE_PRIMARY_CIRCUIT_COOLING_TANK_VOLUME"),
             core_fill_switch: flag(values, "FREIGHT_PUMP_FEEDWATER_SWITCH"),
+            core_fill_active: flag(values, "FREIGHT_PUMP_FEEDWATER_ACTIVE"),
             reservoir: num(values, "CORE_EXTERNAL_COOLANT_RESERVOIR_VOLUME"),
             store_pump_switch: flag(values, "FREIGHT_PUMP_INTERNAL_SWITCH"),
             reservoir_pump_switch: flag(values, "FREIGHT_PUMP_EXTERNAL_SWITCH"),

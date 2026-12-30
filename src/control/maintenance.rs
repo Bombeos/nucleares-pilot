@@ -14,8 +14,13 @@
 //! prête avant que l'eau soit partie.
 //!
 //! Au retour, il remet l'eau avant de relancer les pompes : la réserve du cœur (CST) depuis le réservoir
-//! extérieur, le cœur depuis cette réserve, le condenseur par son appoint. Il rend alors la main aux
-//! automatismes, qui remplissent les GV et remettent le bore, et finit de remplir la réserve.
+//! extérieur, le cœur depuis cette réserve, et en même temps le condenseur par son appoint. Il rend alors la
+//! main aux automatismes, qui remplissent les GV et remettent le bore, et finit de remplir la réserve.
+//!
+//! Chaque pompe ne démarre qu'une fois assez d'eau dans la cuve où elle puise ([`can_draw`]) : la pompe de
+//! charge vide le CST quatre fois plus vite qu'il ne se remplit, et lancée trop tôt elle s'arrêtait et
+//! repartait sans cesse. À sec, ou vers une cuve pleine, le jeu use la pompe. L'appoint du condenseur et la
+//! pompe externe puisent dans une réserve sans fin, que le jeu ne montre pas.
 //!
 //! Le jeu refuse la réparation d'un composant qui n'est pas dans l'état voulu et la fait échouer si cet
 //! état change en route : ce que le pilote a arrêté est donc tenu arrêté. Un élément remis sur OFF n'est
@@ -63,18 +68,21 @@ const EMPTY_BAR: f64 = 1.1;
 /// partie de l'auteur, sur 118 568).
 const CORE_WATER_LOW: f64 = 100_000.0;
 const CORE_WATER_NORMAL: f64 = 112_000.0;
-/// Réserve du circuit primaire (L) : la pompe de charge s'arrête sous la première, repart à la seconde.
-const STORE_EMPTY: f64 = 500.0;
-const STORE_BACK: f64 = 5_000.0;
-/// Ce qui doit rester dans cette réserve une fois le cœur rempli, sinon le pilote la remplit, et son volume
-/// normal (elle déborde à 150 000 L).
+/// Ce qui reste dans une cuve quand une pompe de charge cesse d'y puiser (L).
+const SOURCE_EMPTY: f64 = 500.0;
+/// Ce qui doit rester dans la réserve du circuit primaire (L) une fois le cœur rempli, sinon le pilote la
+/// remplit, et son volume normal (elle déborde à 150 000 L).
 const STORE_LOW: f64 = 100_000.0;
 const STORE_NORMAL: f64 = 148_000.0;
-/// Réservoir extérieur sous ce volume (L) : sa propre pompe est lancée aussi.
+/// Pleine, elle ne se remplit de nouveau qu'une fois descendue de ce volume (L).
+const STORE_SLACK: f64 = 10_000.0;
+/// Avance que le réservoir extérieur (L) doit avoir pour que le CST y puise pendant que sa propre pompe le
+/// remplit, au même débit.
 const RESERVOIR_LOW: f64 = 20_000.0;
-/// Une réserve qui ne monte pas de ce volume (L) en ce temps (s de jeu), pompe en marche, est rendue au joueur.
+/// Une réserve qui ne monte pas de ce volume (L) en ce temps (s de jeu, vannes comprises) est rendue au joueur ;
+/// une pompe de charge allumée qui ne tourne pas, aussi.
 const STORE_STEP: f64 = 50.0;
-const STORE_STUCK_S: f64 = 60.0;
+const FILL_STUCK_S: f64 = 120.0;
 /// Condenseur sous ce niveau (%) : il est rempli avant de relancer les pompes des GV, qui y prennent leur eau.
 const CONDENSER_LOW: f64 = 20.0;
 /// Durée (min de jeu) pendant laquelle le combustible chauffe encore une fois éteint, en difficulté normale
@@ -116,6 +124,9 @@ pub const STORE_DRAIN: &str = "Valvula_Purgar_Coolant";
 const STORE_PUMP: &str = "FREIGHT_PUMP_INTERNAL_SWITCH";
 const RESERVOIR_PUMP: &str = "FREIGHT_PUMP_EXTERNAL_SWITCH";
 pub const STORE_FEED: &str = "Valve_Q_TANQUE_AGUA_MAIN";
+/// Vannes M01 et M02 du même tableau, vers les autres cuves (chimie et piscine) : le jeu demande de les fermer
+/// pour remplir le CST, qui n'aurait sinon que le reste de l'eau.
+pub const STORE_BRANCHES: [&str; 2] = ["Valve_Q_TANQUE_AGUA", "Valve_Q_TANQUE_AGUA_CORE_EXTERNO"];
 pub fn turbine_vent(i: usize) -> String {
     format!("VALVULA_VENT_TURBINA_0{}", i + 1)
 }
@@ -163,6 +174,8 @@ pub struct Changes {
     pub filling_store: bool,
     pub store_feed: bool,
     pub reservoir_pump: bool,
+    /// Vannes vers les autres cuves, fermées le temps de remplir le CST.
+    pub store_branches: Vec<String>,
 }
 
 fn note<T: PartialEq>(list: &mut Vec<T>, item: T) {
@@ -391,11 +404,13 @@ pub struct Maintenance {
     venting: bool,
     /// Horloge du jeu (min) la dernière fois que le cœur a été vu allumé ; au lancement, l'heure du lancement.
     last_lit: Option<f64>,
-    /// Dernier volume du CST (L) qui a bougé pendant son remplissage, depuis quand il ne bouge plus, et s'il est
-    /// rendu au joueur pour cela.
-    store_mark: Option<f64>,
+    /// Dernier volume (L) qui a bougé pendant le remplissage du CST (le sien, ou celui du réservoir extérieur s'il
+    /// faut d'abord l'attendre : `false`), depuis quand il ne bouge plus, et s'il est rendu au joueur pour cela.
+    store_mark: Option<(bool, f64)>,
     store_watch: DriftWatch,
     store_stuck: bool,
+    /// Pompes de charge du cœur et du condenseur allumées, mais qui ne tournent pas.
+    fill_dead: [DriftWatch; 2],
     /// Horloge du jeu (min) à la dernière production.
     last_energy: Option<f64>,
     conditions: ConditionTracker,
@@ -887,41 +902,57 @@ impl Maintenance {
         }
         self.reopen_valves(run, job);
         self.refill_store(run, job);
-        let supplied = job.changes.filling_store && !self.store_stuck && closing(p, STORE_DRAIN);
         let service = &p.service;
-        let store_low = service.primary_store.is_some_and(|l| l <= if service.core_fill_switch == Some(true) { STORE_EMPTY } else { STORE_BACK });
+        let c = &p.condenser;
+        let clock = run.ctx.clock;
+        let dead = |on: Option<bool>, runs: Option<bool>| on == Some(true) && runs == Some(false);
+        let core_dead = self.fill_dead[0].check(dead(service.core_fill_switch, service.core_fill_active), clock, FILL_STUCK_S);
+        let condenser_dead = self.fill_dead[1].check(dead(c.makeup_switch, c.makeup_active), clock, FILL_STUCK_S);
+        let core_pumping = service.core_fill_switch == Some(true);
+        let missing = service.core_water.map_or(0.0, |l| (CORE_WATER_NORMAL - l).max(0.0));
+        let (store, needed) = (service.primary_store.unwrap_or(0.0), missing + SOURCE_EMPTY);
+        let short = !can_draw(service.primary_store, missing, core_pumping);
+        let supplied = job.changes.filling_store && !self.store_stuck && closing(p, STORE_DRAIN);
         let core = Tank {
             label: text!("Eau du cœur remise"),
             sub: Subsystem::Primary,
             pump: CORE_FILL,
-            pumping: service.core_fill_switch == Some(true),
+            pumping: core_pumping,
+            dead: core_dead,
             volume: service.core_water,
             low: CORE_WATER_LOW,
             target: CORE_WATER_NORMAL,
             obstacle: if ![CORE_VENT, CORE_DRAIN].iter().all(|name| closing(p, name)) {
                 Some(text!("referme l'évent et la vidange du cœur (RCV) : son eau repartirait"))
-            } else if store_low && !supplied {
-                Some(text!("remplis le réservoir de stockage du circuit primaire (CST) : il est vide"))
+            } else if short && !supplied {
+                Some(text!("remplis le réservoir de stockage du circuit primaire (CST) : {store:.0} L, il en faut {needed:.0}"))
             } else {
                 None
             },
-            dry: store_low,
+            waiting: short.then(|| text!("attend que le CST ait de quoi le remplir d'une traite : {store:.0} L, il en faut {needed:.0}")),
         };
-        refill(run, &mut job.changes.filling_core, core);
-        let c = &p.condenser;
         let percent = p.condenser_capacity(run.ctx.settings.condenser.capacity) / 100.0;
+        // Tant que le cœur se remplit, il prend de l'avance : les GV y puiseront ensuite plus vite que son appoint.
+        let levels = &run.ctx.settings.condenser;
+        let level = if job.changes.filling_core { levels.makeup_off_above.max(levels.makeup_on_below) } else { levels.makeup_on_below };
         let condenser = Tank {
             label: text!("Eau du condenseur remise"),
             sub: Subsystem::Condenser,
             pump: condenser::MAKEUP_SWITCH,
             pumping: c.makeup_switch == Some(true),
+            dead: condenser_dead,
             volume: c.volume,
             low: CONDENSER_LOW * percent,
-            target: run.ctx.settings.condenser.makeup_on_below.max(CONDENSER_LOW) * percent,
+            target: level.max(CONDENSER_LOW) * percent,
             obstacle: (!closing(p, condenser::PURGE_VALVE)).then(|| text!("referme la vidange du condenseur : son eau repartirait")),
-            dry: false,
+            waiting: None,
         };
+        // En même temps : leurs pompes ne puisent pas dans la même cuve. Les étapes suivantes attendent les deux.
+        let blocked = run.blocked;
+        refill(run, &mut job.changes.filling_core, core);
+        let core_waits = std::mem::replace(&mut run.blocked, blocked);
         refill(run, &mut job.changes.filling_condenser, condenser);
+        run.blocked |= core_waits;
         run.step(text!("Cœur en mode NOMINAL"), Subsystem::Rods, p.service.mode_shutdown != Some(true), |ctx| {
             let clock = ctx.clock;
             ctx.out.state(Subsystem::Rods, CORE_MODE, "NOMINAL", Some(false), clock);
@@ -1006,6 +1037,9 @@ impl Maintenance {
         if let Some(ppm) = p.boron_ppm.filter(|_| idle && auto(Subsystem::Boron) && s.boron.shutdown_boration) {
             let dose = run.ctx.boron_dose;
             run.aside(text!("Bore remis dans l'eau du cœur"), Subsystem::Boron, ppm >= dose - s.boron.shutdown_band, |_| {
+                if p.dosing_pump_dry {
+                    return StepState::Player(text!("fais livrer de l'acide borique : son réservoir est vide"));
+                }
                 StepState::Doing(text!("{ppm:.0} ppm, il en faut {dose:.0}"))
             });
         }
@@ -1036,19 +1070,28 @@ impl Maintenance {
         if !changes.filling_store {
             return;
         }
-        let moved = self.store_mark.is_none_or(|mark| (store - mark).abs() >= STORE_STEP);
-        if moved {
-            self.store_stuck &= self.store_mark.is_none_or(|mark| store < mark);
-            self.store_mark = Some(store);
-        }
-        let core_filling = service.core_fill_switch == Some(true);
+        let missing = (STORE_NORMAL - store + owed).max(0.0);
+        let reservoir = service.reservoir.unwrap_or(0.0);
+        let ahead = missing.min(RESERVOIR_LOW);
+        let supplied = can_draw(service.reservoir, ahead, pumping);
         let full = store >= STORE_NORMAL;
-        let still = self.store_watch.check(pumping && !moved && !core_filling && !full, clock, STORE_STUCK_S);
-        if still && !self.store_stuck {
+        // Ce qui doit monter : le CST, ou d'abord le réservoir extérieur.
+        let level = if supplied { store } else { reservoir };
+        let mark = self.store_mark.filter(|(own, _)| *own == supplied).map(|(_, mark)| mark);
+        let moved = mark.is_none_or(|mark| (level - mark).abs() >= STORE_STEP);
+        if moved {
+            self.store_stuck &= mark.is_none_or(|mark| level < mark);
+            self.store_mark = Some((supplied, level));
+        }
+        let topped = store >= STORE_NORMAL - STORE_SLACK;
+        let complete = owed < CORE_WATER_NORMAL - CORE_WATER_LOW && (full || topped && !pumping);
+        // Plein avant que le cœur y ait pris son eau : la pompe s'arrête, puis reprend quand il est redescendu.
+        let wanted = !complete && if pumping { !full } else { !topped };
+        let trying = wanted && !run.blocked && service.core_fill_switch != Some(true) && closing(p, STORE_DRAIN);
+        if self.store_watch.check(trying && !moved, clock, FILL_STUCK_S) && !self.store_stuck {
             self.store_stuck = true;
             stop_store_pumps(run.ctx, changes);
         }
-        let complete = full && owed < CORE_WATER_NORMAL - CORE_WATER_LOW;
         if complete && stop_store(run.ctx, changes) {
             changes.filling_store = false;
         }
@@ -1058,23 +1101,39 @@ impl Maintenance {
                 stop_store(ctx, changes);
                 return StepState::Player(text!("referme la vidange du CST : son eau repartirait"));
             }
+            if stuck && !supplied {
+                // À sec, la pompe interne s'userait. L'autre, une fois rallumée, sera arrêtée par le pilote.
+                ctx.out.switch(Subsystem::Primary, STORE_PUMP, false, Some(pumping), clock);
+                changes.reservoir_pump |= service.reservoir_pump_switch == Some(true);
+                return StepState::Player(text!("le réservoir extérieur est vide et ne se remplit pas : vérifie sa pompe de charge externe, puis rallume-la"));
+            }
             if stuck {
                 return StepState::Player(text!(
-                    "elle ne se remplit pas : vérifie en salle de traitement chimique la pompe de charge interne, sa vanne vers le CST et \
-                     le réservoir extérieur"
+                    "elle ne se remplit pas : vérifie en salle de traitement chimique que les vannes M01 et M02 sont fermées et M03 \
+                     ouverte, puis rallume la pompe de charge interne"
                 ));
             }
-            if !full {
-                if valve_open(p, STORE_FEED) == Some(false) {
-                    changes.store_feed = true;
-                    valve(ctx, Subsystem::Primary, STORE_FEED, ValveAction::Open);
-                } else {
-                    ctx.out.switch(Subsystem::Primary, STORE_PUMP, true, Some(pumping), clock);
-                    if service.reservoir.is_some_and(|l| l < RESERVOIR_LOW) && service.reservoir_pump_switch == Some(false) {
+            if wanted {
+                let ready = open_store_path(ctx, changes);
+                // Réservoir extérieur trop bas pour tout donner : sa pompe le remplit en même temps.
+                let margin = if changes.reservoir_pump { RESERVOIR_LOW } else { 0.0 };
+                if service.reservoir.is_some_and(|l| l < missing + margin) {
+                    if changes.reservoir_pump || service.reservoir_pump_switch == Some(false) {
                         changes.reservoir_pump = true;
-                        ctx.out.switch(Subsystem::Primary, RESERVOIR_PUMP, true, Some(false), clock);
+                        ctx.out.switch(Subsystem::Primary, RESERVOIR_PUMP, true, service.reservoir_pump_switch, clock);
                     }
+                } else {
+                    stop_reservoir_pump(ctx, changes);
                 }
+                if ready || pumping {
+                    ctx.out.switch(Subsystem::Primary, STORE_PUMP, supplied, Some(pumping), clock);
+                }
+                if !supplied {
+                    let needed = ahead + SOURCE_EMPTY;
+                    return StepState::Doing(text!("attend l'eau du réservoir extérieur : {reservoir:.0} L, il en faut {needed:.0}"));
+                }
+            } else if !complete {
+                stop_store_pumps(ctx, changes);
             }
             StepState::Doing(text!("{:.0} L, il en faut {:.0}", store, STORE_NORMAL))
         });
@@ -1117,7 +1176,14 @@ impl Maintenance {
         let p = run.ctx.plant;
         job.changes.sg_pumps.retain(|&i| p.loops[i].installed && !p.loops[i].pump_running());
         let pumps = job.changes.sg_pumps.clone();
-        run.step(text!("Pompes des GV relancées"), Subsystem::SteamGen, pumps.is_empty(), |ctx| {
+        // Elles puisent dans le condenseur, et les automatismes les relancent ensuite pour remplir les GV : son
+        // élément sur OFF, c'est au joueur d'y remettre l'eau d'abord.
+        let capacity = p.condenser_capacity(run.ctx.settings.condenser.capacity);
+        let dry = p.condenser.volume.is_some_and(|l| l < CONDENSER_LOW / 100.0 * capacity);
+        run.step(text!("Pompes des GV relancées"), Subsystem::SteamGen, pumps.is_empty() && !dry, |ctx| {
+            if dry {
+                return StepState::Player(text!("remets d'abord l'eau du condenseur : ces pompes tourneraient à sec"));
+            }
             let clock = ctx.clock;
             let mut dead = Vec::new();
             for &i in &pumps {
@@ -1288,23 +1354,54 @@ fn sg_water(p: &Plant, settings: &Settings, loops: &[usize]) -> Circuit {
     Circuit { label: text!("GV vidés"), sub: Subsystem::SteamGen, outlets, wait: None, left }
 }
 
-/// Arrête les pompes qui remplissent le CST. Vrai une fois fait.
-fn stop_store_pumps(ctx: &mut Ctx, changes: &mut Changes) -> bool {
-    let p = ctx.plant;
-    let clock = ctx.clock;
-    let pumps = [(STORE_PUMP, p.service.store_pump_switch, true), (RESERVOIR_PUMP, p.service.reservoir_pump_switch, changes.reservoir_pump)];
-    let mut stopped = true;
-    for (pump, on, mine) in pumps {
-        if mine && on == Some(true) {
-            ctx.out.switch(Subsystem::Primary, pump, false, on, clock);
-            stopped = false;
-        }
-    }
-    changes.reservoir_pump &= !stopped;
-    stopped
+/// Une pompe de charge ne démarre qu'une fois `need` litres dans la cuve où elle puise, de quoi finir sans
+/// s'arrêter. Lancée, elle tourne tant qu'il y reste de l'eau.
+fn can_draw(source: Option<f64>, need: f64, pumping: bool) -> bool {
+    source.is_none_or(|l| l > SOURCE_EMPTY + if pumping { 0.0 } else { need })
 }
 
-/// Arrête le remplissage du CST : ses pompes, et la vanne que le pilote a ouverte. Vrai une fois fait.
+/// Mène l'eau de la pompe interne au CST, et à lui seul. Vrai une fois les vannes en place.
+fn open_store_path(ctx: &mut Ctx, changes: &mut Changes) -> bool {
+    let p = ctx.plant;
+    let mut ready = true;
+    for name in STORE_BRANCHES {
+        if valve_shut(p, name) == Some(false) {
+            note(&mut changes.store_branches, name.to_string());
+            valve(ctx, Subsystem::Primary, name, ValveAction::Close);
+            ready = false;
+        }
+    }
+    if valve_open(p, STORE_FEED) == Some(false) {
+        changes.store_feed = true;
+        valve(ctx, Subsystem::Primary, STORE_FEED, ValveAction::Open);
+        ready = false;
+    }
+    ready
+}
+
+/// Arrête la pompe externe si le pilote l'a lancée. Vrai une fois fait.
+fn stop_reservoir_pump(ctx: &mut Ctx, changes: &mut Changes) -> bool {
+    let on = ctx.plant.service.reservoir_pump_switch;
+    if changes.reservoir_pump && on == Some(true) {
+        let clock = ctx.clock;
+        ctx.out.switch(Subsystem::Primary, RESERVOIR_PUMP, false, on, clock);
+        return false;
+    }
+    changes.reservoir_pump = false;
+    true
+}
+
+/// Arrête les pompes qui remplissent le CST. Vrai une fois fait.
+fn stop_store_pumps(ctx: &mut Ctx, changes: &mut Changes) -> bool {
+    let on = ctx.plant.service.store_pump_switch;
+    if on == Some(true) {
+        let clock = ctx.clock;
+        ctx.out.switch(Subsystem::Primary, STORE_PUMP, false, on, clock);
+    }
+    stop_reservoir_pump(ctx, changes) && on != Some(true)
+}
+
+/// Arrête le remplissage du CST : ses pompes, et les vannes que le pilote a changées. Vrai une fois fait.
 fn stop_store(ctx: &mut Ctx, changes: &mut Changes) -> bool {
     if !changes.filling_store {
         return true;
@@ -1317,6 +1414,12 @@ fn stop_store(ctx: &mut Ctx, changes: &mut Changes) -> bool {
         } else {
             stopped = false;
         }
+    }
+    let p = ctx.plant;
+    changes.store_branches.retain(|name| p.valves.get(name).is_some_and(|v| !ValveAction::Open.satisfied_by(v)));
+    for name in &changes.store_branches {
+        valve(ctx, Subsystem::Primary, name, ValveAction::Open);
+        stopped = false;
     }
     stopped
 }
@@ -1367,14 +1470,16 @@ struct Tank {
     sub: Subsystem,
     pump: &'static str,
     pumping: bool,
+    /// Sa pompe est allumée, mais ne tourne pas.
+    dead: bool,
     volume: Option<f64>,
     /// Sous ce volume, le pilote la remplit, jusqu'à `target` (L).
     low: f64,
     target: f64,
     /// Ce qui empêche de la remplir, à faire par le joueur.
     obstacle: Option<Text>,
-    /// Plus d'eau à y mettre pour l'instant, mais elle arrive.
-    dry: bool,
+    /// Pas encore assez d'eau à y mettre, mais elle arrive.
+    waiting: Option<Text>,
 }
 
 /// Remplit une cuve vidée pendant la maintenance, puis arrête sa pompe. `filling` : commencé par le pilote.
@@ -1397,9 +1502,13 @@ fn refill(run: &mut Run, filling: &mut bool, tank: Tank) {
         return;
     }
     run.step(tank.label, tank.sub, false, |ctx| {
-        ctx.out.switch(tank.sub, tank.pump, !full && !tank.dry && tank.obstacle.is_none(), Some(tank.pumping), clock);
-        match tank.obstacle {
-            Some(gesture) if !full => StepState::Player(gesture),
+        ctx.out.switch(tank.sub, tank.pump, !full && tank.waiting.is_none() && tank.obstacle.is_none(), Some(tank.pumping), clock);
+        match (tank.obstacle, tank.waiting) {
+            (Some(gesture), _) if !full => StepState::Player(gesture),
+            (_, Some(why)) if !full => StepState::Doing(why),
+            _ if tank.dead => StepState::Player(text!(
+                "sa pompe est allumée mais ne tourne pas : vérifie qu'elle a du courant et qu'elle n'est ni en travaux ni en panne"
+            )),
             _ => StepState::Doing(text!("{:.0} L, il en faut {:.0}", volume, tank.target)),
         }
     });

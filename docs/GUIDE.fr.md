@@ -389,17 +389,23 @@ qui va se passer, et les éléments concernés passent en AUTO.
     difficulté avancée, ou tout de suite si le combustible est remonté. Juste après son lancement, le pilote ne sait pas
     depuis quand le cœur est éteint : il compte à partir de là ;
   - l'eau du cœur passe par le CST, qui se vide après lui. Décoche « Vider aussi la réserve d'eau du cœur (CST) » pour la
-    garder : le retour est environ trois fois plus rapide.
+    garder : le retour est plus rapide d'une dizaine de minutes en vitesse ×1.
 - **Remettre en service** remplit ce qui a été vidé, dans cet ordre :
   1. vannes de vidange refermées ;
-  2. CST rempli depuis le réservoir extérieur (pompe de charge interne et sa vanne ; pompe externe aussi si ce réservoir
-     est bas), pendant que le cœur se remplit depuis le CST ;
-  3. condenseur rempli par son appoint, puis pompes des GV et pompes primaires relancées ;
-  4. **« Tu peux redémarrer le cœur »** (environ 20 minutes en vitesse ×1, 7 si le CST a été gardé) : les automatismes
+  2. CST rempli depuis le réservoir extérieur par la pompe de charge interne : vanne M03 ouverte, M01 et M02 fermées, puis
+     remises comme avant. Si le réservoir extérieur n'a pas assez d'eau, sa propre pompe le remplit aussi ;
+  3. cœur rempli depuis le CST, et condenseur par son appoint en même temps ;
+  4. pompes des GV puis pompes primaires relancées ;
+  5. **« Tu peux redémarrer le cœur »** (environ 25 minutes en vitesse ×1, 15 si le CST a été gardé) : les automatismes
      remplissent les GV, remettent le bore parti avec l'eau du cœur, et le CST finit de se remplir.
 
-  Si le CST ne monte pas, le pilote arrête la pompe et te dit quoi vérifier. Fermer le pilote arrête les pompes de
-  remplissage qu'il avait lancées.
+  **Chaque pompe attend que la cuve où elle puise ait assez d'eau**, au lieu de s'arrêter et de repartir : celle du cœur
+  démarre une fois que le CST contient tout ce qu'il manque au cœur. L'étape affiche alors le volume atteint et le volume
+  nécessaire. Une pompe qui tourne à sec, ou vers une cuve pleine, s'use dans le jeu.
+
+  Le pilote te dit quoi faire s'il ne peut pas remplir une cuve lui-même : CST ou réservoir extérieur qui ne monte pas,
+  pompe de charge allumée qui ne tourne pas, condenseur vide alors que son élément est sur OFF, plus d'acide borique pour
+  remettre le bore. Fermer le pilote arrête les pompes de remplissage qu'il avait lancées.
 - **Trois autres options**, désactivées par défaut car le jeu ne les exige pas : faire tomber la pression du
   circuit primaire, vider seulement les générateurs de vapeur (inutile avec l'option précédente), remonter le
   combustible. À choisir avant l'étape 2 ; la première et la troisième ne servent que pour toute la centrale.

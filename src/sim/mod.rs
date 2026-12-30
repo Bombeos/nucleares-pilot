@@ -573,6 +573,8 @@ pub struct Sim {
     pub boron_pumps_on_s: [f64; 2],
     /// La pompe de dosage peut avoir du courant (elle n'a pas d'interrupteur).
     pub dosing_power: bool,
+    /// Le réservoir d'acide borique est vide : la pompe de dosage tourne à sec.
+    pub acid_empty: bool,
     pub xenon: f64,
     /// Iode et xénon qui évoluent comme dans le vrai jeu (voir [`IODINE_GAIN`]) au lieu du xénon
     /// simplifié du faux jeu. Se règle avec [`Sim::with_game_poison`].
@@ -684,8 +686,15 @@ pub struct Sim {
     pub store_pump: bool,
     pub reservoir_pump: bool,
     pub store_feed: SimValve,
+    /// Vannes M01 et M02 : ouvertes, elles mènent une part de l'eau de la pompe interne à d'autres cuves.
+    pub store_branches: [SimValve; 2],
     /// Panne simulée : la pompe interne tourne sans rien envoyer.
     pub reservoir_blocked: bool,
+    /// Pompes de charge, dans l'ordre : cœur, CST, réservoir extérieur, condenseur. Allumées sans tourner (panne
+    /// simulée), nombre de démarrages, et temps (s) passé à sec ou vers une cuve pleine, qui les use dans le jeu.
+    pub fill_broken: [bool; 4],
+    pub fill_starts: [u32; 4],
+    pub fill_worn_s: f64,
     /// Temps (s) passé avec une pompe de circulation qui tourne à sec, cœur ou condenseur vide.
     pub dry_running_s: f64,
     /// Entrées d'air par les fuites (bar/s).
@@ -831,6 +840,7 @@ impl Sim {
             boron_pump_lag_s: 0.0,
             boron_pumps_on_s: [0.0; 2],
             dosing_power: true,
+            acid_empty: false,
             xenon: 0.805,
             game_poison: false,
             prim_ordered: [50.0; LOOPS],
@@ -902,7 +912,11 @@ impl Sim {
             store_pump: false,
             reservoir_pump: false,
             store_feed: SimValve::closed(),
+            store_branches: [SimValve::closed(); 2],
             reservoir_blocked: false,
+            fill_broken: [false; 4],
+            fill_starts: [0; 4],
+            fill_worn_s: 0.0,
             dry_running_s: 0.0,
             air_leak: 0.0005,
             ejector_startup: 0.0,
@@ -1420,7 +1434,9 @@ impl Sim {
 
         // Chimie et xénon.
         let up = self.upgrades;
-        let dosed = if self.steady.is_some() {
+        let dosed = if self.acid_empty {
+            0.0
+        } else if self.steady.is_some() {
             self.game_dose()
         } else if self.dosing_runs() {
             self.dosage_rate / 100.0 * 4.0 * up.dosing_pump * dt
@@ -1635,7 +1651,7 @@ impl Sim {
         let returned = (self.return_valve / 100.0 * 20.0).min((self.retention / dt.max(1e-9) - extracted).max(0.0) + fill);
         self.retention = (self.retention + (fill - extracted - returned) * dt).clamp(0.0, RETENTION_CAPACITY);
         let returned = returned + extracted;
-        let makeup = if self.makeup { MAKEUP_FLOW } else { 0.0 };
+        let makeup = if self.fill_runs()[3] { MAKEUP_FLOW } else { 0.0 };
         self.purge.step(dt);
         let purge = self.purge.position / 100.0 * 150.0;
         self.cond_volume = (self.cond_volume + (steam_in - feed_total + makeup + returned - purge - 10.0) * dt)
@@ -1653,28 +1669,37 @@ impl Sim {
 
     /// Eau du cœur : vidange vers le CST tant qu'il a de la place, vidange du CST, remplissage.
     fn step_core_water(&mut self, dt: f64) {
-        for valve in [&mut self.core_vent, &mut self.core_drain, &mut self.store_drain, &mut self.store_feed] {
-            valve.step(dt);
-        }
+        let ours = [&mut self.core_vent, &mut self.core_drain, &mut self.store_drain, &mut self.store_feed];
+        ours.into_iter().chain(&mut self.store_branches).for_each(|valve| valve.step(dt));
         let flow = |valve: SimValve| valve.position / 100.0 * CORE_DRAIN_FLOW * dt;
         self.store_water = (self.store_water - flow(self.store_drain)).max(0.0);
         let out = flow(self.core_drain).min(self.core_water).min(STORE_MAX - self.store_water);
         self.core_water -= out;
         self.store_water += out;
-        if self.core_fill {
+        let [core_runs, store_runs, reservoir_runs, _] = self.fill_runs();
+        let worn = [
+            core_runs && (self.store_water <= 0.0 || self.core_water >= CORE_WATER_MAX),
+            store_runs && (self.reservoir <= 0.0 || self.store_water >= STORE_MAX),
+        ];
+        self.fill_worn_s += worn.into_iter().filter(|worn| *worn).count() as f64 * dt;
+        if core_runs {
             let filled = (CORE_FILL_FLOW * dt).min(self.store_water).min(CORE_WATER_MAX - self.core_water);
             // L'eau ajoutée n'a pas de bore.
             self.boron_ppm *= self.core_water / (self.core_water + filled).max(1.0);
             self.core_water += filled;
             self.store_water -= filled;
         }
-        if self.reservoir_pump {
+        if reservoir_runs {
             self.reservoir += STORE_FILL_FLOW * dt;
         }
-        if self.store_pump && !self.reservoir_blocked {
-            let filled = (flow(self.store_feed) * STORE_FILL_FLOW / CORE_DRAIN_FLOW).min(self.reservoir).min(STORE_MAX - self.store_water);
-            self.reservoir -= filled;
-            self.store_water += filled;
+        if store_runs && !self.reservoir_blocked {
+            let open = |valve: SimValve| valve.position / 100.0;
+            let feed = open(self.store_feed);
+            let lost = self.store_branches.into_iter().map(open).sum::<f64>();
+            let share = feed / (feed + lost).max(1e-9);
+            let pumped = ((feed + lost).min(1.0) * STORE_FILL_FLOW * dt).min(self.reservoir);
+            self.reservoir -= pumped;
+            self.store_water = (self.store_water + pumped * share).min(STORE_MAX);
         }
         let dry = |water: f64, speeds: &[f64]| water < 1000.0 && speeds.iter().any(|x| *x > 0.5);
         if dry(self.core_water, &self.prim_speed) || dry(self.cond_volume, &self.sec_speed) {
@@ -1767,7 +1792,7 @@ impl Sim {
         n("CHEM_BORON_PPM", self.boron_ppm);
         n("CHEM_BORON_DOSAGE_ORDERED", self.dosage_rate);
         n("CHEM_BORON_FILTER_ORDERED", self.filter_speed);
-        n("CHEMICAL_DOSING_PUMP_DRY_STATUS", 4.0);
+        n("CHEMICAL_DOSING_PUMP_DRY_STATUS", if self.acid_empty { 1.0 } else { 4.0 });
         let status = |runs: bool| if runs { 2.0 } else { 0.0 };
         n("CHEMICAL_FILTER_PUMP_STATUS", status(self.filter_on() && self.boron_pumps_on_s[1] >= self.boron_pump_lag()));
         n("CHEMICAL_DOSING_PUMP_STATUS", status(self.dosing_runs()));
@@ -1888,7 +1913,9 @@ impl Sim {
         b("FREIGHT_PUMP_INTERNAL_SWITCH", self.store_pump);
         b("FREIGHT_PUMP_EXTERNAL_SWITCH", self.reservoir_pump);
         b("FREIGHT_PUMP_CONDENSER_SWITCH", self.makeup);
-        b("FREIGHT_PUMP_CONDENSER_ACTIVE", self.makeup);
+        for (pump, runs) in ["FEEDWATER", "INTERNAL", "EXTERNAL", "CONDENSER"].into_iter().zip(self.fill_runs()) {
+            b(&format!("FREIGHT_PUMP_{pump}_ACTIVE"), runs);
+        }
         for i in 0..LOOPS {
             b(&format!("STEAM_TURBINE_{i}_INSTALLED"), true);
             b(&format!("GENERATOR_{i}_BREAKER"), !self.breaker_closed[i]);
@@ -1947,7 +1974,20 @@ impl Sim {
         self.dosage_rate > 0.0 && self.dosing_power && self.boron_pumps_on_s[0] >= self.boron_pump_lag()
     }
 
-    fn valves(&self) -> [(&'static str, SimValve); 28] {
+    /// Pompes de charge qui tournent vraiment, dans l'ordre de [`Sim::fill_broken`].
+    fn fill_runs(&self) -> [bool; 4] {
+        let on = [self.core_fill, self.store_pump, self.reservoir_pump, self.makeup];
+        std::array::from_fn(|i| on[i] && !self.fill_broken[i])
+    }
+
+    /// Actionne l'interrupteur d'une pompe de charge.
+    fn switch_fill(&mut self, i: usize, on: bool) {
+        let switch = [&mut self.core_fill, &mut self.store_pump, &mut self.reservoir_pump, &mut self.makeup];
+        self.fill_starts[i] += u32::from(on && !*switch[i]);
+        *switch.into_iter().nth(i).unwrap() = on;
+    }
+
+    fn valves(&self) -> [(&'static str, SimValve); 30] {
         // Vannes d'entrée des éjecteurs et de retour : le faux jeu suppose que ce sont les mêmes que
         // les vannes STEAM_EJECTOR_* (le tableau montre leur position).
         let shown = |position: f64| SimValve { position, actuator: "OFF" };
@@ -1980,6 +2020,8 @@ impl Sim {
             ("Valvula_Descargar_REF", self.core_drain),
             ("Valvula_Purgar_Coolant", self.store_drain),
             ("Valve_Q_TANQUE_AGUA_MAIN", self.store_feed),
+            ("Valve_Q_TANQUE_AGUA", self.store_branches[0]),
+            ("Valve_Q_TANQUE_AGUA_CORE_EXTERNO", self.store_branches[1]),
         ]
     }
 
@@ -2285,10 +2327,10 @@ impl Sim {
                     _ => return Err(format!("STARTUP ou OPERATIONAL attendu pour {variable}, reçu « {value} »")),
                 }
             }
-            "FREIGHT_PUMP_CONDENSER_SWITCH" => self.makeup = boolean()?,
-            "FREIGHT_PUMP_FEEDWATER_SWITCH" => self.core_fill = boolean()?,
-            "FREIGHT_PUMP_INTERNAL_SWITCH" => self.store_pump = boolean()?,
-            "FREIGHT_PUMP_EXTERNAL_SWITCH" => self.reservoir_pump = boolean()?,
+            "FREIGHT_PUMP_CONDENSER_SWITCH" => self.switch_fill(3, boolean()?),
+            "FREIGHT_PUMP_FEEDWATER_SWITCH" => self.switch_fill(0, boolean()?),
+            "FREIGHT_PUMP_INTERNAL_SWITCH" => self.switch_fill(1, boolean()?),
+            "FREIGHT_PUMP_EXTERNAL_SWITCH" => self.switch_fill(2, boolean()?),
             "STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE" => self.ejector_operational = pct()?,
             "STEAM_EJECTOR_STARTUP_MOTIVE_VALVE" => self.ejector_startup = pct()?,
             "STEAM_EJECTOR_CONDENSER_RETURN_VALVE" => self.return_valve = pct()?,
@@ -2359,6 +2401,8 @@ impl Sim {
                     "Valvula_Descargar_REF" => &mut self.core_drain,
                     "Valvula_Purgar_Coolant" => &mut self.store_drain,
                     "Valve_Q_TANQUE_AGUA_MAIN" => &mut self.store_feed,
+                    "Valve_Q_TANQUE_AGUA" => &mut self.store_branches[0],
+                    "Valve_Q_TANQUE_AGUA_CORE_EXTERNO" => &mut self.store_branches[1],
                     "VALVULA_ENTRE_BC_Y_EVA_01" => &mut self.sg_feed[0],
                     "VALVULA_ENTRE_BC_Y_EVA_02" => &mut self.sg_feed[1],
                     "VALVULA_ENTRE_BC_Y_EVA_03" => &mut self.sg_feed[2],

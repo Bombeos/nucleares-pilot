@@ -377,7 +377,7 @@ fn options_card(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&Pilo
             emptied,
             tr!("Vider aussi la réserve d'eau du cœur (CST)"),
             tr!("Toute la centrale seulement. C'est elle qui remplit le cœur au retour : le pilote doit d'abord la remplir depuis le \
-                 réservoir extérieur. Décoche pour redémarrer environ trois fois plus vite"),
+                 réservoir extérieur. Décoche pour redémarrer plus tôt"),
         ),
         (
             &mut m.depressurize,
