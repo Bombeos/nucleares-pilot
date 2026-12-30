@@ -87,8 +87,13 @@ const EJECTOR_FILL: f64 = 8.0;
 const UA: f64 = 42.0 * 1.741_101_126_592_248;
 const CORE_HEAT_CAPACITY: f64 = 200.0; // MW·s/°C
 const AIR_MAX: f64 = 1.0; // bar d'air dans le condenseur pour un vide nul (pression atmosphérique)
-/// Débit de la pompe d'appoint (L/s) : dans le jeu, 200 contre 90 pour une pompe de GV (même rapport ici).
-const MAKEUP_FLOW: f64 = 2000.0;
+/// Débit de la pompe d'appoint (L/s), relevé dans le vrai jeu ; les GV du faux jeu puisent plus vite que les vrais.
+const MAKEUP_FLOW: f64 = 300.0;
+/// Purge du condenseur grande ouverte (L/s).
+const PURGE_FLOW: f64 = 300.0;
+/// L'appoint coupé verse encore ce temps (s de jeu) ; quand le joueur dort, à plein débit lui aussi (journaux du 28
+/// au 30/12/2026).
+const MAKEUP_RUN_ON_S: f64 = 5.0;
 const H_FG: f64 = 1.6; // MJ/kg
 const K_OUT: f64 = 15.0; // kg/s par bar à vanne ouverte
 const SG_STEAM_CAPACITY: f64 = 20.0; // kg/s par (bar/s)
@@ -680,6 +685,8 @@ pub struct Sim {
     /// Pompe à vide en mode STARTUP (à fond) ; sinon OPERATIONAL (économe).
     pub vacuum_startup: bool,
     pub makeup: bool,
+    /// Temps (s) pendant lequel cette pompe, coupée, verse encore.
+    makeup_run_on_s: f64,
     pub purge: SimValve,
     /// Évents des turbines (VALVULA_VENT_TURBINA_01..03).
     pub turbine_vent: [SimValve; LOOPS],
@@ -923,6 +930,7 @@ impl Sim {
             vacuum_pump: true,
             vacuum_startup: false,
             makeup: false,
+            makeup_run_on_s: 0.0,
             purge: SimValve::closed(),
             turbine_vent: [SimValve::closed(); LOOPS],
             turbine_bar: [20.0; LOOPS],
@@ -1684,9 +1692,11 @@ impl Sim {
         let returned = (self.return_valve / 100.0 * 20.0).min((self.retention / dt.max(1e-9) - extracted).max(0.0) + fill);
         self.retention = (self.retention + (fill - extracted - returned) * dt).clamp(0.0, RETENTION_CAPACITY);
         let returned = returned + extracted;
-        let makeup = if self.fill_runs()[3] { MAKEUP_FLOW } else { 0.0 };
+        self.makeup_run_on_s = if self.fill_runs()[3] { MAKEUP_RUN_ON_S } else { self.makeup_run_on_s - dt };
+        let faster = if self.speed >= ASLEEP_SPEED { ASLEEP_FILL } else { 1.0 };
+        let makeup = if self.makeup_run_on_s > 0.0 { MAKEUP_FLOW * faster } else { 0.0 };
         self.purge.step(dt);
-        let purge = self.purge.position / 100.0 * 150.0;
+        let purge = self.purge.position / 100.0 * PURGE_FLOW;
         self.cond_volume = (self.cond_volume + (steam_in - feed_total + makeup + returned - purge - 10.0) * dt)
             .clamp(0.0, CONDENSER_CAPACITY);
 

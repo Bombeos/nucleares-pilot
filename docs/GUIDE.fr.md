@@ -414,7 +414,8 @@ qui va se passer, et les éléments concernés passent en AUTO.
   **La pompe du cœur verse encore plusieurs secondes une fois coupée** (2 400 L en vitesse ×1, environ 1 500 L en ×4) : le
   pilote la coupe d'avance. Pendant que tu dors, le jeu va trop vite pour l'arrêter à temps : elle attend ton réveil. Si tu
   t'endors alors qu'elle tourne déjà, le pilote la coupe, mais le cœur dépassera quand même 2300. La pompe
-  de la piscine attend aussi ton réveil : elle tournerait à vide, la piscine une fois pleine.
+  de la piscine attend aussi ton réveil : elle tournerait à vide, la piscine une fois pleine. Celle du condenseur attend
+  30 s de plus, et si tu t'es endormi pendant qu'elle tournait, le pilote évacue le trop-plein par la purge.
 
   Le pilote te dit quoi faire s'il ne peut pas remplir une cuve lui-même : CST ou réservoir extérieur qui ne monte pas,
   pompe de charge allumée qui ne tourne pas, condenseur vide alors que son élément est sur OFF, plus d'acide borique pour
@@ -656,7 +657,10 @@ Dans l'ordre de la procédure de démarrage du jeu (lue dans son code) :
 1. **Eau** : l'appoint (`FREIGHT_PUMP_CONDENSER_SWITCH`, marche/arrêt seulement) se met en marche
    sous 45 % et s'arrête au-dessus de 60 % ; alerte hors de 35-65 %, purge au-delà de 70 %. Les GV
    des circuits en service prennent leur eau dans le condenseur : le pilote compte l'eau qu'il leur
-   manque encore et relance l'appoint plus tôt.
+   manque encore et relance l'appoint plus tôt. **Quand tu dors dans le jeu**, tout va trop vite pour arrêter
+   l'appoint à temps : coupé, il peut encore verser la moitié du condenseur. Le pilote le coupe donc dès que tu
+   t'endors et ne le lance que 30 s après ton réveil. Si tu t'es endormi pendant qu'il tournait, le niveau peut dépasser
+   65 %, jusqu'à 100 % : la purge évacue le trop-plein dès le réveil (de 85 à 62 % en 5 minutes environ, en vitesse ×1).
 2. **Circulation** (eau de refroidissement) : mise en marche dès qu'un circuit est en service, à
    **33 % au moins** comme le jeu ; au-dessus, sa vitesse suit la température (40 °C visés).
 3. **Vide**. Dans le jeu, la pompe à vide **tire son eau du réservoir de rétention** (2 000 L) et ne

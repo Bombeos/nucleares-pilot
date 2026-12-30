@@ -5,6 +5,9 @@
 //!    marche / arrêt seulement, d'où des seuils). Les GV des circuits en service puisent leur eau
 //!    dans le condenseur : vides, ils se remplissent ; l'appoint compte alors l'eau qu'il leur manque
 //!    encore et repart plus tôt. Purge (VALVULA_PURGA_C2_01) si le niveau est trop haut.
+//!    Quand le joueur dort, le jeu va trop vite pour arrêter l'appoint à temps : coupé, il verse encore la moitié du
+//!    condenseur (parties du 29 et du 30/12). Il est donc coupé dès le début du sommeil, ne démarre qu'un moment après
+//!    le réveil, et la purge évacue alors ce qu'il a versé en trop.
 //! 2. **Circulation** (étape P6 du jeu) : la pompe de circulation (eau de refroidissement) est mise
 //!    en marche dès qu'un circuit est en service, à 33 % au moins ; au-dessus, sa vitesse suit un PID
 //!    sur la température (effet inverse).
@@ -286,6 +289,8 @@ pub struct CondenserLoop {
     purge_open: bool,
     /// Le pilote a ouvert la purge au moins une fois depuis le passage en AUTO.
     purge_touched: bool,
+    /// L'appoint tournait quand le joueur s'est endormi : le trop-plein part dès le seuil d'alerte.
+    overfilled: bool,
     /// Le pilote a ouvert la SMSI ou l'OMSI (à refermer en quittant AUTO, pour la SMSI).
     smsi_touched: bool,
     /// Dernière phase connue : une phase illisible garde la précédente.
@@ -320,6 +325,7 @@ impl Default for CondenserLoop {
             makeup_on: None,
             purge_open: false,
             purge_touched: false,
+            overfilled: false,
             smsi_touched: false,
             last_phase: Phase::Unknown,
             vacuum_low: DriftWatch::default(),
@@ -346,8 +352,9 @@ impl CondenserLoop {
     /// Prise en main (ESSAI ou AUTO) : tout repart des valeurs actuelles du jeu.
     pub fn engage(&mut self, plant: &Plant) {
         let phase = self.last_phase;
-        *self = Self::default();
-        self.last_phase = phase;
+        // Purge ouverte avant une coupure de la liaison : c'est au pilote de la refermer.
+        let (purge_open, purge_touched) = (self.purge_open, self.purge_touched);
+        *self = Self { last_phase: phase, purge_open, purge_touched, ..Self::default() };
         self.makeup_on = plant.condenser.makeup_switch;
     }
 
@@ -776,13 +783,20 @@ impl CondenserLoop {
                 let previous = self.makeup_on.or(c.makeup_switch).unwrap_or(false);
                 let want = makeup_decision(s, level, need_pts, previous);
                 self.makeup_on = Some(want);
-                ctx.out.switch(Subsystem::Condenser, MAKEUP_SWITCH, want, c.makeup_switch, ctx.clock);
-                let early = if want && level >= s.makeup_on_below { text!(" · en avance, pour les GV qui se remplissent") } else { Text::default() };
+                let runs = want && !ctx.asleep;
+                ctx.out.switch(Subsystem::Condenser, MAKEUP_SWITCH, runs, c.makeup_switch, ctx.clock);
+                let early = if want && !runs {
+                    text!(" · en pause pendant ton sommeil et juste après")
+                } else if want && level >= s.makeup_on_below {
+                    text!(" · en avance, pour les GV qui se remplissent")
+                } else {
+                    Text::default()
+                };
                 rep.line(
                     text!("Ordre appoint"),
                     text!(
                         "{} (marche sous {:.0} %, arrêt au-dessus de {:.0} %){early}",
-                        if want { text!("marche") } else { text!("arrêt") },
+                        if runs { text!("marche") } else { text!("arrêt") },
                         s.makeup_on_below,
                         s.makeup_off_above
                     ),
@@ -796,11 +810,14 @@ impl CondenserLoop {
         if s.purge_enabled
             && let Some(level) = level
         {
-            if level > s.purge_open_above {
+            self.overfilled |= ctx.asleep && c.makeup_switch == Some(true);
+            let open_above = if self.overfilled { s.purge_open_above.min(s.level_high_alert) } else { s.purge_open_above };
+            if level > open_above {
                 self.purge_open = true;
             } else if level < s.purge_close_below {
                 self.purge_open = false;
             }
+            self.overfilled &= ctx.asleep || self.purge_open;
             let state = p.valves.get(PURGE_VALVE);
             let action = if self.purge_open { ValveAction::Open } else { ValveAction::close_then_release(state) };
             // Tant que le pilote ne l'a jamais ouverte, on ne touche pas à la vanne.

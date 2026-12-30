@@ -1583,6 +1583,51 @@ fn gv_pression_haute_signalee_au_dela_de_80_bar() {
     }
 }
 
+/// Le 29/12/2026, en marche normale : appoint lancé à 45 %, le joueur s'endort, le condenseur finit à 100 %. Le
+/// trop-plein part au réveil, jusqu'au niveau normal. L'appoint ne démarre pas pendant un sommeil.
+#[test]
+fn l_appoint_attend_que_le_joueur_soit_reveille() {
+    let (mut sim, mut pilot, settings) = (Sim::new(), Pilot::new(), all_auto());
+    let level = |sim: &Sim| sim.cond_volume / CONDENSER_CAPACITY * 100.0;
+    run(&mut sim, &mut pilot, &settings, 60.0, 0.25, |_, _| {});
+    sim.cond_volume = 0.44 * CONDENSER_CAPACITY;
+    run_at_speed(&mut sim, &mut pilot, &settings, 24.0, 0.04, 20.0, |sim| assert!(!sim.makeup));
+    run_at_speed(&mut sim, &mut pilot, &settings, 60.0, 0.25, 1.0, |_| {});
+    assert!(sim.makeup, "l'appoint repart après le réveil");
+    run_at_speed(&mut sim, &mut pilot, &settings, 12.0, 0.04, 20.0, |_| {});
+    let awake = level(&sim);
+    run_at_speed(&mut sim, &mut pilot, &settings, 600.0, 0.25, 1.0, |_| {});
+    eprintln!("condenseur à {awake:.1} % au réveil, puis {:.1} %", level(&sim));
+    assert!(awake > 65.0 && level(&sim) < 65.0 && sim.purge.position < 0.5, "{awake:.1} puis {:.1} %", level(&sim));
+}
+
+/// Un sommeil d'une heure dure 0,3 s et peut passer entre deux lectures : le pilote le voit au saut de l'heure du jeu.
+#[test]
+fn un_sommeil_entre_deux_lectures_coupe_l_appoint() {
+    let (mut sim, mut pilot, settings) = (Sim::new(), Pilot::new(), all_auto());
+    run(&mut sim, &mut pilot, &settings, 60.0, 0.25, |_, _| {});
+    sim.cond_volume = 0.44 * CONDENSER_CAPACITY;
+    run(&mut sim, &mut pilot, &settings, 120.0, 0.25, |_, _| {});
+    assert!(sim.makeup, "l'heure du jeu qui avance normalement n'est pas un sommeil");
+    sim.time += 60.0 * GAME_MINUTE_S;
+    run(&mut sim, &mut pilot, &settings, 20.0, 0.25, |_, _| {});
+    assert!(!sim.makeup);
+    run(&mut sim, &mut pilot, &settings, 20.0, 0.25, |_, _| {});
+    assert!(sim.makeup);
+}
+
+/// Liaison coupée pendant que la purge est ouverte : au retour, le pilote la referme au bon niveau.
+#[test]
+fn la_purge_du_condenseur_se_referme_apres_une_coupure() {
+    let (mut sim, mut pilot, settings) = (Sim::new(), Pilot::new(), all_auto());
+    sim.cond_volume = 0.72 * CONDENSER_CAPACITY;
+    run(&mut sim, &mut pilot, &settings, 40.0, 0.25, |_, _| {});
+    assert!(sim.purge.position > 99.0 && sim.cond_volume < 0.70 * CONDENSER_CAPACITY);
+    pilot.link_lost(&settings);
+    run(&mut sim, &mut pilot, &settings, 300.0, 0.25, |_, _| {});
+    assert!(sim.purge.position < 0.5 && sim.cond_volume > 0.58 * CONDENSER_CAPACITY, "{:.0} L", sim.cond_volume);
+}
+
 #[test]
 fn gv_trop_plein_reduit_la_pompe_et_purge() {
     let mut sim = Sim::new();

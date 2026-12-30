@@ -445,6 +445,95 @@ fn le_coeur_attend_le_reveil_pour_se_remplir() {
     assert_filled_in_one_go(&sim);
 }
 
+/// Niveau du condenseur (%).
+fn condenser_level(sim: &Sim) -> f64 {
+    sim.cond_volume / CONDENSER_CAPACITY * 100.0
+}
+
+/// Remise en service jusqu'à `level` % d'eau dans le condenseur, sa pompe en marche, en vitesse ×4. La réserve du cœur est
+/// vide : les automatismes ne reprennent la main que bien plus tard.
+fn condenser_filling(level: f64) -> (Sim, Pilot, Settings) {
+    let (mut sim, mut pilot, mut s) = emptied_plant();
+    s.maintenance.leave();
+    while condenser_level(&sim) < level {
+        run_at_speed(&mut sim, &mut pilot, &s, 0.64, 0.16, 4.0, |_| {});
+    }
+    assert!(sim.makeup);
+    (sim, pilot, s)
+}
+
+/// Le joueur dort : le jeu passe en ×20 pendant ce temps réel (s). Le pilote ne le voit qu'à sa lecture suivante, 0,12 s
+/// plus tard, puis lit le jeu 25 fois par seconde.
+fn sleep(sim: &mut Sim, pilot: &mut Pilot, s: &Settings, wall_s: f64, watch: impl FnMut(&Sim)) {
+    sim.speed = 20.0;
+    sim.step(0.12 * 20.0);
+    run_at_speed(sim, pilot, s, (wall_s - 0.12) * 20.0, 0.04, 20.0, watch);
+}
+
+/// Le 30/12/2026, le joueur s'endort pendant que la pompe du condenseur tourne, à 13 % : il finit à 85 %, et y reste
+/// vingt minutes. Le pilote coupe la pompe tout de suite, puis évacue le trop-plein dès le réveil.
+#[test]
+fn le_condenseur_trop_plein_au_reveil_se_vide() {
+    let (mut sim, mut pilot, s) = condenser_filling(13.0);
+    sleep(&mut sim, &mut pilot, &s, 0.36, |_| {});
+    let awake = condenser_level(&sim);
+    let start = sim.time;
+    assert!(wait(&mut sim, &mut pilot, &s, 300.0, |sim, _| condenser_level(sim) <= 65.0), "{:?}", pilot.report().maintenance.steps);
+    eprintln!("condenseur à {awake:.1} % au réveil, sous 65 % après {:.0} s", sim.time - start);
+    assert!((66.0..80.0).contains(&awake), "{awake:.1} %");
+    run_at_speed(&mut sim, &mut pilot, &s, 200.0, 0.5, 1.0, |sim| assert!(!sim.makeup));
+    assert!(sim.purge.position < 0.5 && condenser_level(&sim) > 60.0, "{:?}", pilot.report().maintenance.steps);
+    assert!(pilot.report().maintenance.job.is_some_and(|j| !j.released), "les automatismes n'ont pas encore repris la main");
+    assert!(wait(&mut sim, &mut pilot, &s, 4000.0, |_, r| r.job.is_none()), "{:?}", pilot.report().maintenance.steps);
+    assert!(sim.purge.position < 0.5 && (30.0..65.0).contains(&condenser_level(&sim)), "{:.1} %", condenser_level(&sim));
+    assert_eq!(sim.dry_running_s, 0.0);
+}
+
+/// La pompe du condenseur ne démarre ni pendant le sommeil, ni entre deux sommeils rapprochés.
+#[test]
+fn le_condenseur_attend_le_reveil_pour_se_remplir() {
+    let (mut sim, mut pilot, mut s) = emptied_plant();
+    sleep(&mut sim, &mut pilot, &s, 0.2, |_| {});
+    s.maintenance.leave();
+    for _ in 0..3 {
+        sleep(&mut sim, &mut pilot, &s, 1.8, |sim| assert!(!sim.makeup && sim.cond_volume < 50.0));
+        run_at_speed(&mut sim, &mut pilot, &s, 20.0, 0.5, 1.0, |sim| assert!(!sim.makeup));
+    }
+    let steps = &pilot.report().maintenance.steps;
+    assert!(steps.iter().any(|step| matches!(&step.state, StepState::Doing(why) if why.french().contains("ton sommeil"))), "{steps:?}");
+    run_at_speed(&mut sim, &mut pilot, &s, 800.0, 0.5, 1.0, |_| {});
+    assert!(!sim.makeup && (44.0..65.0).contains(&condenser_level(&sim)), "{:.1} %", condenser_level(&sim));
+}
+
+/// La purge ouverte pour le trop-plein ne reste jamais ouverte sans le pilote, et la mise à jour la reprend.
+#[test]
+fn la_purge_du_condenseur_ne_reste_pas_ouverte_sans_le_pilote() {
+    let draining = || {
+        let (mut sim, mut pilot, s) = condenser_filling(30.0);
+        sleep(&mut sim, &mut pilot, &s, 0.36, |_| {});
+        assert!(wait(&mut sim, &mut pilot, &s, 60.0, |sim, _| sim.purge.position > 99.0), "{:?}", pilot.report().maintenance.steps);
+        (sim, pilot, s)
+    };
+    // Pilote relancé.
+    let (mut sim, mut pilot, s) = draining();
+    let (mut pilot, s) = relaunched(&mut pilot, &mut sim, &s);
+    assert_eq!(sim.purge.actuator, "CLOSE");
+    assert!(wait(&mut sim, &mut pilot, &s, 1000.0, |sim, _| condenser_level(sim) < 63.0));
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {});
+    assert!(sim.purge.position < 0.5 && condenser_level(&sim) > 55.0);
+    // Condenseur rendu au joueur.
+    let (mut sim, mut pilot, mut s) = draining();
+    s.modes.set(Subsystem::Condenser, Mode::Manual);
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {});
+    assert!(sim.purge.position < 0.5);
+    // Remise en service annulée, sans vider les circuits.
+    let (mut sim, mut pilot, mut s) = draining();
+    s.maintenance.empty_circuits = false;
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {});
+    assert!(sim.purge.position < 0.5 && condenser_level(&sim) > 60.0, "{:.1} %", condenser_level(&sim));
+}
+
 /// Réserve du cœur gardée : sa vidange se referme dès que le cœur est vide, et le redémarrage vient plus vite.
 #[test]
 fn la_reserve_du_coeur_peut_etre_gardee() {

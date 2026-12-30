@@ -80,6 +80,15 @@ use crate::pid::PidSnapshot;
 const MAX_GAP_S: f64 = 5.0;
 /// Durée pendant laquelle les valeurs doivent rester figées pour conclure que le jeu est en pause (s).
 const FROZEN_AFTER_S: f64 = 2.0;
+/// Vitesse du jeu (GAME_SIM_SPEED) à partir de laquelle le joueur dort : le jeu annonce ×20, et ses cuves se remplissent
+/// cent fois plus vite encore.
+const SLEEP_SPEED: f64 = 10.0;
+/// Un sommeil court passe entre deux lectures : l'heure du jeu a alors sauté d'au moins ces minutes, et de plus d'une par
+/// seconde de jeu (éveillé, une minute en dure six à huit).
+const SLEEP_LEAP_MIN: f64 = 3.0;
+/// Le joueur dort souvent plusieurs fois de suite, à quelques secondes d'intervalle : après son réveil, on attend ce
+/// temps (s de jeu) avant de lancer ce qui ne s'arrêterait pas à temps.
+const SLEEP_REST_S: f64 = 30.0;
 /// Nombre d'entrées gardées dans le journal des commandes.
 const JOURNAL_LEN: usize = 300;
 
@@ -259,6 +268,8 @@ pub struct Ctx<'a> {
     /// Cœur à refroidir au plus vite après un arrêt ([`reactor::RodsLoop::cooling`]) : pompes,
     /// circulation du condenseur et contournement à fond.
     pub cooling: bool,
+    /// Le joueur dort dans le jeu, ou vient de se réveiller ([`SleepWatch`]).
+    pub asleep: bool,
     /// Dose de bore à préparer à l'arrêt (ppm) : celle du réglage, ou celle que le pilote a choisie.
     pub boron_dose: f64,
     /// Bore à atteindre pour finir un arrêt que les barres ne finissent pas (ppm, voir [`quench`]).
@@ -296,6 +307,29 @@ impl DriftWatch {
     /// Depuis combien de temps la condition dure (0 si elle ne dure pas).
     pub fn elapsed(&self, clock: f64) -> f64 {
         self.since.map_or(0.0, |since| clock - since)
+    }
+}
+
+/// Repère le sommeil du joueur : le jeu fait alors passer des heures en une ou deux secondes, trop vite pour arrêter une
+/// pompe à temps. Rien ne l'annonce dans l'API.
+#[derive(Debug, Default)]
+struct SleepWatch {
+    /// Heure du jeu (min) à la lecture précédente.
+    stamp: Option<f64>,
+    /// Dernière fois que le joueur dormait (horloge du pilote).
+    last: Option<f64>,
+}
+
+impl SleepWatch {
+    /// Vrai pendant le sommeil et juste après ([`SLEEP_REST_S`]). `elapsed` : temps de jeu depuis la lecture précédente (s).
+    fn update(&mut self, plant: &Plant, elapsed: f64, clock: f64) -> bool {
+        let leap = self.stamp.zip(plant.time_stamp).map_or(0.0, |(before, now)| now - before);
+        self.stamp = plant.time_stamp.or(self.stamp);
+        let missed = leap >= SLEEP_LEAP_MIN && leap > elapsed;
+        if missed || plant.sim_speed.is_some_and(|speed| speed >= SLEEP_SPEED) {
+            self.last = Some(clock);
+        }
+        self.last.is_some_and(|at| clock - at < SLEEP_REST_S)
     }
 }
 
@@ -415,6 +449,7 @@ pub struct Pilot {
     /// Vitesse du jeu lue au cycle précédent.
     last_speed: Option<f64>,
     pause: PauseDetector,
+    sleep: SleepWatch,
     game_clock: GameClock,
     loops: plant::LoopTracker,
     rod_banks: cells::BankTracker,
@@ -460,6 +495,7 @@ impl Pilot {
             temp_rate: RateEstimator::default(),
             last_speed: None,
             pause: PauseDetector::default(),
+            sleep: SleepWatch::default(),
             game_clock: GameClock::default(),
             loops: plant::LoopTracker::default(),
             rod_banks: cells::BankTracker::default(),
@@ -596,8 +632,10 @@ impl Pilot {
         let speed_now = plant.sim_speed.unwrap_or(1.0);
         let speed_before = self.last_speed.unwrap_or(speed_now);
         self.last_speed = Some(speed_now);
-        let dt = if self.game_paused || gap { 0.0 } else { dt_wall.max(0.0) * 0.5 * (speed_before + speed_now) };
+        let elapsed = dt_wall.max(0.0) * 0.5 * (speed_before + speed_now);
+        let dt = if self.game_paused || gap { 0.0 } else { elapsed };
         self.clock += dt;
+        let asleep = self.sleep.update(&plant, elapsed, self.clock);
         // Circuits en service (pompes allumées par le joueur, turbine, GV sous pression).
         self.loops.update(&mut plant, self.clock);
         // Bancs de barres qui suivent les ordres, et position de ceux que le pilote conduit.
@@ -645,6 +683,7 @@ impl Pilot {
                         core: &core,
                         capacity: &capacity,
                         cooling: false,
+                        asleep,
                         boron_dose,
                         quench: None,
                         out: &mut self.outbox,
@@ -675,6 +714,7 @@ impl Pilot {
                 core: &core,
                 capacity: &capacity,
                 cooling: false,
+                asleep,
                 boron_dose,
                 quench: None,
                 out: &mut self.outbox,
@@ -853,6 +893,7 @@ impl Pilot {
                     core: &core,
                     capacity: &capacity,
                     cooling: false,
+                    asleep: false,
                     boron_dose: settings.boron.shutdown_ppm,
                     quench: None,
                     out: &mut self.outbox,
@@ -872,6 +913,7 @@ impl Pilot {
             core: &core,
             capacity: &capacity,
             cooling: false,
+            asleep: false,
             boron_dose: settings.boron.shutdown_ppm,
             quench: None,
             out: &mut self.outbox,

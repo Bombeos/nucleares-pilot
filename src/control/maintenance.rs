@@ -35,7 +35,7 @@ use super::condition::{ConditionTracker, Grade, ServiceRow};
 use super::outbox::ValveAction;
 use super::plant::{BANKS, FUEL_BAYS, LOOP_STEAM_BAR, LOOPS, Plant, PoolPump};
 use super::settings::{MaintenanceTarget, Mode, Settings, Subsystem};
-use super::{CoreProgram, Ctx, DriftWatch, Level, condenser, grid, primary, reactor, secondary, turbine};
+use super::{CoreProgram, Ctx, DriftWatch, Level, SLEEP_SPEED, condenser, grid, primary, reactor, secondary, turbine};
 use crate::lang::{Joined, Text, text};
 use crate::pid::ramp;
 
@@ -78,9 +78,6 @@ const CORE_RUN_ON: f64 = 2_400.0;
 const CORE_RUN_ON_FAST: f64 = 1_500.0;
 const FAST_SPEED: f64 = 4.0;
 const CORE_FILL_STEP: f64 = 400.0;
-/// Vitesse du jeu à partir de laquelle le joueur dort (×20) : la pompe du cœur verse alors toute une cuve entre
-/// deux lectures.
-const SLEEP_SPEED: f64 = 10.0;
 /// Ce qui reste dans une cuve quand une pompe de charge cesse d'y puiser (L).
 const SOURCE_EMPTY: f64 = 500.0;
 /// Ce qui doit rester dans la réserve du circuit primaire (L) une fois le cœur rempli, sinon le pilote la
@@ -195,6 +192,8 @@ pub struct Changes {
     /// Remplissage du cœur ou du condenseur commencé par le pilote : il doit arrêter la pompe.
     pub filling_core: bool,
     pub filling_condenser: bool,
+    /// Purge du condenseur ouverte par le pilote pour évacuer un trop-plein : il doit la refermer.
+    pub draining_condenser: bool,
     /// Remplissage du CST en cours, vanne qu'il a ouverte et pompe externe qu'il a lancée pour cela.
     pub filling_store: bool,
     pub store_feed: bool,
@@ -504,6 +503,9 @@ impl Maintenance {
                 ctx.out.switch(sub, pump, false, Some(true), clock);
             }
         }
+        if changes.draining_condenser && ctx.settings.modes.get(Subsystem::Condenser) == Mode::Auto {
+            valve(ctx, Subsystem::Condenser, condenser::PURGE_VALVE, ValveAction::Close);
+        }
         if changes.filling_pool && ctx.settings.modes.get(Subsystem::Primary) == Mode::Auto {
             ctx.out.forget_key(POOL_PUMP);
             stop_pool(ctx, false);
@@ -683,6 +685,11 @@ impl Maintenance {
         }
         job.changes.pool_done = false;
         self.pool_start = None;
+        // De même pour la purge du condenseur : elle se referme, sauf s'il va être vidé.
+        if options.empty_circuits && std::mem::take(&mut job.changes.draining_condenser) {
+            note(&mut job.changes.opened_valves, condenser::PURGE_VALVE.to_string());
+        }
+        drain_condenser(run, &mut job.changes, Drain::Stop);
 
         // 1. L'arrêt et le refroidissement sont le travail du programme du cœur.
         let coupled: Vec<Text> = (0..LOOPS).filter(|&i| p.loops[i].coupled).map(|i| Text::raw((i + 1).to_string())).collect();
@@ -948,6 +955,7 @@ impl Maintenance {
             return self.finish_restart(run, job);
         }
         self.reopen_valves(run, job);
+        drain_condenser(run, &mut job.changes, if run.blocked { Drain::Finish } else { Drain::Start });
         self.refill_store(run, job);
         self.refill_pool(run, &mut job.changes, true);
         let service = &p.service;
@@ -1000,7 +1008,10 @@ impl Maintenance {
             target: level.max(CONDENSER_LOW) * percent,
             stop_at: level.max(CONDENSER_LOW) * percent,
             obstacle: (!closing(p, condenser::PURGE_VALVE)).then(|| text!("referme la vidange du condenseur : son eau repartirait")),
-            waiting: None,
+            waiting: run
+                .ctx
+                .asleep
+                .then(|| text!("en pause pendant ton sommeil et juste après : sa pompe le remplirait trop avant de s'arrêter")),
         };
         // En même temps : leurs pompes ne puisent pas dans la même cuve. Les étapes suivantes attendent les deux.
         let blocked = run.blocked;
@@ -1078,6 +1089,7 @@ impl Maintenance {
     fn finish_restart(&mut self, run: &mut Run, job: &mut Job) -> bool {
         let p = run.ctx.plant;
         let s = run.ctx.settings;
+        drain_condenser(run, &mut job.changes, Drain::Finish);
         self.refill_store(run, job);
         // Le joueur a déjà lancé le démarrage : il suit le bore et les GV sur leurs pages.
         let idle = p.rods_extraction.is_none_or(|x| x <= RODS_IN) && p.service.core_lit != Some(true);
@@ -1100,7 +1112,7 @@ impl Maintenance {
             });
         }
         let done = !job.changes.filling_store && run.steps.iter().all(|step| step.state == StepState::Done);
-        (done || !idle && self.store_stuck) && pool_over
+        (done || !idle && self.store_stuck) && pool_over && !job.changes.draining_condenser
     }
 
     /// Remplit la piscine du cœur depuis sa réserve, pendant que le reste avance. Tant que cette réserve baisse, la
@@ -1614,6 +1626,51 @@ fn empty(run: &mut Run, job: &mut Job, circuits: Vec<Circuit>) {
             StepState::Doing(circuit.left)
         });
     }
+}
+
+/// Ce que [`drain_condenser`] peut faire.
+#[derive(Clone, Copy, PartialEq)]
+enum Drain {
+    /// Ouvrir la purge si le condenseur est trop plein.
+    Start,
+    /// Seulement finir : les automatismes ont repris la main, ou une vanne reste à remettre en place.
+    Finish,
+    /// Refermer la purge tout de suite.
+    Stop,
+}
+
+/// Évacue par sa purge le trop-plein du condenseur, pendant que le reste avance. Quand le joueur s'endort pendant qu'elle
+/// tourne, la pompe d'appoint verse encore la moitié du condenseur après sa coupure, et l'automatisme qui le purge
+/// d'habitude est suspendu jusqu'au retour des pompes.
+fn drain_condenser(run: &mut Run, changes: &mut Changes, drain: Drain) {
+    let p = run.ctx.plant;
+    let s = &run.ctx.settings.condenser;
+    if run.ctx.settings.modes.get(Subsystem::Condenser) == Mode::Manual {
+        // Rendue au joueur : elle ne reste pas ouverte sans le pilote.
+        if std::mem::take(&mut changes.draining_condenser) {
+            valve(run.ctx, Subsystem::Condenser, condenser::PURGE_VALVE, ValveAction::Close);
+        }
+        return;
+    }
+    let level = p.condenser_level(s.capacity);
+    let limit = s.purge_close_below;
+    let high = level.is_some_and(|x| x > s.level_high_alert.max(limit)) && valve_shut(p, condenser::PURGE_VALVE).is_some();
+    changes.draining_condenser |= drain == Drain::Start && s.purge_enabled && high;
+    if !changes.draining_condenser {
+        return;
+    }
+    if drain != Drain::Stop && level.is_some_and(|x| x >= limit) {
+        valve(run.ctx, Subsystem::Condenser, condenser::PURGE_VALVE, ValveAction::Open);
+    } else {
+        release(run.ctx, Subsystem::Condenser, condenser::PURGE_VALVE);
+        changes.draining_condenser = valve_shut(p, condenser::PURGE_VALVE) == Some(false);
+    }
+    let state = if changes.draining_condenser {
+        StepState::Doing(text!("niveau {}, il faut {:.0} % au plus", super::show(level, 0, "%"), limit))
+    } else {
+        StepState::Done
+    };
+    run.steps.push(Step { label: text!("Trop-plein du condenseur évacué"), subsystem: Subsystem::Condenser, state, aside: true });
 }
 
 /// Cuve à remplir avant de relancer les pompes qui y prennent leur eau.

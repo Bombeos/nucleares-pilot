@@ -393,7 +393,8 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
   **The core pump keeps pouring for several seconds after it is switched off** (2,400 L at ×1 speed, about 1,500 L at ×4): the
   pilot switches it off early. While you sleep, the game runs too fast to stop it in time: it waits until you wake up. If you
   fall asleep while it is already running, the pilot switches it off, but the core will still go past 2300. The pool
-  pump also waits until you wake up: it would run dry once the pool is full.
+  pump also waits until you wake up: it would run dry once the pool is full. The condenser pump waits 30 s more, and if you
+  fell asleep while it was running, the pilot drains the excess.
 
   The pilot tells you what to do when it cannot fill a tank itself: CST or external reservoir that does not rise, freight
   pump switched on but not turning, condenser empty while its system is OFF, no boric acid left to put the boron back, a
@@ -618,7 +619,11 @@ In the order of the game's start-up procedure (read from its code):
 
 1. **Water**: the make-up (`FREIGHT_PUMP_CONDENSER_SWITCH`, on/off only) starts below 45% and stops above 60%;
    alert outside 35-65%, drain above 70%. The SGs of the loops in service take their water from the condenser:
-   the pilot counts the water they still need and restarts the make-up earlier.
+   the pilot counts the water they still need and restarts the make-up earlier. **While you sleep in the game**,
+   everything runs too fast to stop the make-up in time: once switched off, it can still pour half a condenser. So the
+   pilot switches it off as soon as you fall asleep, and only starts it 30 s after you wake up. If you fell asleep while
+   it was running, the level can go past 65%, up to 100%: the drain removes the excess as soon as you wake up (from 85
+   to 62% in about 5 minutes at ×1 speed).
 2. **Circulation** (cooling water): started as soon as a loop is in service, at **33% at least** like the game;
    above that, its speed follows the temperature (40 °C target).
 3. **Vacuum**. In the game, the vacuum pump **draws its water from the retention tank** (2,000 L) and only
