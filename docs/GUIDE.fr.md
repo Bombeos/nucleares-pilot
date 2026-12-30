@@ -401,17 +401,25 @@ qui va se passer, et les éléments concernés passent en AUTO.
   5. **« Tu peux redémarrer le cœur »** (environ 25 minutes en vitesse ×1, 15 si le CST a été gardé) : les automatismes
      remplissent les GV, remettent le bore parti avec l'eau du cœur, et le CST finit de se remplir.
 
+  Pendant ce temps, il **remplit la piscine du cœur**, que tu as vidée pour ouvrir les trappes. Referme d'abord toutes ses
+  trappes et ses portes : le jeu ne laisse pas tourner sa pompe sinon. Une piscine vide prend environ 6 minutes en vitesse
+  ×1, et l'eau vient de sa propre réserve (150 000 L), pas du CST. Le jeu ne donne pas le niveau de la piscine : le pilote
+  la sait pleine quand sa réserve ne baisse plus, et arrête alors la pompe. Il la remplit entièrement, car en cas de
+  surchauffe un cœur s'abîme deux fois plus vite sous une piscine vide.
+
   **Chaque pompe attend que la cuve où elle puise ait assez d'eau**, au lieu de s'arrêter et de repartir : celle du cœur
   démarre une fois que le CST contient tout ce qu'il manque au cœur. L'étape affiche alors le volume atteint et le volume
   nécessaire. Une pompe qui tourne à sec, ou vers une cuve pleine, s'use dans le jeu.
 
   **La pompe du cœur verse encore plusieurs secondes une fois coupée** (2 400 L en vitesse ×1, environ 1 500 L en ×4) : le
   pilote la coupe d'avance. Pendant que tu dors, le jeu va trop vite pour l'arrêter à temps : elle attend ton réveil. Si tu
-  t'endors alors qu'elle tourne déjà, le pilote la coupe, mais le cœur dépassera quand même 2300.
+  t'endors alors qu'elle tourne déjà, le pilote la coupe, mais le cœur dépassera quand même 2300. La pompe
+  de la piscine attend aussi ton réveil : elle tournerait à vide, la piscine une fois pleine.
 
   Le pilote te dit quoi faire s'il ne peut pas remplir une cuve lui-même : CST ou réservoir extérieur qui ne monte pas,
   pompe de charge allumée qui ne tourne pas, condenseur vide alors que son élément est sur OFF, plus d'acide borique pour
-  remettre le bore. Fermer le pilote arrête les pompes de remplissage qu'il avait lancées.
+  remettre le bore, trappe restée ouverte ou réserve de la piscine presque vide. Fermer le pilote arrête les pompes de
+  remplissage qu'il avait lancées.
 - **Trois autres options**, désactivées par défaut car le jeu ne les exige pas : faire tomber la pression du
   circuit primaire, vider seulement les générateurs de vapeur (inutile avec l'option précédente), remonter le
   combustible. À choisir avant l'étape 2 ; la première et la troisième ne servent que pour toute la centrale.

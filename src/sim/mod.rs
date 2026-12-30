@@ -112,6 +112,12 @@ const ASLEEP_FILL: f64 = 100.0;
 /// Pompes de charge interne (réservoir extérieur vers CST) et externe (vers ce réservoir), L/s.
 const STORE_FILL_FLOW: f64 = 100.0;
 const RESERVOIR_WATER: f64 = 480_000.0;
+/// Piscine du cœur, sa réserve au début d'une partie (L), et sa pompe (L/s), mesurés dans le vrai jeu.
+const POOL_MAX: f64 = 150_000.0;
+const POOL_STORE_WATER: f64 = 80_000.0;
+const POOL_FLOW: f64 = 400.0;
+/// À sec, une pompe ne s'use dans le jeu qu'à la troisième minute de son horloge.
+const DRY_GRACE_S: f64 = 2.0 * GAME_MINUTE_S;
 /// Freinage (%/s) d'une turbine découplée dont l'évent est ouvert : 3 060 tr/min perdus en 75 s dans le jeu.
 const VENT_BRAKE: f64 = 1.33;
 const MW_PER_KGS: f64 = 0.53;
@@ -704,6 +710,15 @@ pub struct Sim {
     pub fill_broken: [bool; 4],
     pub fill_starts: [u32; 4],
     pub fill_worn_s: f64,
+    /// Piscine du cœur et sa réserve (L), pompe qui la remplit (`Some(true)`) ou la vide, et ses démarrages. Une
+    /// trappe du combustible ou une porte de la piscine ouverte l'empêche de tourner ; seules les trappes se lisent.
+    pub pool: f64,
+    pub pool_store: f64,
+    pub pool_pump: Option<bool>,
+    pub pool_starts: u32,
+    pub pool_gate_open: bool,
+    pub hatch_open: [bool; FUEL_BAYS],
+    pool_dry_s: f64,
     /// Temps (s) passé avec une pompe de circulation qui tourne à sec, cœur ou condenseur vide.
     pub dry_running_s: f64,
     /// Entrées d'air par les fuites (bar/s).
@@ -928,6 +943,13 @@ impl Sim {
             fill_broken: [false; 4],
             fill_starts: [0; 4],
             fill_worn_s: 0.0,
+            pool: POOL_MAX,
+            pool_store: POOL_STORE_WATER,
+            pool_pump: None,
+            pool_starts: 0,
+            pool_gate_open: false,
+            hatch_open: [false; FUEL_BAYS],
+            pool_dry_s: 0.0,
             dry_running_s: 0.0,
             air_leak: 0.0005,
             ejector_startup: 0.0,
@@ -1722,6 +1744,20 @@ impl Sim {
             self.reservoir -= pumped;
             self.store_water = (self.store_water + pumped * share).min(STORE_MAX);
         }
+        if let Some(fill) = self.pool_pump.filter(|_| self.pool_pump_runs()) {
+            let room = if fill { self.pool_store.min(POOL_MAX - self.pool) } else { self.pool };
+            let asleep = self.speed >= ASLEEP_SPEED;
+            let moved = (POOL_FLOW * dt * if asleep { ASLEEP_FILL } else { 1.0 }).min(room);
+            let signed = if fill { moved } else { -moved };
+            self.pool += signed;
+            self.pool_store -= signed;
+            self.pool_dry_s = if moved > 0.0 { 0.0 } else { self.pool_dry_s + dt * if asleep { ASLEEP_FILL } else { 1.0 } };
+            if self.pool_dry_s > DRY_GRACE_S {
+                self.fill_worn_s += dt;
+            }
+        } else {
+            self.pool_dry_s = 0.0;
+        }
         let dry = |water: f64, speeds: &[f64]| water < 1000.0 && speeds.iter().any(|x| *x > 0.5);
         if dry(self.core_water, &self.prim_speed) || dry(self.cond_volume, &self.sec_speed) {
             self.dry_running_s += dt;
@@ -1857,6 +1893,15 @@ impl Sim {
         n("COOLANT_CORE_QUANTITY_IN_VESSEL", self.core_water);
         n("CORE_PRIMARY_CIRCUIT_COOLING_TANK_VOLUME", self.store_water);
         n("CORE_EXTERNAL_COOLANT_RESERVOIR_VOLUME", self.reservoir);
+        n("CORE_POOL_COOLANT_TANK_VOLUME", self.pool_store);
+        let pool_pump = match (self.pool_pump, self.pool_pump_runs()) {
+            (None, _) => 2.0,
+            (Some(false), true) => 1.0,
+            (Some(true), true) => 3.0,
+            (Some(false), false) => 4.0,
+            (Some(true), false) => 5.0,
+        };
+        n("CORE_POOL_PUMP", pool_pump);
         n("CONDENSER_CIRCULATION_PUMP_ORDERED_SPEED", self.circ_ordered);
         n("CONDENSER_CIRCULATION_PUMP_SPEED", self.circ_speed);
         n("STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE_ORDERED", self.ejector_operational);
@@ -1913,7 +1958,7 @@ impl Sim {
         };
         b("PRESSURIZER_HEATERS_ON", self.heaters_on());
         for i in 0..FUEL_BAYS {
-            b(&format!("CORE_BAY_{}_HATCH_OPEN", i + 1), false);
+            b(&format!("CORE_BAY_{}_HATCH_OPEN", i + 1), self.hatch_open[i]);
         }
         for i in (0..FUEL_BAYS).filter(|&i| banks[i].is_none()) {
             v.insert(format!("ROD_BANK_POS_{i}_ACTUAL"), Value::Null);
@@ -1999,6 +2044,10 @@ impl Sim {
     fn fill_runs(&self) -> [bool; 4] {
         let on = [self.core_fill, self.store_pump, self.reservoir_pump, self.makeup];
         std::array::from_fn(|i| on[i] && !self.fill_broken[i])
+    }
+
+    fn pool_pump_runs(&self) -> bool {
+        self.pool_pump.is_some() && !self.pool_gate_open && !self.hatch_open.contains(&true)
     }
 
     /// Actionne l'interrupteur d'une pompe de charge.
@@ -2352,6 +2401,16 @@ impl Sim {
             "FREIGHT_PUMP_FEEDWATER_SWITCH" => self.switch_fill(0, boolean()?),
             "FREIGHT_PUMP_INTERNAL_SWITCH" => self.switch_fill(1, boolean()?),
             "FREIGHT_PUMP_EXTERNAL_SWITCH" => self.switch_fill(2, boolean()?),
+            "CORE_POOL_PUMP" => {
+                let asked = match value.trim() {
+                    "LOAD" => Some(true),
+                    "OFF" => None,
+                    "REMOVE" => Some(false),
+                    _ => return Err(format!("LOAD, OFF ou REMOVE attendu pour {variable}, reçu « {value} »")),
+                };
+                self.pool_starts += u32::from(asked.is_some() && self.pool_pump != asked);
+                self.pool_pump = asked;
+            }
             "STEAM_EJECTOR_OPERATIONAL_MOTIVE_VALVE" => self.ejector_operational = pct()?,
             "STEAM_EJECTOR_STARTUP_MOTIVE_VALVE" => self.ejector_startup = pct()?,
             "STEAM_EJECTOR_CONDENSER_RETURN_VALVE" => self.return_valve = pct()?,

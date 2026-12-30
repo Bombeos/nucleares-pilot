@@ -380,17 +380,24 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
   5. **"You can restart the core"** (about 25 minutes at ×1 speed, 15 if the CST was kept): the automatic controls fill the
      SGs and put back the boron that left with the core water, and the CST finishes filling.
 
+  Meanwhile, it **fills the core pool**, which you emptied to open the hatches. Close all its hatches and gates first: the
+  game does not let its pump run otherwise. An empty pool takes about 6 minutes at ×1 speed, and the water comes from its own
+  reserve (150,000 L), not from the CST. The game does not give the level of the pool: the pilot knows it is full when its
+  reserve stops going down, and then stops the pump. It fills it completely, because an overheating core takes damage twice
+  as fast under an empty pool.
+
   **Each pump waits until the tank it draws from holds enough water**, instead of stopping and starting again: the core pump
   starts once the CST holds everything the core is missing. The step then shows the volume reached and the volume needed. A
   pump running dry, or into a full tank, wears out in the game.
 
   **The core pump keeps pouring for several seconds after it is switched off** (2,400 L at ×1 speed, about 1,500 L at ×4): the
   pilot switches it off early. While you sleep, the game runs too fast to stop it in time: it waits until you wake up. If you
-  fall asleep while it is already running, the pilot switches it off, but the core will still go past 2300.
+  fall asleep while it is already running, the pilot switches it off, but the core will still go past 2300. The pool
+  pump also waits until you wake up: it would run dry once the pool is full.
 
   The pilot tells you what to do when it cannot fill a tank itself: CST or external reservoir that does not rise, freight
-  pump switched on but not turning, condenser empty while its system is OFF, no boric acid left to put the boron back.
-  Closing the pilot stops the filling pumps it had started.
+  pump switched on but not turning, condenser empty while its system is OFF, no boric acid left to put the boron back, a
+  hatch left open or the pool reserve almost empty. Closing the pilot stops the filling pumps it had started.
 - **Three other options**, off by default because the game does not require them: lower the pressure of the primary
   circuit, drain only the steam generators (not needed with the previous option), raise the fuel. Choose them before
   step 2; the first and the third are only used for the whole plant.

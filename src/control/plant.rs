@@ -604,6 +604,28 @@ impl InternalSupply {
     }
 }
 
+/// Pompe de la piscine du cœur (CORE_POOL_PUMP) : ses codes ne sont pas ceux des autres pompes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoolPump {
+    Off,
+    /// Demandée de la réserve vers la piscine. Une trappe ou une porte ouverte l'empêche de tourner.
+    Filling { running: bool },
+    /// Demandée de la piscine vers la réserve.
+    Emptying,
+}
+
+impl PoolPump {
+    fn read(code: i64) -> Option<Self> {
+        match code {
+            1 | 4 => Some(Self::Emptying),
+            2 => Some(Self::Off),
+            3 => Some(Self::Filling { running: true }),
+            5 => Some(Self::Filling { running: false }),
+            _ => None,
+        }
+    }
+}
+
 /// Emplacements de combustible du cœur.
 pub const FUEL_BAYS: usize = 9;
 
@@ -657,6 +679,10 @@ pub struct ServiceReadings {
     /// réservoir.
     pub store_pump_switch: Option<bool>,
     pub reservoir_pump_switch: Option<bool>,
+    /// CORE_POOL_COOLANT_TANK_VOLUME : réserve de la piscine du cœur (L). Le lot de variables ne donne pas le
+    /// niveau de la piscine elle-même.
+    pub pool_store: Option<f64>,
+    pub pool_pump: Option<PoolPump>,
 }
 
 impl ServiceReadings {
@@ -685,6 +711,8 @@ impl ServiceReadings {
             reservoir: num(values, "CORE_EXTERNAL_COOLANT_RESERVOIR_VOLUME"),
             store_pump_switch: flag(values, "FREIGHT_PUMP_INTERNAL_SWITCH"),
             reservoir_pump_switch: flag(values, "FREIGHT_PUMP_EXTERNAL_SWITCH"),
+            pool_store: num(values, "CORE_POOL_COOLANT_TANK_VOLUME"),
+            pool_pump: status(values, "CORE_POOL_PUMP").and_then(PoolPump::read),
         }
     }
 }
