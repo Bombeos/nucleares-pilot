@@ -24,7 +24,9 @@
 //!
 //! [`CoreTarget::now`] accompagne le cœur d'une température à l'autre. Les seuils qui comparent le cœur à sa
 //! cible (phase de conduite, borication d'urgence, Demande totale) s'en servent : sinon, une cible qui
-//! monte de 50 °C ferait croire que le cœur est retombé sous sa température de puissance.
+//! monte de 50 °C ferait croire que le cœur est retombé sous sa température de puissance, et le pilote
+//! déchargerait les turbines (vu chez un joueur en 0.1.17 : 250 → 37 MW). Un pilote relancé pendant la montée
+//! reprend la température où l'ancien en était.
 
 use super::condenser::smsi_bypass_floor;
 use super::plant::{LOOPS, Plant, SteamLoop};
@@ -122,6 +124,8 @@ pub struct SteamLaw {
 pub struct CoreTargetLoop {
     goal: Option<f64>,
     now: Option<f64>,
+    /// [`CoreTarget::now`] du pilote dont celui-ci prend la suite.
+    resumed: Option<f64>,
     law: SteamLaw,
     /// Dernière montée faite parce que la pression d'un GV baissait (horloge du pilote).
     short_at: Option<f64>,
@@ -231,6 +235,11 @@ fn condenser_tired(p: &Plant, settings: &Settings) -> bool {
 }
 
 impl CoreTargetLoop {
+    /// Suite d'un autre pilote : `due` est la température que le cœur devait avoir ([`CoreTarget::now`]).
+    pub fn resume(due: Option<f64>) -> Self {
+        Self { resumed: due.filter(|t| t.is_finite()), ..Self::default() }
+    }
+
     /// Loi de la vapeur mesurée sur chaque GV.
     pub fn law(&self) -> &SteamLaw {
         &self.law
@@ -262,7 +271,7 @@ impl CoreTargetLoop {
             }
         }
         let goal = self.goal.unwrap_or(settings.rods.target_temp);
-        let now = self.follow(goal, p.core_temp, phase);
+        let now = self.follow(goal, p, settings, phase);
         if self.goal.is_some() && goal - now > 0.5 {
             note = Some(text!("monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur"));
         } else if self.goal.is_some() && now - goal > 0.5 {
@@ -277,8 +286,8 @@ impl CoreTargetLoop {
         self.short_at = None;
     }
 
-    fn follow(&mut self, goal: f64, temp: Option<f64>, phase: &PhaseInfo) -> f64 {
-        let now = match (self.now, temp) {
+    fn follow(&mut self, goal: f64, p: &Plant, settings: &Settings, phase: &PhaseInfo) -> f64 {
+        let now = match (self.now, p.core_temp) {
             (Some(now), Some(temp)) if phase.phase == Phase::Power => {
                 if goal > now {
                     now.max(goal.min(temp + LEAD_UP))
@@ -286,7 +295,18 @@ impl CoreTargetLoop {
                     now.min(goal.max(temp - LEAD_DOWN))
                 }
             }
-            _ => goal,
+            // Mesures perdues un moment : le cœur en est toujours au même point.
+            (Some(now), temp) if temp.is_none() || phase.phase == Phase::Unknown => now,
+            (Some(_), _) => goal,
+            // Pas encore de mesure : rien à retenir.
+            (None, None) => return goal,
+            // Premier cycle du pilote : là où en était l'ancien ; sinon, turbine couplée et cœur assez chaud pour
+            // la production, le cœur est en route vers sa cible.
+            (None, Some(temp)) => match self.resumed.take() {
+                Some(due) => due,
+                None if p.any_coupled() => goal.min((temp + LEAD_UP).max(settings.rods.eco_min_temp)),
+                None => goal,
+            },
         };
         *self.now.insert(now)
     }

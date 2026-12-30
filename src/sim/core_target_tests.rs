@@ -1,7 +1,7 @@
 //! Profils de fonctionnement : température du cœur adaptée à la vapeur que prennent les turbines, face au faux jeu réglé comme la partie
 //! de l'auteur du 30/12/2026 : une turbine, 350 °C, pompe primaire à 50 %, contournement ouvert à 70 %.
 
-use super::tests::{all_auto, run, run_at_speed};
+use super::tests::{all_auto, relaunched, run, run_at_speed};
 use super::*;
 use crate::control::settings::{OperatingProfile, TotalDemandMode};
 use crate::control::{Phase, Pilot, Settings, Subsystem, TurbineStep};
@@ -231,4 +231,95 @@ fn demande_totale_coeur_a_la_temperature_reglee() {
     eprintln!("{all:?}, {:.0} MW, pics {}", sim.grid_mw(), sim.gc.peaks);
     assert!((sim.core_temp - 350.0).abs() < 3.0 && all.temp.1 < 356.0, "{all:?}");
     assert!(sim.grid_mw() > 300.0 && !all.left_power && sim.gc.peaks == 0, "{:.0} MW {all:?}", sim.grid_mw());
+}
+
+/// Trois turbines en charge, 253 MW, cœur à 310 °C : la partie d'un joueur (Discord, 30/12/2026, version 0.1.17). Il
+/// monte la cible à 360 °C ; le pilote annonçait une baisse et déchargeait les turbines jusqu'à 37 MW.
+fn target_raised() -> (Sim, Settings, Pilot) {
+    let (mut sim, mut settings, mut pilot) = (Sim::new(), all_auto(), Pilot::new());
+    sim.demand_profile = vec![(0.0, 253.0)];
+    run(&mut sim, &mut pilot, &settings, 600.0, 0.5, |_, _| {});
+    assert!(pilot.report().key.phase.stable && sim.grid_mw() > 250.0);
+    settings.rods.target_temp = 360.0;
+    (sim, settings, pilot)
+}
+
+/// `seconds` s de jeu, toujours en puissance ; la production la plus basse (MW) et le temps passé sous 95 % de la demande (s).
+fn stays_in_power(name: &str, sim: &mut Sim, pilot: &mut Pilot, settings: &Settings, seconds: f64) -> (f64, f64) {
+    let (mut least, mut short_s) = (f64::MAX, 0.0);
+    for second in 0..seconds as usize {
+        run(sim, pilot, settings, 1.0, 0.5, |_, _| {});
+        let phase = pilot.report().key.phase;
+        assert_eq!(phase.phase, Phase::Power, "{name}, {second} s : {:.1} °C, {:.0} MW, {}", sim.core_temp, sim.grid_mw(), phase.detail.french());
+        least = least.min(sim.grid_mw());
+        short_s += if sim.grid_mw() < 0.95 * sim.demand_mw { 1.0 } else { 0.0 };
+    }
+    eprintln!("{name} : {:.1} °C, au plus bas {least:.0} MW, {short_s:.0} s sous 95 % de la demande", sim.core_temp);
+    (least, short_s)
+}
+
+#[test]
+fn cible_montee_en_production_ce_n_est_pas_une_baisse() {
+    let (mut sim, settings, mut pilot) = target_raised();
+    let before = sim.core_temp;
+    let (least, short_s) = stays_in_power("cible montée", &mut sim, &mut pilot, &settings, 600.0);
+    assert!(sim.core_temp > before + 30.0, "le cœur monte vers sa cible : {:.1} °C", sim.core_temp);
+    // (À 340 °C, le contournement du faux jeu prend un moment la vapeur des turbines.)
+    assert!(least > 150.0 && short_s < 60.0, "{least:.0} MW, {short_s:.0} s");
+}
+
+#[test]
+fn cible_montee_puis_pilote_mis_a_jour() {
+    let (mut sim, settings, mut pilot) = target_raised();
+    stays_in_power("avant la mise à jour", &mut sim, &mut pilot, &settings, 20.0);
+    let (mut pilot, settings) = relaunched(&mut pilot, &mut sim, &settings);
+    let (least, short_s) = stays_in_power("après la mise à jour", &mut sim, &mut pilot, &settings, 600.0);
+    assert!(least > 150.0 && short_s < 60.0, "{least:.0} MW, {short_s:.0} s");
+}
+
+#[test]
+fn cible_montee_puis_pilote_rouvert() {
+    // Pilote fermé puis rouvert : aucun relais, seulement les mesures.
+    let (mut sim, settings, _) = target_raised();
+    let (least, short_s) = stays_in_power("rouvert", &mut sim, &mut Pilot::new(), &settings, 600.0);
+    assert!(least > 150.0 && short_s < 120.0, "{least:.0} MW, {short_s:.0} s");
+}
+
+#[test]
+fn cible_montee_et_temperature_illisible_un_moment() {
+    let (mut sim, settings, mut pilot) = target_raised();
+    stays_in_power("avant la coupure", &mut sim, &mut pilot, &settings, 20.0);
+    let mut values = sim.values();
+    values.remove("CORE_TEMP");
+    pilot.step(&values, &settings, 0.5);
+    assert_eq!(pilot.report().key.phase.phase, Phase::Unknown);
+    let (least, short_s) = stays_in_power("après la coupure", &mut sim, &mut pilot, &settings, 600.0);
+    assert!(least > 150.0 && short_s < 60.0, "{least:.0} MW, {short_s:.0} s");
+}
+
+#[test]
+fn profil_eco_qui_monte_seul_ce_n_est_pas_une_baisse() {
+    // La plus forte montée que le profil Éco décide seul : cœur descendu à 290 °C, puis Demande totale à 350 °C ;
+    // pilote mis à jour en route.
+    let (mut sim, mut settings, mut pilot) = settled(30.0);
+    settings.profile = OperatingProfile::Eco;
+    settings.rods.eco_min_temp = 290.0;
+    run(&mut sim, &mut pilot, &settings, 1500.0, 0.65, |_, _| {});
+    assert!(sim.core_temp < 305.0, "{:.1} °C", sim.core_temp);
+    settings.turbine.total_demand = TotalDemandMode::Forced;
+    let start = watch("éco, demande totale", &mut sim, &mut pilot, &settings, 40.0);
+    let key = pilot.report().key;
+    assert!(key.core_temp_target - sim.core_temp > 30.0 && !start.left_power, "{:.0} °C visés, {start:?}", key.core_temp_target);
+    let (mut pilot, settings) = relaunched(&mut pilot, &mut sim, &settings);
+    let after = watch("éco, mis à jour", &mut sim, &mut pilot, &settings, 900.0);
+    assert!(!after.left_power && (sim.core_temp - 350.0).abs() < 4.0 && sim.grid_mw() > 300.0, "{:.0} MW, {after:?}", sim.grid_mw());
+}
+
+#[test]
+fn profil_eco_temperature_maximale_montee() {
+    // En Éco, la température réglée est un maximum : la monter ne change rien à elle seule.
+    let (mut sim, mut settings, mut pilot) = adapted(30.0);
+    settings.rods.target_temp = 360.0;
+    let seen = watch("éco, maximum monté", &mut sim, &mut pilot, &settings, 900.0);
+    assert!(!seen.left_power && seen.short_s == 0.0 && seen.temp.1 < 330.0, "{seen:?}");
 }

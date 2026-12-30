@@ -236,7 +236,7 @@ Affichée en premier en haut de la fenêtre, déduite des mesures (même quand t
 | Arrêt | barres enfoncées à fond |
 | Démarrage | barres qui sortent, cœur pas encore à sa température (consigne − 20 °C) |
 | Puissance | cœur à sa température ; « stable » au bout d'1 min |
-| Baisse / mise à l'arrêt | on vient de la puissance, le cœur refroidit et les barres rentrent |
+| Baisse / mise à l'arrêt | on vient de la puissance et le cœur est retombé 30 °C sous la température qu'il devait avoir, barres pas encore à fond. Monter la température cible n'en est pas une : le cœur reste en puissance pendant qu'il chauffe, et les turbines gardent leur charge |
 
 Les seuils se règlent dans « Réglages avancés » de la carte du bore (partie « Phases »). Le bore,
 le cœur, les GV et le condenseur s'en servent ; les autres éléments suivront, chacun dans son propre bloc.

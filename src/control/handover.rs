@@ -5,11 +5,13 @@
 //! (voir `update/relaunch.rs`). Un lancement normal repart donc toujours avec tout sur OFF.
 //!
 //! Chaque automatisme repart sans à-coup des valeurs du jeu, comme après une coupure de la liaison.
-//! Quatre choses ne se voient pas dans ces valeurs et sont transmises :
+//! Cinq choses ne se voient pas dans ces valeurs et sont transmises :
 //! - une mise à l'arrêt ou un refroidissement du cœur en cours (sinon le pilote remonterait en
 //!   puissance, ou laisserait le cœur chaud) ;
 //! - un démarrage ordonné alors que les barres sont encore enfoncées (sinon il serait oublié) ;
 //! - le fait de venir de la puissance (sinon une baisse passerait pour un démarrage, et le bore diluerait) ;
+//! - la température que le cœur devait avoir, s'il était en route vers une nouvelle cible (sinon le nouveau pilote le
+//!   croirait retombé sous sa température de puissance, et déchargerait les turbines) ;
 //! - une maintenance en cours, avec ce que le pilote devra remettre comme avant.
 
 use std::collections::BTreeMap;
@@ -36,6 +38,9 @@ pub struct Handover {
     pub modes: BTreeMap<String, String>,
     pub core: Option<String>,
     pub from_power: bool,
+    /// Température que le cœur devait avoir (°C, voir [`super::CoreTarget::now`]) ; absente du relais d'une version plus ancienne.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub core_due: Option<f64>,
     /// Maintenance en cours (voir [`super::maintenance::Job`]), ignorée si le nouveau programme ne la lit pas.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maintenance: Option<serde_json::Value>,
@@ -70,6 +75,7 @@ impl Handover {
         }
         if let Some(key) = key {
             handover.from_power = matches!(key.phase.phase, Phase::Power | Phase::Lowering);
+            handover.core_due = handover.from_power.then_some(key.core_temp_due);
             if modes.is_active(Subsystem::Rods) {
                 handover.core = match key.core_program {
                     Some(CoreProgram::Stop) if key.core_waits_for_breaker => Some(CORE_STOP.into()),

@@ -217,7 +217,7 @@ Shown first at the top of the window, worked out from the readings (even when ev
 | Shutdown | rods fully inserted |
 | Start-up | rods coming out, core not yet at temperature (setpoint − 20 °C) |
 | Power | core at temperature; "stable" after 1 min |
-| Power reduction / shutting down | coming from power, the core is cooling and the rods are going in |
+| Power reduction / shutting down | coming from power, the core has fallen 30 °C below the temperature it should have, rods not fully in yet. Raising the target temperature is not one: the core stays in power while it heats up, and the turbines keep their load |
 
 The thresholds are set in "Advanced settings" on the boron card ("Phases" section). Boron, the core, the SGs
 and the condenser use them.

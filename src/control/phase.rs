@@ -4,8 +4,9 @@
 //! - **Démarrage** : barres en cours de retrait, cœur pas encore à sa température de
 //!   fonctionnement (approche de la criticité, puis montée en température).
 //! - **Puissance** : cœur à sa température de fonctionnement ; « stable » après un délai.
-//! - **Baisse** : on vient de la puissance et le cœur refroidit avec les barres qui rentrent
-//!   (mise à l'arrêt, ou forte baisse de charge).
+//! - **Baisse** : on vient de la puissance et le cœur est retombé bien sous la température qu'il devait avoir
+//!   (mise à l'arrêt, ou forte baisse de charge). Une cible que le joueur monte n'en est pas une : voir
+//!   [`super::core_target::CoreTarget::now`].
 //!
 //! La phase est calculée à chaque lecture, même quand tout est sur OFF : elle est affichée en haut
 //! du tableau de bord et sert aux automatismes qui suivent une procédure par phases (le bore pour
@@ -20,6 +21,9 @@ use super::{DriftWatch, show};
 /// Avant : 5 %. Dans le jeu (2026-12-17), avec 700 ppm de bore, le cœur diverge dès 90 %
 /// d'insertion : toute la régulation se joue dans les derniers %, il faut pouvoir y aller.
 pub const SHUTDOWN_EXTRACTION: f64 = 0.5;
+
+/// Plus petite vitesse (°C/s) qui ne s'affiche pas « 0.00 ».
+const RATE_SHOWN: f64 = 0.005;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Phase {
@@ -88,7 +92,7 @@ impl PhaseTracker {
                 } else if hot {
                     Phase::Power
                 } else if matches!(self.phase, Phase::Power | Phase::Lowering) && ext < settings.boron.too_withdrawn {
-                    // On vient de la puissance et les barres rentrent : c'est une baisse, pas un démarrage.
+                    // On vient de la puissance et les barres ne sont pas hautes : c'est une baisse, pas un démarrage.
                     Phase::Lowering
                 } else {
                     Phase::Startup
@@ -115,7 +119,12 @@ impl PhaseTracker {
             Phase::Startup => text!("retrait des barres, cœur à {}{rate}", show(plant.core_temp, 0, "°C")),
             Phase::Power if stable => text!("stable"),
             Phase::Power => text!("stabilisation ({elapsed:.0} s sur {:.0} s)", ps.stable_delay_s),
-            Phase::Lowering => text!("le cœur refroidit{rate}, barres qui rentrent"),
+            // Une baisse peut finir par une remontée : le texte suit la mesure.
+            Phase::Lowering => match temp_rate {
+                Some(r) if r >= RATE_SHOWN => text!("le cœur se réchauffe{rate}, puissance à {threshold:.0} °C"),
+                Some(r) if r <= -RATE_SHOWN => text!("le cœur refroidit{rate}"),
+                _ => text!("cœur à {}, puissance à {threshold:.0} °C", show(plant.core_temp, 0, "°C")),
+            },
         };
         PhaseInfo { phase: self.phase, previous: self.previous, stable, heating, elapsed_s: elapsed, detail }
     }
@@ -165,5 +174,20 @@ mod tests {
         let mut t = PhaseTracker::default();
         t.update(&plant(350.0, 70.0), &settings, 350.0, 0.0, Some(0.0));
         assert_eq!(t.update(&plant(300.0, 95.0), &settings, 350.0, 10.0, Some(-0.2)).phase, Phase::Startup);
+    }
+
+    #[test]
+    fn pendant_une_baisse_le_texte_suit_la_mesure() {
+        let settings = Settings::default();
+        let mut t = PhaseTracker::from_power();
+        let mut at = |clock: f64, rate: Option<f64>| {
+            let info = t.update(&plant(300.0, 40.0), &settings, 350.0, clock, rate);
+            assert_eq!(info.phase, Phase::Lowering);
+            info.detail.french().to_string()
+        };
+        assert_eq!(at(0.0, Some(-0.5)), "le cœur refroidit (-0.50 °C/s)");
+        assert_eq!(at(1.0, Some(0.31)), "le cœur se réchauffe (+0.31 °C/s), puissance à 330 °C");
+        assert_eq!(at(2.0, Some(0.001)), "cœur à 300 °C, puissance à 330 °C");
+        assert_eq!(at(3.0, None), "cœur à 300 °C, puissance à 330 °C");
     }
 }

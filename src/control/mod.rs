@@ -568,6 +568,7 @@ impl Pilot {
         if handover.from_power {
             self.phase = phase::PhaseTracker::from_power();
         }
+        self.core_target = core_target::CoreTargetLoop::resume(handover.core_due);
         self.with_maintenance(handover.maintenance_job())
     }
 
