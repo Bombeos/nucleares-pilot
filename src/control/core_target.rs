@@ -1,8 +1,10 @@
 //! Température du cœur visée en ce moment.
 //!
-//! Sans l'option [`RodsSettings::follow_steam`], c'est la température réglée par le joueur. Avec elle, le
-//! pilote cherche la température la plus basse qui fait assez de vapeur, entre `follow_steam_min` et la
-//! température réglée, qui devient un maximum.
+//! C'est la température réglée par le joueur, sauf avec le profil Éco ([`OperatingProfile`]) : le pilote cherche
+//! alors la température la plus basse qui fait assez de vapeur, entre `eco_min_temp` et la température réglée, qui
+//! devient un maximum.
+//!
+//! [`OperatingProfile`]: super::settings::OperatingProfile
 //!
 //! Dans les journaux de l'auteur (17 au 27/12/2026, cœur de 180 à 350 °C), la vapeur d'un GV est
 //! proportionnelle au débit de sa pompe primaire et à l'écart entre le cœur et l'eau du GV. Cette eau est à
@@ -11,13 +13,13 @@
 //! 70 %. Le pilote mesure donc sur chaque GV la vapeur faite par degré d'écart, et en tire la température
 //! qui donne :
 //! - ce que prend la turbine, rapporté à la production visée (la demande qui monte est vue tout de suite) ;
-//! - une réserve ([`RESERVE_PCT`]) qui passe par le contournement : une hausse de la demande la prend
+//! - une réserve (`reserve_pct` du profil) qui passe par le contournement : une hausse de la demande la prend
 //!   sans attendre le cœur. Le condenseur qui peine n'en reçoit plus ;
 //! - ce qu'il faut à la SMSI quand elle fait le vide.
 //!
 //! Moins chaud, le cœur perd moins de chaleur, donc il lui en faut moins : moins d'iode et de xénon. Mais
 //! chaque changement fait bouger les barres, et l'auteur en veut peu : la température va par pas de
-//! [`STEP`] °C, monte dès que la moitié de la réserve manque, et ne redescend qu'après
+//! [`STEP`] °C, monte dès qu'il manque [`RESERVE_SLACK_PCT`] % de réserve, et ne redescend qu'après
 //! [`LOWER_AFTER_S`] s de vapeur en trop.
 //!
 //! [`CoreTarget::now`] accompagne le cœur d'une température à l'autre. Les seuils qui comparent le cœur à sa
@@ -26,13 +28,13 @@
 
 use super::condenser::smsi_bypass_floor;
 use super::plant::{LOOPS, Plant};
-use super::settings::Settings;
+use super::settings::{OperatingPlan, Settings};
 use super::{DriftWatch, Phase, PhaseInfo};
 use crate::lang::{Text, text};
 use crate::pid::SafeClamp;
 
-/// Réserve de vapeur, en % d'ouverture du contournement (≈ 6 MW par % dans la partie de l'auteur).
-const RESERVE_PCT: f64 = 10.0;
+/// La température monte quand il manque tant de réserve (% d'ouverture du contournement).
+const RESERVE_SLACK_PCT: f64 = 5.0;
 /// La température va par pas de tant (°C).
 const STEP: f64 = 5.0;
 /// Attente avant de monter, puis avant de descendre (s de jeu).
@@ -69,7 +71,7 @@ pub struct CoreTarget {
     pub now: f64,
     /// Le pilote choisit la température : le contournement ouvert est son affaire.
     pub adapting: bool,
-    /// Pour la carte du cœur, si l'option est cochée.
+    /// Pour la carte du cœur, si le profil adapte la température.
     pub note: Option<Text>,
 }
 
@@ -99,9 +101,9 @@ struct SteamGen {
 
 /// Vapeur demandée à un GV, traduite en température du cœur (°C).
 struct Need {
-    /// Avec toute la réserve, puis avec la moitié.
+    /// Avec toute la réserve, puis avec le minimum sous lequel la température monte.
     full: f64,
-    half: f64,
+    least: f64,
 }
 
 #[derive(Debug, Default)]
@@ -137,9 +139,8 @@ fn step_up(temp: f64) -> f64 {
 impl CoreTargetLoop {
     /// `phase` : celle du cycle précédent.
     pub fn update(&mut self, p: &Plant, settings: &Settings, phase: &PhaseInfo, at: Situation, dt: f64, clock: f64) -> CoreTarget {
-        let r = &settings.rods;
-        let max = r.target_temp;
-        let min = r.follow_steam_min.min(max);
+        let plan = settings.plan();
+        let (min, max) = (plan.core_min, plan.core_max);
         let steady = at.temp_rate.is_some_and(|rate| rate.abs() < STEADY_RATE);
         for i in 0..LOOPS {
             self.measure(i, p, steady, dt);
@@ -147,21 +148,21 @@ impl CoreTargetLoop {
         // Premier cycle du pilote, turbine couplée : la phase n'est pas encore connue.
         let first = self.now.is_none() && p.any_coupled();
         let mut note = None;
-        if r.follow_steam && (at.core_held || first) {
+        if plan.adapts_core() && (at.core_held || first) {
             // Un cœur déjà moins chaud, turbine couplée (pilote relancé, élément remis en AUTO), reste où il est.
-            let start = p.core_temp.filter(|_| p.any_coupled()).map_or(max, |t| (t / STEP).round() * STEP);
+            let start = p.core_temp.filter(|_| p.any_coupled()).map_or(settings.rods.target_temp, |t| (t / STEP).round() * STEP);
             let goal = self.goal.unwrap_or(start).clamp_safe(min, max);
-            let (goal, why) = self.choose(p, settings, phase, at, goal, (min, max), clock);
+            let (goal, why) = self.choose(p, settings, &plan, phase, at, goal, clock);
             self.goal = Some(goal);
             note = Some(why);
         } else {
             self.goal = None;
             self.wait();
-            if r.follow_steam {
+            if plan.adapts_core() {
                 note = Some(text!("attend que le cœur soit en production"));
             }
         }
-        let goal = self.goal.unwrap_or(max);
+        let goal = self.goal.unwrap_or(settings.rods.target_temp);
         let now = self.follow(goal, p.core_temp, phase);
         if self.goal.is_some() && goal - now > 0.5 {
             note = Some(text!("monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur"));
@@ -225,11 +226,12 @@ impl CoreTargetLoop {
         let water = l.sg_temperature.unwrap_or_else(|| boiling(bar)) + boiling(settings.turbine.steam_pressure_max) - boiling(bar);
         let smsi = smsi_bypass_floor(&p.condenser, &settings.condenser);
         let at = |reserve: f64| water + per_pct * (valve * ratio + smsi.max(reserve)) / per_degree;
-        Some(Need { full: at(reserve), half: at(0.5 * reserve) })
+        Some(Need { full: at(reserve), least: at((reserve - RESERVE_SLACK_PCT).max(0.0)) })
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn choose(&mut self, p: &Plant, settings: &Settings, phase: &PhaseInfo, at: Situation, goal: f64, (min, max): (f64, f64), clock: f64) -> (f64, Text) {
+    fn choose(&mut self, p: &Plant, settings: &Settings, plan: &OperatingPlan, phase: &PhaseInfo, at: Situation, goal: f64, clock: f64) -> (f64, Text) {
+        let (min, max) = (plan.core_min, plan.core_max);
         if at.all_out {
             self.wait();
             return (max, text!("{max:.0} °C, ta température, pendant la Demande totale"));
@@ -263,16 +265,16 @@ impl CoreTargetLoop {
             (Some(wanted), Some(power)) if power > 1.0 => (wanted / power).clamp_safe(DEMAND_RATIO.0, DEMAND_RATIO.1),
             _ => 1.0,
         };
-        let reserve = if tired { 0.0 } else { RESERVE_PCT };
-        let mut need = Need { full: f64::MIN, half: f64::MIN };
+        let reserve = if tired { 0.0 } else { plan.reserve_pct };
+        let mut need = Need { full: f64::MIN, least: f64::MIN };
         for &i in &loaded {
             let Some(one) = self.need(i, p, settings, ratio, reserve) else {
                 return (goal, text!("{goal:.0} °C : mesure de la vapeur de chaque GV en cours"));
             };
-            need = Need { full: need.full.max(one.full), half: need.half.max(one.half) };
+            need = Need { full: need.full.max(one.full), least: need.least.max(one.least) };
         }
         let wanted = step_up(need.full).clamp_safe(min, max);
-        if self.raise.check(need.half > goal && wanted > goal, clock, RAISE_AFTER_S) && !losing_vacuum {
+        if self.raise.check(need.least > goal && wanted > goal, clock, RAISE_AFTER_S) && !losing_vacuum {
             self.wait();
             return (wanted, steady_note(wanted));
         }

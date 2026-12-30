@@ -301,7 +301,7 @@ jamais de lui-même. À la fin, le chauffage du pressuriseur, les pompes et l'al
   et **ne redémarre jamais tout seul**.
 - Un ordre donné pendant que le cœur est sur OFF est oublié. En ESSAI, la procédure est calculée
   et notée dans le journal, rien n'est envoyé.
-- Réglages : profil de démarrage sur la carte ; vitesses de chaque profil, températures d'alarme, écarts tolérés, refroidissement une fois
+- Réglages : profil de fonctionnement et profil de démarrage sur la carte ; vitesses de chaque profil, températures d'alarme, écarts tolérés, refroidissement une fois
   les barres enfoncées, correction de la vitesse de chauffe et de la température (PID), exigence des pompes primaires, exigence
   des GV remplis et de la circulation du condenseur, modèle du cœur dans « Réglages avancés ».
 
@@ -526,22 +526,33 @@ Sur le faux jeu réglé comme la partie de l'auteur (cœur propre, 732 ppm, rés
 au bout de 3 jours et demi de jeu ; avec ces deux réglages, il reste 29 % d'insertion après 7 jours. C'est un calcul : la durée
 réelle dépend de ta demande, de ta température et de ton combustible.
 
-**Température adaptée** (page du cœur, « Réglages », désactivée par défaut). À 350 °C, un seul GV fait bien plus de vapeur
-qu'il n'en faut pour une faible demande : dans la partie de l'auteur, pompe primaire à 50 %, le contournement en envoyait 70 %
-au condenseur pour 30 MW produits. La vapeur d'un GV suit l'écart entre la température du cœur et celle de son eau (281 °C à
-65 bar). Cette case cochée, le pilote choisit la température la plus basse qui suffit, par pas de 5 °C :
+**Profil de fonctionnement** (page du cœur, « Réglages », Normal par défaut). Il dit ce que le pilote cherche en production :
 
-- il compte la vapeur de chaque turbine pour la production visée, plus une réserve de 10 % de contournement, qui sert tout de
-  suite quand la demande monte ;
+| Profil | Température du cœur | Vapeur en réserve |
+|---|---|---|
+| **Éco** | la plus basse qui suffit aux turbines, de 325 °C à la température que tu règles | 10 % de contournement |
+| **Normal** | celle que tu règles (350 °C), sans changer | aucune consigne |
+| **Puissance** | celle que tu règles, sans changer | 25 % de contournement, par la vitesse des pompes primaires |
+
+Puissance ne chauffe pas plus : vers 361 °C (355 °C en difficulté avancée), la pression du cœur est telle que le jeu demande un
+arrêt d'urgence. Le panneau « Niveau opérationnel » du jeu ne regarde que la température du cœur : Faible sous 324 °C, Normal
+jusqu'à 385 °C, Excès au-dessus. C'est un affichage, sans effet trouvé dans le code du jeu ; Éco s'arrête à 325 °C pour rester
+dans Normal, et ce minimum est dans les réglages avancés.
+
+**Profil Éco, en détail.** À 350 °C, un seul GV fait bien plus de vapeur qu'il n'en faut pour une faible demande : dans la partie
+de l'auteur, pompe primaire à 50 %, le contournement en envoyait 70 % au condenseur pour 30 MW produits. La vapeur d'un GV suit
+l'écart entre la température du cœur et celle de son eau (281 °C à 65 bar). Le pilote choisit donc la température la plus basse
+qui suffit, par pas de 5 °C :
+
+- il compte la vapeur de chaque turbine pour la production visée, plus la réserve, qui sert tout de suite quand la demande monte ;
 - il réchauffe le cœur dès que la moitié de cette réserve manque, ou si la pression d'un GV baisse ; il ne le refroidit
   qu'après 5 min de vapeur en trop (à vitesse normale), pour ne pas bouger les barres sans arrêt ;
 - condenseur trop chaud ou qui perd son vide : plus de réserve, il reçoit le moins de vapeur possible ;
-- pendant la Demande totale, le cœur va à la température que tu as réglée.
+- pendant la Demande totale, le cœur va à la température que tu as réglée ; pendant ton sommeil, il ne descend pas.
 
-La température que tu règles devient un maximum ; le minimum (300 °C, bas de la zone verte du cadran du jeu) est dans les
-réglages avancés. La ligne « Température adaptée » de la carte dit ce que le pilote fait et pourquoi. Sur le faux jeu réglé comme
-cette partie, le cœur descend à 300 °C pour 30 MW et le contournement passe de 70 % à 13 % ; à 300 MW il remonte à 335 °C, et la
-production monte aussi vite que si le cœur était resté à 350 °C.
+La ligne « Température adaptée » de la carte dit ce que le pilote fait et pourquoi. Sur le faux jeu réglé comme cette partie, le
+cœur descend à 325 °C pour 30 MW et le contournement passe de 70 % à 41 % ; à 300 MW il remonte à 335 °C, et la production monte
+aussi vite que si le cœur était resté à 350 °C.
 
 Quand même le meilleur niveau de bore ne suffit plus, une alerte le dit un jour de jeu à l'avance : il faut prévoir un arrêt. Une
 cellule neuve rend de la marge, et dans le code du jeu réparer le cœur (maintenance) remet l'iode et le xénon à zéro.
@@ -761,7 +772,7 @@ affichées sur la carte :
   pendant 6 s. Si le GV dépasse de 10 bar la pression tenue (75 bar), c'est une **info** : sa sortie
   est au plafond, c'est la température du cœur qui fixe sa pression (cœur à 350 °C : GV vers 75 bar),
   et rouvrir le contournement ne le ferait pas baisser. Baisse la température cible du cœur pour des
-  GV plus bas (ou coche « Température adaptée ») ; l'évent du GV reste la soupape. Avant le 18/12, le GV passait avant : le 17/12 à
+  GV plus bas (ou choisis le profil « Éco ») ; l'évent du GV reste la soupape. Avant le 18/12, le GV passait avant : le 17/12 à
   23h53, le contournement est monté à 100 % et a pris toute la vapeur de la turbine 1 à 1 250 tr/min,
   qui est retombée à 0 avant de repartir deux minutes plus tard.
 - **Contournement et turbine couplée** : dans le jeu, la sortie d'un GV vaut 0,5 × (contournement +

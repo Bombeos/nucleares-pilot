@@ -323,6 +323,61 @@ pub enum StartupProfile {
     Fast,
 }
 
+/// Profil de fonctionnement en production. **Normal** tient la température réglée. **Éco** garde le cœur aussi peu
+/// chaud que les turbines le permettent : moins de vapeur perdue au condenseur, moins de xénon. **Puissance** tient
+/// la température réglée, avec beaucoup de vapeur d'avance grâce aux pompes primaires : elles vont plus vite quand les
+/// turbines en prennent beaucoup.
+///
+/// Puissance ne chauffe pas davantage : au-dessus de ≈ 361 °C (355 °C en difficulté avancée), le jeu demande un arrêt
+/// d'urgence, à cause de la pression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OperatingProfile {
+    Eco,
+    #[default]
+    Normal,
+    Power,
+}
+
+impl OperatingProfile {
+    pub const ALL: [OperatingProfile; 3] = [OperatingProfile::Eco, OperatingProfile::Normal, OperatingProfile::Power];
+
+    pub fn label(self) -> Text {
+        match self {
+            OperatingProfile::Eco => text!("Éco"),
+            OperatingProfile::Normal => text!("Normal"),
+            OperatingProfile::Power => text!("Puissance"),
+        }
+    }
+}
+
+/// Réserve de vapeur gardée au contournement, profils Éco et Puissance (% d'ouverture : ≈ 6 MW par % dans la partie
+/// de l'auteur).
+const ECO_RESERVE_PCT: f64 = 10.0;
+const POWER_RESERVE_PCT: f64 = 25.0;
+
+/// Ce qu'un profil de fonctionnement demande à la centrale ([`Settings::plan`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OperatingPlan {
+    pub profile: OperatingProfile,
+    /// Température du cœur la plus basse et la plus haute (°C) : le pilote choisit entre les deux selon la vapeur
+    /// qu'il faut ([`super::core_target`]). Égales : température fixe.
+    pub core_min: f64,
+    pub core_max: f64,
+    /// Réserve de vapeur en cas de hausse de la demande (% d'ouverture du contournement).
+    pub reserve_pct: f64,
+    /// Vitesse des pompes primaires (%). La vapeur d'un GV lui est proportionnelle, l'usure de la pompe aussi. Une
+    /// vitesse fixe plus haute ne va pas pour Puissance : à faible demande la vapeur en trop part au condenseur, et à
+    /// forte demande le GV se vide si sa pompe secondaire est déjà à fond (vu dans le simulateur à 75 %).
+    pub pump_speed: f64,
+}
+
+impl OperatingPlan {
+    /// Le pilote choisit la température du cœur.
+    pub fn adapts_core(&self) -> bool {
+        self.core_min < self.core_max
+    }
+}
+
 /// Vitesse de chauffe plafonnée, profils Moyen et Rapide, à cette fraction du seuil de
 /// l'insertion de sécurité (°C/s) : même en rattrapant un retard, le cœur reste loin de ce seuil.
 const HEATUP_SAFETY_SHARE: f64 = 0.4;
@@ -400,11 +455,9 @@ pub struct StartupTuning {
 pub struct RodsSettings {
     /// Température du cœur visée (°C).
     pub target_temp: f64,
-    /// Adapter la température du cœur à la vapeur que prennent les turbines ([`super::core_target`]) :
-    /// `target_temp` devient alors un maximum.
-    pub follow_steam: bool,
-    /// Dans ce cas, température la plus basse (°C) : le bas de la zone verte du cadran du jeu.
-    pub follow_steam_min: f64,
+    /// Température la plus basse du profil Éco (°C). Sous 324 °C, le panneau « Niveau opérationnel » du jeu passe de
+    /// Normal à Faible (0,9 × 360 °C, lu dans le code du jeu ; c'est un affichage, sans autre effet).
+    pub eco_min_temp: f64,
     /// En puissance, vitesse maximale de la consigne effective quand la cible change (°C/s).
     pub temp_ramp: f64,
     /// Profil de démarrage : Lent, Moyen ou Rapide.
@@ -491,8 +544,7 @@ impl Default for RodsSettings {
     fn default() -> Self {
         Self {
             target_temp: 350.0,
-            follow_steam: false,
-            follow_steam_min: 300.0,
+            eco_min_temp: 325.0,
             temp_ramp: 0.2,
             startup_profile: StartupProfile::Slow,
             heatup_rate: SLOW_SPEEDS.heatup_rate,
@@ -1267,6 +1319,8 @@ pub struct Settings {
     pub modes: Modes,
     /// Langue de l'écran, l'anglais au premier lancement (les journaux restent en français).
     pub language: Lang,
+    /// Profil de fonctionnement de la centrale en production.
+    pub profile: OperatingProfile,
     pub commands: CommandSettings,
     pub phase: PhaseSettings,
     pub rods: RodsSettings,
@@ -1288,6 +1342,7 @@ impl Default for Settings {
         Self {
             modes: Modes::default(),
             language: Lang::default(),
+            profile: OperatingProfile::default(),
             commands: CommandSettings::default(),
             phase: PhaseSettings::default(),
             rods: RodsSettings::default(),
@@ -1326,6 +1381,22 @@ impl Settings {
         for sub in [Subsystem::Rods, Subsystem::Primary, Subsystem::SteamGen, Subsystem::Turbine, Subsystem::Condenser] {
             self.modes.set(sub, Mode::Auto);
         }
+    }
+
+    /// Ce que le profil de fonctionnement choisi demande à la centrale en production.
+    pub fn plan(&self) -> OperatingPlan {
+        self.plan_with(self.profile)
+    }
+
+    /// Ce que demande un profil de fonctionnement. Tout ce qui dépend du profil se décide ici.
+    pub fn plan_with(&self, profile: OperatingProfile) -> OperatingPlan {
+        let target = self.rods.target_temp;
+        let (core_min, reserve_pct) = match profile {
+            OperatingProfile::Eco => (self.rods.eco_min_temp.min(target), ECO_RESERVE_PCT),
+            OperatingProfile::Normal => (target, 0.0),
+            OperatingProfile::Power => (target, POWER_RESERVE_PCT),
+        };
+        OperatingPlan { profile, core_min, core_max: target, reserve_pct, pump_speed: self.primary.speed }
     }
 
     /// Réglages de démarrage selon le profil choisi sur la carte du cœur.
@@ -1399,7 +1470,7 @@ impl Settings {
             speeds.dilution_wait_s = speeds.dilution_wait_s.max(0.0);
         }
         r.ramp_lead = r.ramp_lead.max(1.0);
-        r.follow_steam_min = r.follow_steam_min.clamp_safe(200.0, 700.0);
+        r.eco_min_temp = r.eco_min_temp.clamp_safe(200.0, 700.0);
         r.approach_increment = r.approach_increment.clamp(0.2, 50.0);
         r.approach_wait_s = r.approach_wait_s.max(0.0);
         let pz = &mut self.pressurizer;
@@ -1762,5 +1833,24 @@ mod tests {
         assert!(s.auto_scram);
         assert_eq!(s.insert_step, 4.0);
         assert!(Settings::default().safety.auto_scram, "SCRAM automatique coché par défaut");
+    }
+
+    #[test]
+    fn profils_de_fonctionnement() {
+        // Fichier d'avant les profils : Normal, donc rien ne change.
+        let mut s: Settings = serde_json::from_str(r#"{"rods":{"target_temp":345.0},"primary":{"speed":45.0}}"#).unwrap();
+        let plan = s.plan();
+        assert_eq!((plan.profile, plan.core_min, plan.core_max, plan.pump_speed), (OperatingProfile::Normal, 345.0, 345.0, 45.0));
+        assert!(!plan.adapts_core());
+        let (eco, power) = (s.plan_with(OperatingProfile::Eco), s.plan_with(OperatingProfile::Power));
+        assert_eq!((eco.core_min, eco.core_max), (325.0, 345.0));
+        assert!(eco.adapts_core());
+        // Puissance : pas plus chaud (le jeu demanderait un arrêt d'urgence), mais plus de réserve.
+        assert_eq!((power.core_min, power.core_max), (345.0, 345.0));
+        assert!(!power.adapts_core() && power.reserve_pct > eco.reserve_pct);
+        // Éco ne chauffe jamais plus que la température réglée.
+        s.rods.target_temp = 290.0;
+        let eco = s.plan_with(OperatingProfile::Eco);
+        assert_eq!((eco.core_min, eco.core_max), (290.0, 290.0));
     }
 }

@@ -456,7 +456,8 @@ pub fn wrench(painter: &egui::Painter, center: egui::Pos2, size: f32, color: Col
 
 /// Choix entre quelques valeurs, en boutons collés.
 pub fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, Text, &str)]) {
-    ui.horizontal_wrapped(|ui| {
+    // (`vertical` : dans une grille, des boutons passés à la ligne comptent dans la hauteur de la rangée.)
+    ui.vertical(|ui| ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (option, text, hint) in options {
             let text = text.shown();
@@ -471,7 +472,7 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[
                 *value = *option;
             }
         }
-    });
+    }));
 }
 
 #[cfg(test)]

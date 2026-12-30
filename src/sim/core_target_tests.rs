@@ -1,9 +1,9 @@
-//! Température du cœur adaptée à la vapeur que prennent les turbines, face au faux jeu réglé comme la partie
+//! Profils de fonctionnement : température du cœur adaptée à la vapeur que prennent les turbines, face au faux jeu réglé comme la partie
 //! de l'auteur du 30/12/2026 : une turbine, 350 °C, pompe primaire à 50 %, contournement ouvert à 70 %.
 
 use super::tests::{all_auto, run, run_at_speed};
 use super::*;
-use crate::control::settings::TotalDemandMode;
+use crate::control::settings::{OperatingProfile, TotalDemandMode};
 use crate::control::{Phase, Pilot, Settings, Subsystem, TurbineStep};
 
 /// Le circuit 1 seul en service, à 350 °C et 65 bar. Vapeur du GV et MW par % d'admission comme dans ses
@@ -108,17 +108,17 @@ fn dumping_alert(pilot: &Pilot) -> bool {
     pilot.report().alerts.iter().any(|a| a.message.french().starts_with("Contournement ouvert à"))
 }
 
-/// La même partie, une fois le cœur réglé par le pilote, option décochée.
+/// La même partie, une fois le cœur réglé par le pilote, profil Normal.
 fn settled(demand: f64) -> (Sim, Settings, Pilot) {
     let (mut sim, settings, mut pilot) = one_turbine(demand);
     run(&mut sim, &mut pilot, &settings, 400.0, 0.65, |_, _| {});
     (sim, settings, pilot)
 }
 
-/// La même, option cochée, cœur descendu à la température de cette demande.
+/// La même, profil Éco, cœur descendu à la température de cette demande.
 fn adapted(demand: f64) -> (Sim, Settings, Pilot) {
     let (mut sim, mut settings, mut pilot) = settled(demand);
-    settings.rods.follow_steam = true;
+    settings.profile = OperatingProfile::Eco;
     run(&mut sim, &mut pilot, &settings, 1500.0, 0.65, |_, _| {});
     (sim, settings, pilot)
 }
@@ -128,9 +128,9 @@ fn set_demand(sim: &mut Sim, mw: f64) {
 }
 
 #[test]
-fn sans_l_option_rien_ne_change() {
+fn profil_normal_rien_ne_change() {
     let (mut sim, settings, mut pilot) = settled(30.0);
-    assert!(!settings.rods.follow_steam, "option désactivée par défaut");
+    assert_eq!(settings.profile, OperatingProfile::Normal, "profil par défaut");
     let seen = watch("sans", &mut sim, &mut pilot, &settings, 900.0);
     eprintln!("{seen:?}");
     assert!(seen.temp.0 > 347.0 && seen.temp.1 < 352.0, "{seen:?}");
@@ -141,12 +141,12 @@ fn sans_l_option_rien_ne_change() {
 #[test]
 fn a_faible_demande_le_coeur_descend_et_le_contournement_se_referme() {
     let (mut sim, mut settings, mut pilot) = settled(30.0);
-    settings.rods.follow_steam = true;
+    settings.profile = OperatingProfile::Eco;
     let down = watch("descente", &mut sim, &mut pilot, &settings, 1100.0);
     let calm = watch("calme", &mut sim, &mut pilot, &settings, 3000.0);
     eprintln!("{down:?}\n{calm:?}, pics {}", sim.gc.peaks);
-    assert!(calm.temp.0 > 298.0 && calm.temp.1 < 302.0, "{calm:?}");
-    assert!(calm.bypass < 20.0 && !dumping_alert(&pilot), "{calm:?}");
+    assert!(calm.temp.0 > 323.0 && calm.temp.1 < 327.0, "{calm:?}");
+    assert!(calm.bypass < 45.0 && !dumping_alert(&pilot), "contournement 70 % à 350 °C : {calm:?}");
     assert!(down.short_s < 5.0 && calm.short_s == 0.0 && calm.bar.0 > 60.0, "la turbine garde sa vapeur : {down:?} {calm:?}");
     assert!(!down.left_power && !calm.left_power && sim.gc.peaks == 0);
     assert_eq!(pilot.turbine_step(0), TurbineStep::Loaded);
@@ -163,13 +163,13 @@ fn demand_rises(from: f64, to: f64, temp: (f64, f64)) {
     eprintln!("{from} → {to} : {up:?}, pics {}\n  sans : {fixed:?}", sim.gc.peaks);
     assert!(up.short_s < fixed.short_s + 5.0, "la production monte aussi vite qu'à 350 °C : {up:?} {fixed:?}");
     assert!(sim.core_temp > temp.0 && sim.core_temp < temp.1 && up.temp.1 < temp.1, "{up:?}");
-    assert!(up.bar.0 > 55.0 && up.bypass < 20.0 && !dumping_alert(&pilot), "{up:?}");
+    assert!(up.bar.0 > 55.0 && up.bypass < 45.0 && !dumping_alert(&pilot), "{up:?}");
     assert!(!up.left_power && sim.gc.peaks == 0);
 }
 
 #[test]
 fn une_petite_hausse_ne_fait_pas_bouger_le_coeur() {
-    demand_rises(30.0, 60.0, (298.0, 302.0));
+    demand_rises(30.0, 60.0, (323.0, 327.0));
 }
 
 #[test]
@@ -182,8 +182,8 @@ fn condenseur_trop_chaud_moins_de_vapeur() {
     // Réserve de vapeur : le contournement. Condenseur trop chaud (pompe de circulation presque sans effet) :
     // il n'en reçoit plus.
     let (mut sim, mut settings, mut pilot) = settled(30.0);
-    settings.rods.follow_steam = true;
-    settings.rods.follow_steam_min = 280.0;
+    settings.profile = OperatingProfile::Eco;
+    settings.rods.eco_min_temp = 280.0;
     let normal = watch("condenseur normal", &mut sim, &mut pilot, &settings, 1100.0);
     sim.upgrades.circulation_pump = 0.02;
     let hot = watch("condenseur chaud", &mut sim, &mut pilot, &settings, 1100.0);
@@ -196,26 +196,26 @@ fn condenseur_trop_chaud_moins_de_vapeur() {
 #[test]
 fn pas_de_descente_pendant_le_sommeil() {
     let (mut sim, mut settings, mut pilot) = settled(30.0);
-    settings.rods.follow_steam = true;
+    settings.profile = OperatingProfile::Eco;
     // (Le jeu va à ×20 pendant le sommeil.)
     let mut coldest = f64::MAX;
     run_at_speed(&mut sim, &mut pilot, &settings, 900.0, 0.05, 20.0, |sim| coldest = coldest.min(sim.core_temp));
     assert!(coldest > 348.0, "{coldest:.1} °C pendant le sommeil");
     run_at_speed(&mut sim, &mut pilot, &settings, 900.0, 0.1, 4.0, |_| {});
-    assert!((sim.core_temp - 300.0).abs() < 2.0, "{:.1} °C au réveil", sim.core_temp);
+    assert!((sim.core_temp - 325.0).abs() < 2.0, "{:.1} °C au réveil", sim.core_temp);
 }
 
 #[test]
-fn pilote_relance_puis_option_decochee() {
+fn pilote_relance_puis_retour_au_profil_normal() {
     let (mut sim, settings, _) = adapted(30.0);
     // Pilote relancé : le cœur reste où il est.
     let mut fresh = Pilot::new();
     let again = watch("relancé", &mut sim, &mut fresh, &settings, 500.0);
-    assert!(again.temp.0 > 298.0 && again.temp.1 < 303.0 && !again.left_power && again.short_s == 0.0, "{again:?}");
-    // Option décochée : il remonte à la température réglée, sans se croire au démarrage.
+    assert!(again.temp.0 > 323.0 && again.temp.1 < 328.0 && !again.left_power && again.short_s == 0.0, "{again:?}");
+    // Profil Normal : il remonte à la température réglée, sans se croire au démarrage.
     let mut off = settings.clone();
-    off.rods.follow_steam = false;
-    let back = watch("décochée", &mut sim, &mut fresh, &off, 700.0);
+    off.profile = OperatingProfile::Normal;
+    let back = watch("retour à Normal", &mut sim, &mut fresh, &off, 700.0);
     eprintln!("{again:?}\n{back:?}, pics {}", sim.gc.peaks);
     assert!((sim.core_temp - 350.0).abs() < 2.0 && back.temp.1 < 354.0, "{back:?}");
     assert!(!back.left_power && back.short_s == 0.0 && sim.gc.peaks == 0, "{back:?}");

@@ -2743,13 +2743,13 @@ impl TurbineLoop {
                     text!(
                     "Contournement ouvert à {dump_open:.0} % en production : de la vapeur part au condenseur au lieu des \
                      turbines, le cœur en fait plus que la demande. Pour que le pilote baisse sa température tout seul : cœur sur \
-                     AUTO, et « Température adaptée » cochée sur sa page"
+                     AUTO, et profil « Éco » choisi sur sa page"
                     )
                 },
             });
         }
         // (Le pilote monte lui-même la température jusqu'au maximum réglé.)
-        if at_max && (!ctx.core_target.adapting || ctx.core_target.goal >= settings.rods.target_temp) {
+        if at_max && (!ctx.core_target.adapting || ctx.core_target.goal >= settings.plan().core_max) {
             ctx.alerts.push(super::Alert {
                 level: Level::Info,
                 subsystem: Subsystem::Turbine,

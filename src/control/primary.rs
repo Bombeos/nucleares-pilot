@@ -34,6 +34,7 @@ impl PrimaryLoop {
     pub fn step(&mut self, ctx: &mut Ctx, active: bool) -> SubsystemReport {
         let settings = ctx.settings;
         let s = &settings.primary;
+        let speed = settings.plan().pump_speed;
         let p = ctx.plant;
         let mut rep = SubsystemReport::new(Subsystem::Primary);
         let installed: Vec<usize> = (0..LOOPS).filter(|&i| p.primary[i].installed).collect();
@@ -89,11 +90,11 @@ impl PrimaryLoop {
             let target = if ctx.cooling {
                 100.0
             } else if keep_flow {
-                (s.speed / factor).clamp(0.0, 100.0)
+                (speed / factor).clamp(0.0, 100.0)
             } else {
-                s.speed
+                speed
             };
-            if !ctx.cooling && (target - s.speed).abs() > 0.05 {
+            if !ctx.cooling && (target - speed).abs() > 0.05 {
                 adapted.push(text!("pompe {} à {target:.0} % (×{factor:.2})", i + 1));
             }
             let current = self.sp_eff[i].or(p.primary[i].ordered).unwrap_or(target);
@@ -104,9 +105,9 @@ impl PrimaryLoop {
         rep.line(
             text!("Consigne"),
             if ctx.cooling {
-                text!("100 % pour refroidir le cœur (rampe {:.1} %/s), puis {:.0} %", s.ramp, s.speed)
+                text!("100 % pour refroidir le cœur (rampe {:.1} %/s), puis {:.0} %", s.ramp, speed)
             } else {
-                text!("{:.0} % (rampe {:.1} %/s)", s.speed, s.ramp)
+                text!("{:.0} % (rampe {:.1} %/s)", speed, s.ramp)
             },
         );
         if !adapted.is_empty() {

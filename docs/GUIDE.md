@@ -281,7 +281,7 @@ pressurizer heating, the pumps and the supply are up to you.
   restarts by itself**.
 - An order given while the core is OFF is forgotten. In TEST, the procedure is calculated and logged, and
   nothing is sent.
-- Settings: start-up profile on the card; speeds of each profile, alarm temperatures, tolerated deviations, cooldown once the rods are inserted,
+- Settings: operating profile and start-up profile on the card; speeds of each profile, alarm temperatures, tolerated deviations, cooldown once the rods are inserted,
   heating rate and temperature corrections (PID), whether primary pumps are required, whether filled SGs and condenser circulation are required,
   and the core model in "Advanced settings".
 
@@ -499,22 +499,33 @@ On the mock game set up like the author's game (clean core, 732 ppm, low demand)
 temperature after 3 and a half game days; with these two settings, 29% insertion is left after 7 days. This is a calculation:
 the real time depends on your demand, your temperature and your fuel.
 
-**Adaptive temperature** (core page, "Settings", off by default). At 350 °C, a single SG makes far more steam than a low demand
-needs: in the author's game, with the primary pump at 50%, the bypass was open at 70% and sent that steam to the condenser to
-produce 30 MW. The steam of an SG follows the gap between the core temperature and that of its water (281 °C at 65 bar). With this
-box ticked, the pilot picks the lowest temperature that is enough, in steps of 5 °C:
+**Operating profile** (core page, "Settings", Normal by default). It says what the pilot aims for in production:
 
-- it counts the steam each turbine needs for the target output, plus a reserve of 10% of bypass, which is used right away when
-  demand goes up;
+| Profile | Core temperature | Steam in reserve |
+|---|---|---|
+| **Eco** | the lowest that is enough for the turbines, from 325 °C to the temperature you set | 10% of bypass |
+| **Normal** | the one you set (350 °C), unchanged | no target |
+| **Power** | the one you set, unchanged | 25% of bypass, through the speed of the primary pumps |
+
+Power does not run any hotter: around 361 °C (355 °C on advanced difficulty), the core pressure is such that the game calls for an
+emergency shutdown. The "Operational level" panel in the game only looks at the core temperature: Low below 324 °C, Normal up to
+385 °C, Excess above. It is a display, with no effect found in the game's code; Eco stops at 325 °C to stay in Normal, and this
+minimum is in the advanced settings.
+
+**The Eco profile in detail.** At 350 °C, a single SG makes far more steam than a low demand needs: in the author's game, with the
+primary pump at 50%, the bypass was open at 70% and sent that steam to the condenser to produce 30 MW. The steam of an SG follows
+the gap between the core temperature and that of its water (281 °C at 65 bar). So the pilot picks the lowest temperature that is
+enough, in steps of 5 °C:
+
+- it counts the steam each turbine needs for the target output, plus the reserve, which is used right away when demand goes up;
 - it heats the core up as soon as half of this reserve is missing, or if the pressure of an SG drops; it only cools it down after
   5 minutes of excess steam (at normal speed), so that the rods do not move all the time;
 - condenser too hot or losing its vacuum: no more reserve, it gets as little steam as possible;
-- during the Total demand, the core goes to the temperature you set.
+- during the Total demand, the core goes to the temperature you set; while you sleep, it does not go down.
 
-The temperature you set becomes a maximum; the minimum (300 °C, the bottom of the green zone of the dial in the game) is in the
-advanced settings. The "Adaptive temperature" line of the card says what the pilot is doing and why. On the mock game set up like
-this game, the core goes down to 300 °C for 30 MW and the bypass goes from 70% to 13%; at 300 MW it goes back up to 335 °C, and
-output rises as fast as if the core had stayed at 350 °C.
+The "Adaptive temperature" line of the card says what the pilot is doing and why. On the mock game set up like this game, the core
+goes down to 325 °C for 30 MW and the bypass goes from 70% to 41%; at 300 MW it goes back up to 335 °C, and output rises as fast as
+if the core had stayed at 350 °C.
 
 When even the best boron level is no longer enough, an alert says so one game day ahead: plan a shutdown. A new cell gives some
 margin back, and in the game's code, repairing the core (maintenance) resets iodine and xenon to zero.
@@ -719,7 +730,7 @@ stages, shown on the card:
   only below 2% torque, for 6 s. If the SG goes 10 bar above the held pressure (75 bar), it is an **information
   message**: its output is at the cap, the core temperature is what sets its pressure (core at 350 °C: SG around
   75 bar), and reopening the bypass would not bring it down. Lower the core target temperature for lower SG
-  pressures (or tick "Adaptive temperature"); the SG vent is still the relief. Before December 18, the SG came first: on December 17 at 23:53,
+  pressures (or pick the "Eco" profile); the SG vent is still the relief. Before December 18, the SG came first: on December 17 at 23:53,
   the bypass went up to 100% and took all the steam of turbine 1 at 1,250 rpm, which fell back to 0 before
   starting again two minutes later.
 - **Bypass and turbine on the grid**: in the game, the output of an SG is 0.5 × (bypass + MSCV), 50 at most (log

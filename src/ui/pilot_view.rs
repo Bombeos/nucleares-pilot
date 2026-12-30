@@ -9,7 +9,7 @@ use eframe::egui::{self, RichText};
 
 use crate::lang::{self, tr};
 use super::{theme, widgets};
-use crate::control::settings::{Adapt, Adaptation, BoolStyle, DecimalStyle, SafetySettings};
+use crate::control::settings::{Adapt, Adaptation, BoolStyle, DecimalStyle, OperatingProfile, SafetySettings};
 use crate::control::{CoreOrder, CoreProgram, Outcome, PilotReport, Settings, Subsystem};
 use crate::pid::PidGains;
 use crate::telemetry::JournalStatus;
@@ -132,16 +132,9 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
         }
         Subsystem::Rods => {
             core_program(ui, s, report);
-            let label = if s.rods.follow_steam { tr!("Température cœur la plus haute") } else { tr!("Température cœur visée") };
+            operating_profile(ui, s);
+            let label = if s.profile == OperatingProfile::Eco { tr!("Température cœur la plus haute") } else { tr!("Température cœur visée") };
             row(ui, label, &mut s.rods.target_temp, 50.0..=700.0, 1.0, " °C", tr!("Zone verte du cadran du jeu : 300-400 °C"));
-            ui.label(tr!("Température adaptée"));
-            ui.checkbox(&mut s.rods.follow_steam, tr!("suivre la demande, la vapeur des GV et le condenseur"))
-                .on_hover_text(tr!(
-                    "Le pilote baisse la température du cœur quand les GV font plus de vapeur que les turbines n'en prennent, et la remonte \
-                     quand la demande monte, sans dépasser la température réglée. Moins de vapeur part au condenseur, et un cœur moins chaud \
-                     fait moins de xénon. Le minimum est dans les réglages avancés"
-                ));
-            ui.end_row();
             ui.label(tr!("Chaleur au plus juste"));
             ui.checkbox(&mut s.rods.lowest_heat, tr!("chercher la chaleur la plus basse qui tient la température"))
                 .on_hover_text(tr!(
@@ -417,6 +410,39 @@ fn total_demand(ui: &mut egui::Ui, s: &mut Settings) {
     }
 }
 
+/// Choix du profil de fonctionnement (Éco, Normal, Puissance) et ce qu'il donne.
+fn operating_profile(ui: &mut egui::Ui, s: &mut Settings) {
+    ui.label(tr!("Profil de fonctionnement")).on_hover_text(tr!(
+        "Ce que le pilote cherche en production : économiser le cœur, ou garder de la vapeur pour les grosses demandes"
+    ));
+    let options = OperatingProfile::ALL.map(|profile| {
+        let hint = match profile {
+            OperatingProfile::Eco => tr!(
+                "Le cœur reste aussi peu chaud que les turbines le permettent, avec une réserve de vapeur si la demande monte. Moins de \
+                 vapeur part au condenseur, et le cœur fait moins de xénon"
+            ),
+            OperatingProfile::Normal => tr!("Le cœur reste à la température visée"),
+            OperatingProfile::Power => tr!(
+                "Pour les grosses demandes : les pompes primaires vont plus vite quand les turbines prennent beaucoup de vapeur, pour en \
+                 garder d'avance. Elles s'usent plus vite. Le cœur reste à la température visée : vers 360 °C, le jeu demande un arrêt \
+                 d'urgence"
+            ),
+        };
+        (profile, profile.label(), hint)
+    });
+    widgets::choice(ui, &mut s.profile, &options);
+    ui.end_row();
+    let plan = s.plan();
+    let given = if plan.adapts_core() {
+        tr!("{:.0} à {:.0} °C selon la demande, la vapeur des GV et le condenseur", plan.core_min, plan.core_max)
+    } else {
+        tr!("{:.0} °C, sans changer", plan.core_max)
+    };
+    ui.label("");
+    ui.label(RichText::new(given).small().color(theme::MUTED));
+    ui.end_row();
+}
+
 /// Choix du profil de démarrage du cœur (Lent, Moyen, Rapide) et ce qu'il donne.
 fn startup_profile(ui: &mut egui::Ui, s: &mut Settings) {
     use crate::control::settings::StartupProfile;
@@ -592,7 +618,7 @@ fn advanced_rows(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
         }
         Subsystem::Rods => {
             row(ui, tr!("Vitesse de changement de la température visée"), &mut s.rods.temp_ramp, 0.01..=10.0, 0.01, " °C/s", tr!("En puissance, quand tu changes la température visée, le pilote y va à cette vitesse"));
-            row(ui, tr!("Température adaptée : minimum"), &mut s.rods.follow_steam_min, 200.0..=700.0, 1.0, " °C", tr!("La température adaptée ne descend jamais plus bas. 300 °C est le bas de la zone verte du cadran du jeu ; plus froid, les GV perdent vite leur pression"));
+            row(ui, tr!("Profil Éco : température la plus basse"), &mut s.rods.eco_min_temp, 200.0..=700.0, 1.0, " °C", tr!("Sous 324 °C, le voyant « Niveau opérationnel » du jeu passe de Normal à Faible, sans autre effet. Plus froid, les GV perdent vite leur pression"));
             alarm_temps(ui, &mut s.safety);
             startup_speeds(ui, s);
             let x = &mut s.rods;
