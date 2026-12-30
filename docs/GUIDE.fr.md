@@ -878,7 +878,10 @@ automatique), et la ville ne pénalise plus l'excès.
   la **limite** (100 % de la puissance installée par défaut, de 10 à 150 %), jamais au-delà de la
   capacité des transformateurs lue dans le jeu (seuil d'alerte compris). Chaque alternateur va
   au plus à la limite en % de couple, jamais moins de 100 % (au-delà de 100 % de couple, le jeu l'use
-  plus vite). La montée est **suspendue** si le cœur passe 8 °C sous sa cible ou à 10 °C de l'alarme
+  plus vite) : la production reste au dernier cran d'admission sous ces limites. Le couple affiché ne
+  suffit pas à connaître le maximum de la turbine : avec son compensateur, le jeu le garde figé tant que
+  l'admission bouge peu, alors que les MW suivent. Le pilote ne le mesure que quand le couple vient de
+  rejoindre sa valeur (avant le 30/12, la production allait et venait de 329 à 348 MW). La montée est **suspendue** si le cœur passe 8 °C sous sa cible ou à 10 °C de l'alarme
   (390 °C), si un GV approche du seuil « admission bloquée » ou manque d'eau, ou si le vide du
   condenseur se dégrade ; la visée **redescend** si le cœur atteint l'alarme, passe 16 °C sous sa
   cible, si un GV passe sous ce seuil ou si le condenseur perd son vide. Les sécurités ne changent

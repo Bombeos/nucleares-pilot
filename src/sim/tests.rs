@@ -4148,6 +4148,46 @@ fn demande_totale_ne_surcharge_pas_un_petit_transformateur() {
 }
 
 #[test]
+fn demande_totale_stable_avec_ou_sans_le_compensateur_de_couple() {
+    // Partie de l'auteur du 30/12/2026 : alternateur de 400 MW, un transformateur de 350 MW, compensateur de
+    // couple du jeu. Le couple restait figé pendant que les MW suivaient la vanne : le pilote en tirait un
+    // maximum de turbine faux, de 341 à 358 MW, et le poursuivait entre 52 et 55 % d'admission (329 à 348 MW,
+    // toutes les 170 s de jeu) pendant tout l'événement.
+    for compensator in [true, false] {
+        let (mut sim, mut settings, mut pilot) = game_like_coupled(95.0, 1200.0);
+        sim.torque_compensator = compensator;
+        // ≈ 7 MW par cran, et de la vapeur en trop, comme dans sa partie : avant, 332 à 348 MW en 23 crans.
+        for k in [&mut sim.sg_outlet_max[0], &mut sim.bypass_k[0], &mut sim.mscv_k[0]] {
+            *k *= 1.45;
+        }
+        settings.primary.speed = 65.0;
+        sim.transformers = SimTransformers::new([Some(350.0), None, None]);
+        total_demand_event(&mut sim, &mut pilot, &settings, 1200);
+        let consumption = sim.consumption_kw / 1000.0;
+        let (mut low, mut high, mut torque): (f64, f64, f64) = (f64::INFINITY, 0.0, 0.0);
+        let mut notches = vec![sim.mscv[0]];
+        for _ in 0..1200 {
+            run(&mut sim, &mut pilot, &settings, 1.0, 0.5, |_, _| {});
+            let mw = sim.gen_kw[0] / 1000.0;
+            (low, high, torque) = (low.min(mw), high.max(mw), torque.max(sim.torque[0]));
+            if notches.last() != Some(&sim.mscv[0]) {
+                notches.push(sim.mscv[0]);
+            }
+        }
+        let per_notch = high / sim.mscv[0];
+        eprintln!(
+            "compensateur {compensator} : {low:.1} à {high:.1} MW, couple {torque:.1} % au plus, crans {notches:?} · {} · {}",
+            turb_line(&pilot, "Turbine 1"),
+            turb_line(&pilot, "Capacité")
+        );
+        assert!(notches.len() <= 2, "admission qui va et vient : {notches:?}");
+        assert!(high <= 350.0 + consumption + 1.0 && torque <= 100.5, "{high:.1} MW, couple {torque:.1} %");
+        // Au dernier cran sous le plafond (transformateur, ou 100 % de couple).
+        assert!(low >= 350.0 + consumption - 1.1 * per_notch, "{low:.1} MW seulement");
+    }
+}
+
+#[test]
 fn demande_totale_suit_des_transformateurs_differents_ameliores_en_cours_d_evenement() {
     let (mut sim, settings, mut pilot) = game_like_coupled(20.0, 1200.0);
     // Classe A améliorée une fois (165 MW), et classe A à 80 % d'intégrité (120 MW).

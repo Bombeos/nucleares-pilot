@@ -237,6 +237,14 @@ const NOTCH_LOCK_S: f64 = 600.0;
 const BYPASS_HEADROOM: f64 = 2.0;
 /// MW par % d'admission appris seulement si le couple bouge de moins de ça (% par seconde).
 const TORQUE_STEADY_RATE: f64 = 0.2;
+/// Compensateur de couple du jeu : couple figé tant que sa cible en est à moins de ça (%).
+const TORQUE_FROZEN_BAND: f64 = 4.0;
+/// Couple immobile : moins de [`TORQUE_MOVED`] % de changement depuis [`TORQUE_STILL_S`] (s de jeu ; il est
+/// relu toutes les ≈ 1,3 s à ×4). La mesure ne vaut que jusqu'à [`TORQUE_EXACT_S`] : ensuite, la pression du
+/// GV a pu faire bouger les MW, couple figé.
+const TORQUE_MOVED: f64 = 0.15;
+const TORQUE_STILL_S: f64 = 4.0;
+const TORQUE_EXACT_S: f64 = 12.0;
 /// Courant d'un alternateur découplé que le jeu tolère sans sortie (MW par turbine).
 const UNABSORBED_FREE_MW: f64 = 1.0;
 /// Alerte si un alternateur découplé envoie plus que ça (MW) sans que les bancs ne puissent rien
@@ -351,9 +359,12 @@ const TD_STAMP_JUMP_MIN: f64 = 5.0;
 /// couplés, soit 20 MW pour un alternateur de 400 MW) devant la production : si la vapeur ou un GV
 /// retient les turbines, elle attend au lieu de filer vers la limite.
 const TD_LEAD_PCT: f64 = 5.0;
-/// Pendant l'événement, chaque turbine vise au plus son couple max moins cette marge (%) : un cran
-/// d'admission vaut ≈ 1,85 % de couple, le cran retenu reste sous le plafond.
-const TD_TORQUE_MARGIN: f64 = 2.0;
+/// Pendant l'événement, une turbine est à son couple max à moins de ça (%) : un cran d'admission vaut
+/// ≈ 1,85 % de couple, et celui que garde le pilote reste sous le plafond.
+const TD_AT_CAP_BAND: f64 = 2.5;
+/// Pendant l'événement, après une baisse de cran, attente (s de jeu) avant de remonter : la pression du GV
+/// ondule, et avec elle la production, sans que la vanne ait à suivre chaque vague.
+const TD_NOTCH_UP_S: f64 = 60.0;
 /// Montée suspendue si le cœur est à plus de ça (°C) sous sa température cible (les turbines lui prennent
 /// plus de chaleur qu'il n'en fait), production réduite au double.
 const TD_CORE_LAG_C: f64 = 8.0;
@@ -892,6 +903,68 @@ impl TurbineStep {
     }
 }
 
+/// Ce que vaut la lecture du couple d'une turbine couplée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TorqueReading {
+    /// Il bouge encore, ou va bouger.
+    Moving,
+    /// Immobile, mais peut-être figé loin de sa cible par le compensateur du jeu.
+    Frozen,
+    /// Il vient de rejoindre la cible du cran d'admission en place.
+    Exact,
+}
+
+/// Suit les mouvements du couple, pour savoir quand il correspond à l'admission.
+#[derive(Debug, Default)]
+struct TorqueWatch {
+    /// Couple (%) au dernier mouvement, et heure de ce mouvement.
+    moved: Option<(f64, f64)>,
+    /// Admission en place (%), et depuis quand.
+    opening: Option<f64>,
+    opened_at: f64,
+    /// Le couple est parti d'un couple immobile, cette admission déjà en place.
+    genuine: bool,
+    /// L'admission a changé pendant que le couple bougeait : il rejoint peut-être encore la cible d'avant.
+    stale: bool,
+}
+
+impl TorqueWatch {
+    fn read(&mut self, opening: Option<f64>, torque: f64, clock: f64) -> TorqueReading {
+        let Some((reference, at)) = self.moved else {
+            self.moved = Some((torque, clock));
+            self.opening = opening;
+            self.opened_at = clock;
+            self.stale = true;
+            return TorqueReading::Moving;
+        };
+        let still = clock - at >= TORQUE_STILL_S;
+        if still {
+            self.stale = false;
+        }
+        if let Some(opening) = opening
+            && self.opening.is_none_or(|old| (opening - old).abs() >= 0.5)
+        {
+            self.opening = Some(opening);
+            self.opened_at = clock;
+            self.genuine = false;
+            self.stale |= !still;
+        }
+        if (torque - reference).abs() >= TORQUE_MOVED {
+            self.moved = Some((torque, clock));
+            self.genuine = !self.stale;
+            return TorqueReading::Moving;
+        }
+        // Le couple part un peu après la vanne : juste après un cran, l'écart peut dépasser ce qui le fige.
+        if !still || clock - self.opened_at < TORQUE_STILL_S {
+            TorqueReading::Moving
+        } else if self.genuine && clock - at <= TORQUE_EXACT_S {
+            TorqueReading::Exact
+        } else {
+            TorqueReading::Frozen
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Unit {
     step: TurbineStep,
@@ -924,6 +997,8 @@ struct Unit {
     mw_per_valve: Option<f64>,
     /// Couple au cycle précédent (%), pour savoir s'il est stable.
     last_torque: Option<f64>,
+    /// Couplée : mouvements du couple.
+    torque_watch: TorqueWatch,
     /// Plafond du contournement de ce GV (%) : baissé quand la turbine manque de vapeur.
     bypass_ceiling: f64,
     starved: DriftWatch,
@@ -997,6 +1072,7 @@ impl Default for Unit {
             nominal_k: super::capacity::BASE_ALTERNATOR_MW / 100.0,
             mw_per_valve: None,
             last_torque: None,
+            torque_watch: TorqueWatch::default(),
             bypass_ceiling: 100.0,
             starved: DriftWatch::default(),
             starved_at: f64::NEG_INFINITY,
@@ -1057,10 +1133,26 @@ impl Unit {
             .or_else(|| opening.filter(|o| *o >= 1.0).map(|o| mw.max(0.0) / o))
     }
 
-    /// Demande totale : ce que cette turbine couplée peut donner au couple max `torque_cap` (%), moins
-    /// la marge d'un cran (MW).
+    /// Demande totale : ce que cette turbine couplée peut donner au couple max `torque_cap` (%), en MW.
     fn total_demand_cap(&self, rpm: f64, sync_rpm: f64, torque_cap: f64) -> f64 {
-        self.k() * (torque_cap - TD_TORQUE_MARGIN).max(TORQUE_FLOOR) * (rpm / sync_rpm).clamp_safe(0.0, 1.2)
+        self.k() * torque_cap.max(TORQUE_FLOOR) * (rpm / sync_rpm).clamp_safe(0.0, 1.2)
+    }
+
+    /// Apprend les MW par % de couple d'une turbine couplée. Le compensateur de couple du jeu garde le
+    /// couple figé tant que sa cible en est à moins de [`TORQUE_FROZEN_BAND`], alors que les MW suivent
+    /// tout de suite la vanne : la mesure n'est exacte que quand le couple vient de rejoindre la cible du
+    /// cran en place ([`TorqueWatch`]). Le reste du temps, elle ne fait que borner la valeur gardée. Avant,
+    /// la moyenne suivait le couple figé : maximum de la turbine faux de 341 à 358 MW, que la Demande
+    /// totale poursuivait sans fin (partie de l'auteur du 30/12/2026).
+    fn learn_torque(&mut self, opening: Option<f64>, torque: f64, mw: f64, clock: f64) {
+        let reading = self.torque_watch.read(opening, torque, clock);
+        if reading == TorqueReading::Moving || torque < TORQUE_FLOOR || mw <= 0.0 {
+            return;
+        }
+        let low = mw / (torque + TORQUE_FROZEN_BAND);
+        let high = if torque > TORQUE_FROZEN_BAND { mw / (torque - TORQUE_FROZEN_BAND) } else { f64::INFINITY };
+        let k = if reading == TorqueReading::Exact { mw / torque } else { self.k().clamp_safe(low, high) };
+        self.mw_per_torque = Some(k);
     }
 
     fn enter_loaded(&mut self, mw: f64, opening: f64, s: &TurbineSettings) {
@@ -1071,13 +1163,15 @@ impl Unit {
         self.notch = None;
         self.notch_short.reset();
         self.notch_lock = None;
+        self.torque_watch = TorqueWatch::default();
     }
 
     /// Sélecteur de cran d'une turbine couplée près de sa visée (voir [`NOTCH_RANGE`]) : renvoie le
     /// cran d'admission à commander (%, entier) et s'il vient de changer. `current` : cran actuel ;
     /// `k` : MW par cran ; `goal` : visée de cette turbine (MW) ; `floor` : production sous laquelle
     /// la ville ne reçoit plus sa demande (MW, et jamais sous la charge minimale) ; `may_move` : aucune
-    /// autre turbine n'est en train de changer de cran.
+    /// autre turbine n'est en train de changer de cran ; `up_after` : attente (s de jeu) avant de remonter
+    /// vers la visée après une baisse de cran.
     #[allow(clippy::too_many_arguments)]
     fn choose_notch(
         &mut self,
@@ -1088,6 +1182,7 @@ impl Unit {
         floor: f64,
         max_opening: f64,
         may_move: bool,
+        up_after: f64,
         clock: f64,
         dt: f64,
     ) -> (f64, bool) {
@@ -1121,7 +1216,7 @@ impl Unit {
                 let reserve = NOTCH_RESERVE_MW.max(NOTCH_RESERVE_SHARE * k);
                 if n >= 1.0 && !locked && down >= floor + reserve && (down - goal).abs() < err - gain {
                     want = n - 1.0;
-                } else if n + 1.0 <= max_opening && (up - goal).abs() < err - gain {
+                } else if n + 1.0 <= max_opening && (up - goal).abs() < err - gain && (self.notch_dir > 0.0 || since >= up_after) {
                     want = n + 1.0;
                 }
             }
@@ -2078,16 +2173,12 @@ impl TurbineLoop {
                         } else {
                             1.0
                         };
-                        // MW par % de couple (alternateur couplé), couple stable : donne la charge minimale.
-                        let steady = l.torque.is_some_and(|t| u.last_torque.is_some_and(|last| (t - last).abs() <= TORQUE_STEADY_RATE * dt));
+                        // MW par % de couple (alternateur couplé) : donne la charge minimale et le maximum.
                         if let Some(t) = l.torque
                             && l.coupled
-                            && steady
-                            && t >= TORQUE_FLOOR
-                            && mw > 0.0
+                            && dt > 0.0
                         {
-                            let k = mw / t;
-                            u.mw_per_torque = Some(u.mw_per_torque.map_or(k, |old| old + (k - old) * dt / (30.0 + dt)));
+                            u.learn_torque(l.mscv_actual, t, mw, clock);
                         }
                         u.learn_valve_step(l.mscv_actual, l.torque, rpm, mw, dt, s.sync_rpm);
                         let min_load = u.min_load(s);
@@ -2138,7 +2229,8 @@ impl TurbineLoop {
                             // Cran du jeu : la vanne commandée arrondie à l'entier (au pair en cas d'égalité).
                             let current = u.notch.unwrap_or_else(|| prev.round_ties_even()).clamp_safe(0.0, s.max_opening);
                             let may_move = self.notch_until.0 == i || clock >= self.notch_until.1;
-                            let (notch, moved) = u.choose_notch(current, mw, k, goal, floor, s.max_opening, may_move, clock, dt);
+                            let up_after = if td_cap.is_some() { TD_NOTCH_UP_S } else { 0.0 };
+                            let (notch, moved) = u.choose_notch(current, mw, k, goal, floor, s.max_opening, may_move, up_after, clock, dt);
                             if moved {
                                 self.notch_until = (i, clock + NOTCH_SETTLE_S);
                             }
@@ -2169,7 +2261,7 @@ impl TurbineLoop {
                         // jamais au-dessus du couple max réglé.
                         let ceiling = if td_cap.is_some() { td_torque_cap } else { f64::INFINITY };
                         let (guarded, limit) = torque_guard(out, previous, l.torque, ceiling, s.rate, s.max_opening, dt);
-                        u.at_cap = td_cap.is_some() && l.torque.is_some_and(|t| t >= td_torque_cap - TD_TORQUE_MARGIN - 0.5);
+                        u.at_cap = td_cap.is_some() && l.torque.is_some_and(|t| t >= td_torque_cap - TD_AT_CAP_BAND);
                         if guarded != out {
                             out = guarded;
                             u.power_pid.track(out);
@@ -2796,6 +2888,38 @@ impl TurbineLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maximum_de_la_turbine_juste_malgre_le_couple_fige() {
+        // Journal de l'auteur du 30/12/2026, un aller-retour de 183 s de jeu pendant la Demande totale : heure,
+        // admission (%), couple (%), production (MW). À 52 % d'admission le couple exact est de 93,3 %, à 55 % de
+        // 98,7 % ; entre les deux, le jeu le garde figé.
+        const LOG: &[(f64, f64, f64, f64)] = &[
+            (0.0, 52.0, 95.8, 328.4), (1.0, 52.0, 95.6, 328.4), (2.0, 52.0, 95.3, 328.4), (3.0, 52.0, 95.1, 328.4),
+            (4.0, 52.0, 94.9, 328.4), (5.0, 52.0, 94.7, 328.3), (6.0, 52.0, 94.5, 328.4), (7.0, 52.0, 94.3, 328.4),
+            (8.0, 52.0, 94.1, 328.4), (9.0, 53.0, 93.9, 328.4), (10.0, 53.0, 93.7, 334.7), (11.0, 53.0, 93.5, 334.7),
+            (12.0, 53.0, 93.3, 334.6), (25.0, 54.0, 93.2, 334.7), (25.0, 54.0, 93.2, 341.0), (39.0, 55.0, 93.2, 341.0),
+            (39.0, 55.0, 93.8, 347.3), (41.0, 55.0, 94.2, 347.3), (41.0, 55.0, 94.7, 347.3), (42.0, 55.0, 95.1, 347.3),
+            (43.0, 55.0, 95.4, 347.3), (44.0, 55.0, 95.7, 347.3), (45.0, 55.0, 96.0, 347.3), (46.0, 55.0, 96.3, 347.3),
+            (48.0, 55.0, 96.5, 347.3), (48.0, 55.0, 96.7, 347.3), (50.0, 55.0, 96.9, 347.3), (50.0, 55.0, 97.1, 347.3),
+            (52.0, 55.0, 97.3, 347.3), (52.0, 55.0, 97.5, 347.3), (54.0, 55.0, 97.7, 347.3), (54.0, 55.0, 97.9, 347.3),
+            (55.0, 55.0, 98.1, 347.3), (57.0, 55.0, 98.3, 347.3), (57.0, 55.0, 98.5, 347.3), (86.0, 54.0, 98.6, 347.3),
+            (87.0, 54.0, 98.6, 341.0), (132.0, 53.0, 98.6, 341.1), (133.0, 53.0, 98.6, 334.8), (180.0, 52.0, 98.6, 334.9),
+            (180.0, 52.0, 98.1, 328.4), (181.0, 52.0, 97.6, 328.5), (182.0, 52.0, 97.2, 328.5),
+        ];
+        let mut unit = Unit { nominal_k: 4.0, ..Unit::default() };
+        let (mut low, mut high) = (f64::INFINITY, 0.0_f64);
+        for second in 0..183 * 4 {
+            let t = f64::from(second % 183);
+            let &(_, opening, torque, mw) = LOG.iter().rev().find(|row| row.0 <= t).unwrap();
+            unit.learn_torque(Some(opening), torque, mw, f64::from(second));
+            if second >= 183 {
+                let max = unit.total_demand_cap(3060.0, 3060.0, 100.0);
+                (low, high) = (low.min(max), high.max(max));
+            }
+        }
+        assert!(low > 349.0 && high < 355.0, "maximum estimé de {low:.1} à {high:.1} MW");
+    }
 
     #[test]
     fn pause_pendant_la_montee_en_vitesse_sans_plantage() {

@@ -822,7 +822,11 @@ the resistor banks (when diversion is automatic), and the city no longer penaliz
 - **During the event**: the target rises by **0.25% per second** of the generators on the grid (1 MW/s for a 400
   MW generator, adjustable) up to the **limit** (100% of the installed power by default, from 10 to 150%), never
   beyond the capacity of the transformers read in the game (alert threshold included). Each generator goes at most to
-  the limit in % of torque, never less than 100% (above 100% torque, the game wears it faster). The rise is
+  the limit in % of torque, never less than 100% (above 100% torque, the game wears it faster):
+  production stays on the last admission step under these limits. The torque shown is not enough to know the
+  turbine's maximum: with its compensator, the game keeps it frozen while the admission moves only a little,
+  although the MW follow. The pilot only measures it when the torque has just reached its value (before
+  December 30, production kept going back and forth between 329 and 348 MW). The rise is
   **paused** if the core goes 8 °C below its target or within 10 °C of the alarm (390 °C), if an SG approaches the
   "MSCV blocked" threshold or lacks water, or if the condenser vacuum gets worse; the target **comes back down**
   if the core reaches the alarm or goes 16 °C below its target, if an SG goes below that threshold, or if the

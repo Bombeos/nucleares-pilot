@@ -144,6 +144,11 @@ const PLAYER_DECOUPLE_TORQUE: f64 = 6.0;
 /// GENERATOR_x_KW au plus ce multiple de la puissance de la vapeur admise (MW) : comme le jeu (travail
 /// de la vapeur qui traverse la turbine), admission fermée = 0 MW même si le couple tarde à retomber.
 const STEAM_KW_CAP: f64 = 1.5;
+/// Compensateur de couple du jeu : couple figé tant que sa cible n'en est pas à ça (%).
+const COMPENSATOR_BAND: f64 = 4.0;
+/// … et MW par MW de vapeur admise (journal du 30/12/2026 : 3,52 MW par % de couple pour un alternateur de
+/// 400 MW, les MW suivent la vanne même couple figé).
+const COMPENSATED_KW: f64 = 0.88;
 /// Montée en vitesse : % de la vitesse max par seconde, à 100 % de couple (jeu : 0,4 % par cycle,
 /// 5 cycles par seconde ; mesuré le 17/12 : 24 tr/min par seconde à 38 % de couple).
 const SPIN_UP: f64 = 2.0;
@@ -632,6 +637,12 @@ pub struct Sim {
     pub torque: [f64; LOOPS],
     /// Couple imposé (essais : turbine qui s'emballe avec plus de 100 % de couple).
     pub torque_forced: [Option<f64>; LOOPS],
+    /// Compensateur de couple du jeu (journal de l'auteur du 30/12/2026, Demande totale), turbines couplées : le
+    /// couple reste figé tant que sa cible bouge de moins de [`COMPENSATOR_BAND`], puis rejoint en ≈ 20 s celle
+    /// du moment où il est parti, alors que les MW suivent tout de suite la vapeur admise.
+    pub torque_compensator: bool,
+    /// Compensateur : cible que le couple est en train de rejoindre (%).
+    torque_moving: [Option<f64>; LOOPS],
     /// Réglage de vitesse du joueur (tr/min) : une turbine découplée plafonne à 3 060 + ce réglage.
     pub rpm_offset: [f64; LOOPS],
     /// Alternateurs couplés qui ont décroché (couple sous 2 %) : à éviter.
@@ -904,6 +915,8 @@ impl Sim {
             rpm: [SYNC_RPM; LOOPS],
             torque: [266.7 / ALTERNATOR_MW * 100.0; LOOPS],
             torque_forced: [None; LOOPS],
+            torque_compensator: false,
+            torque_moving: [None; LOOPS],
             rpm_offset: [0.0; LOOPS],
             stalls: 0,
             sg_outlet_max: [SG_OUTLET_MAX; LOOPS],
@@ -1623,8 +1636,20 @@ impl Sim {
             let feeble = !self.breaker_closed[i] && p < self.feeble_under_bar && out_turbine > 0.0;
             let normal = if p > 30.0 { mechanical / pmax * 100.0 } else { 0.0 };
             let target = self.torque_forced[i].unwrap_or(if feeble { FEEBLE_TORQUE } else { normal });
-            let gap = target - self.torque[i];
-            let step = (gap.abs() * 0.5).clamp(1.0, 25.0) * dt;
+            let compensated = self.torque_compensator && self.breaker_closed[i];
+            let (gap, step) = if compensated {
+                if (target - self.torque[i]).abs() >= COMPENSATOR_BAND {
+                    self.torque_moving[i].get_or_insert(target);
+                }
+                let gap = self.torque_moving[i].map_or(0.0, |goal| goal - self.torque[i]);
+                if gap.abs() < 0.01 {
+                    self.torque_moving[i] = None;
+                }
+                (gap, (gap.abs() * 0.08).max(0.16) * dt)
+            } else {
+                let gap = target - self.torque[i];
+                (gap, (gap.abs() * 0.5).clamp(1.0, 25.0) * dt)
+            };
             self.torque[i] = (self.torque[i] + gap.clamp(-step, step)).max(0.0);
             let t = self.torque[i];
             // Vitesse en % de la vitesse max : monte à partir de 2 % de couple, baisse vite en dessous.
@@ -1653,7 +1678,8 @@ impl Sim {
             }
             // Comme le jeu : des kW dès que la turbine tourne avec du couple, disjoncteur ouvert ou fermé,
             // au plus ce que donne la vapeur admise.
-            let kw = (pmax * t / 100.0 * self.rpm[i] / SYNC_RPM).min(STEAM_KW_CAP * mechanical) * 1000.0;
+            let steam_cap = if compensated { COMPENSATED_KW } else { STEAM_KW_CAP };
+            let kw = (pmax * t / 100.0 * self.rpm[i] / SYNC_RPM).min(steam_cap * mechanical) * 1000.0;
             self.gen_kw[i] = if feeble { 0.0 } else { kw };
             steam_in += out_turbine + out_bypass;
             turbine_steam += out_turbine;
