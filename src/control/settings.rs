@@ -455,8 +455,10 @@ pub struct RodsSettings {
     /// Température du cœur visée (°C).
     pub target_temp: f64,
     /// Température la plus basse du profil Éco (°C). Sous 324 °C, le panneau « Niveau opérationnel » du jeu passe de
-    /// Normal à Faible (0,9 × 360 °C, lu dans le code du jeu ; c'est un affichage, sans autre effet).
-    pub eco_min_temp: f64,
+    /// Normal à Faible (0,9 × 360 °C, lu dans le code du jeu ; c'est un affichage, sans autre effet) : l'auteur veut
+    /// qu'Éco aille jusque-là. Nouveau nom (2026-12-31) : `eco_min_temp`, enregistré à 325 °C par la 0.1.18, n'est
+    /// repris que si le joueur l'avait changé ([`Settings::load`]).
+    pub eco_lowest_temp: f64,
     /// En puissance, vitesse maximale de la consigne effective quand la cible change (°C/s).
     pub temp_ramp: f64,
     /// Profil de démarrage : Lent, Moyen ou Rapide.
@@ -543,7 +545,7 @@ impl Default for RodsSettings {
     fn default() -> Self {
         Self {
             target_temp: 350.0,
-            eco_min_temp: 325.0,
+            eco_lowest_temp: 320.0,
             temp_ramp: 0.2,
             startup_profile: StartupProfile::Slow,
             heatup_rate: SLOW_SPEEDS.heatup_rate,
@@ -1395,7 +1397,7 @@ impl Settings {
     pub fn plan_with(&self, profile: OperatingProfile) -> OperatingPlan {
         let target = self.rods.target_temp;
         let (core_min, reserve_pct) = match profile {
-            OperatingProfile::Eco => (self.rods.eco_min_temp.min(target), RESERVE_PCT),
+            OperatingProfile::Eco => (self.rods.eco_lowest_temp.min(target), RESERVE_PCT),
             OperatingProfile::Normal => (target, RESERVE_PCT),
             OperatingProfile::Power => (target, POWER_RESERVE_PCT),
         };
@@ -1475,7 +1477,7 @@ impl Settings {
             speeds.dilution_wait_s = speeds.dilution_wait_s.max(0.0);
         }
         r.ramp_lead = r.ramp_lead.max(1.0);
-        r.eco_min_temp = r.eco_min_temp.clamp_safe(200.0, 700.0);
+        r.eco_lowest_temp = r.eco_lowest_temp.clamp_safe(200.0, 700.0);
         r.approach_increment = r.approach_increment.clamp(0.2, 50.0);
         r.approach_wait_s = r.approach_wait_s.max(0.0);
         let pz = &mut self.pressurizer;
@@ -1572,7 +1574,8 @@ impl Settings {
     }
 
     /// Lit des réglages enregistrés. Avant que Moyen et Rapide aient leurs propres vitesses, elles se
-    /// calculaient sur celles de Lent, que le joueur a pu changer : il garde les siennes.
+    /// calculaient sur celles de Lent, que le joueur a pu changer : il garde les siennes. Le minimum du profil Éco
+    /// était à 325 °C dans la 0.1.18 : un joueur qui en a choisi un autre le garde.
     fn read(text: &str) -> serde_json::Result<Self> {
         let saved: serde_json::Value = serde_json::from_str(text)?;
         let mut settings = Self::deserialize(&saved)?;
@@ -1586,6 +1589,9 @@ impl Settings {
         }
         if saved["rods"]["fast_speeds"].is_null() {
             settings.rods.fast_speeds = speeds(StartupProfile::Fast);
+        }
+        if let Some(chosen) = saved["rods"]["eco_min_temp"].as_f64().filter(|temp| *temp != 325.0) {
+            settings.rods.eco_lowest_temp = chosen;
         }
         Ok(settings)
     }
@@ -1848,7 +1854,7 @@ mod tests {
         assert_eq!((plan.profile, plan.core_min, plan.core_max), (OperatingProfile::Normal, 345.0, 345.0));
         assert!(!plan.adapts_core() && !plan.pumps_never_slower);
         let (eco, power) = (s.plan_with(OperatingProfile::Eco), s.plan_with(OperatingProfile::Power));
-        assert_eq!((eco.core_min, eco.core_max), (325.0, 345.0));
+        assert_eq!((eco.core_min, eco.core_max), (320.0, 345.0));
         assert!(eco.adapts_core());
         // Puissance : pas plus chaud (le jeu demanderait un arrêt d'urgence), mais plus de réserve.
         assert_eq!((power.core_min, power.core_max), (345.0, 345.0));
@@ -1857,5 +1863,16 @@ mod tests {
         s.rods.target_temp = 290.0;
         let eco = s.plan_with(OperatingProfile::Eco);
         assert_eq!((eco.core_min, eco.core_max), (290.0, 290.0));
+    }
+
+    #[test]
+    fn minimum_du_profil_eco_enregistre_par_la_0_1_18() {
+        let lowest = |text: &str| Settings::read(text).unwrap().rods.eco_lowest_temp;
+        assert_eq!(lowest(r#"{"rods":{"eco_min_temp":325.0}}"#), 320.0, "jamais changé : le nouveau minimum");
+        assert_eq!(lowest(r#"{"rods":{"eco_min_temp":310.0}}"#), 310.0, "choisi par le joueur : gardé");
+        // Choisi depuis : gardé, 325 °C compris.
+        let mut s = Settings::default();
+        s.rods.eco_lowest_temp = 325.0;
+        assert_eq!(lowest(&serde_json::to_string(&s).unwrap()), 325.0);
     }
 }

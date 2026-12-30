@@ -530,8 +530,8 @@ réelle dépend de ta demande, de ta température et de ton combustible.
 
 | Profil | Température du cœur | Vapeur en réserve |
 |---|---|---|
-| **Éco** | la plus basse qui suffit aux turbines, de 325 °C à la température que tu règles | 10 % de contournement |
-| **Normal** | celle que tu règles (350 °C), sans changer | 10 % de contournement |
+| **Éco** | la plus basse qui suffit aux turbines, de 320 °C à la température que tu règles | 10 % de contournement |
+| **Normal** | celle que tu règles (350 °C), sans changer | 10 % de contournement, pompes primaires ralenties quand la demande est faible |
 | **Puissance** | celle que tu règles, sans changer | 25 % de contournement, pompes primaires jamais sous leur vitesse réglée |
 
 Dans les trois profils, la vitesse des pompes primaires ajuste ensuite la vapeur (voir « Vitesse automatique des pompes primaires »
@@ -539,8 +539,23 @@ plus bas). Cette case décochée, Normal et Puissance sont identiques.
 
 Puissance ne chauffe pas plus : vers 361 °C (355 °C en difficulté avancée), la pression du cœur est telle que le jeu demande un
 arrêt d'urgence. Le panneau « Niveau opérationnel » du jeu ne regarde que la température du cœur : Faible sous 324 °C, Normal
-jusqu'à 385 °C, Excès au-dessus. C'est un affichage, sans effet trouvé dans le code du jeu ; Éco s'arrête à 325 °C pour rester
-dans Normal, et ce minimum est dans les réglages avancés.
+jusqu'à 385 °C, Excès au-dessus. C'est un affichage, sans effet trouvé dans le code du jeu ; à faible demande, Éco descend à
+320 °C, donc en Faible. Ce minimum est dans les réglages avancés : 325 °C pour rester dans Normal.
+
+**Normal ou Puissance ?** Le cœur est à la même température ; ce sont les pompes primaires qui changent. En Normal, elles vont
+juste assez vite pour la turbine et 10 % de réserve : moins de vapeur au condenseur, moins d'usure. En Puissance, elles gardent
+25 % de réserve et ne descendent jamais sous leur vitesse réglée : plus de vapeur d'avance quand la demande monte d'un coup, mais
+elles s'usent plus vite. Sous les boutons, la page du cœur dit ce que fait le profil choisi ; survole un autre profil pour comparer.
+Sur le faux jeu réglé comme la partie de l'auteur, une turbine :
+
+| Production | Normal | Puissance |
+|---|---|---|
+| 30 MW | pompe à 25 %, contournement à 32 % | pompe à 50 %, contournement à 70 % |
+| 140 MW | pompe à 25 %, contournement à 14 % | pompe à 50 %, contournement à 52 % |
+| 370 MW | pompe à 50 %, contournement à 12 % | pompe à 60 %, contournement à 29 % |
+
+Dans ces essais, la production monte aussi vite dans les deux profils : la réserve de Puissance est une marge, elle ne fait pas
+gagner de temps tant que Normal suit.
 
 **Profil Éco, en détail.** À 350 °C, un seul GV fait bien plus de vapeur qu'il n'en faut pour une faible demande : dans la partie
 de l'auteur, pompe primaire à 50 %, le contournement en envoyait 70 % au condenseur pour 30 MW produits. La vapeur d'un GV suit
@@ -554,7 +569,7 @@ qui suffit, par pas de 5 °C :
 - pendant la Demande totale, le cœur va à la température que tu as réglée ; pendant ton sommeil, il ne descend pas.
 
 La ligne « Température adaptée » de la carte dit ce que le pilote fait et pourquoi. Sur le faux jeu réglé comme cette partie, le
-cœur descend à 325 °C pour 30 MW et le contournement passe de 70 % à 41 % avec la pompe tenue à 50 %, 18 % avec la vitesse
+cœur descend à 320 °C pour 30 MW et le contournement passe de 70 % à 36 % avec la pompe tenue à 50 %, 15 % avec la vitesse
 automatique ; à 300 MW il remonte à 335 °C, et la production monte aussi vite que si le cœur était resté à 350 °C. La température
 se choisit pour des pompes primaires à leur vitesse réglée, pas à celle du moment : les deux réglages ne se courent pas après.
 

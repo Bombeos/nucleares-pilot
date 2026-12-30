@@ -147,7 +147,7 @@ fn a_faible_demande_le_coeur_descend_et_le_contournement_se_referme() {
     let down = watch("descente", &mut sim, &mut pilot, &settings, 1100.0);
     let calm = watch("calme", &mut sim, &mut pilot, &settings, 3000.0);
     eprintln!("{down:?}\n{calm:?}, pics {}", sim.gc.peaks);
-    assert!(calm.temp.0 > 323.0 && calm.temp.1 < 327.0, "{calm:?}");
+    assert!(calm.temp.0 > 318.0 && calm.temp.1 < 322.0, "{calm:?}");
     assert!(calm.bypass < 45.0 && !dumping_alert(&pilot), "contournement 70 % à 350 °C : {calm:?}");
     assert!(down.short_s < 5.0 && calm.short_s == 0.0 && calm.bar.0 > 60.0, "la turbine garde sa vapeur : {down:?} {calm:?}");
     assert!(!down.left_power && !calm.left_power && sim.gc.peaks == 0);
@@ -171,7 +171,7 @@ fn demand_rises(from: f64, to: f64, temp: (f64, f64)) {
 
 #[test]
 fn une_petite_hausse_ne_fait_pas_bouger_le_coeur() {
-    demand_rises(30.0, 60.0, (323.0, 327.0));
+    demand_rises(30.0, 60.0, (318.0, 322.0));
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn condenseur_trop_chaud_moins_de_vapeur() {
     // il n'en reçoit plus.
     let (mut sim, mut settings, mut pilot) = settled(30.0);
     settings.profile = OperatingProfile::Eco;
-    settings.rods.eco_min_temp = 280.0;
+    settings.rods.eco_lowest_temp = 280.0;
     let normal = watch("condenseur normal", &mut sim, &mut pilot, &settings, 1100.0);
     sim.upgrades.circulation_pump = 0.02;
     let hot = watch("condenseur chaud", &mut sim, &mut pilot, &settings, 1100.0);
@@ -204,7 +204,7 @@ fn pas_de_descente_pendant_le_sommeil() {
     run_at_speed(&mut sim, &mut pilot, &settings, 900.0, 0.05, 20.0, |sim| coldest = coldest.min(sim.core_temp));
     assert!(coldest > 348.0, "{coldest:.1} °C pendant le sommeil");
     run_at_speed(&mut sim, &mut pilot, &settings, 900.0, 0.1, 4.0, |_| {});
-    assert!((sim.core_temp - 325.0).abs() < 2.0, "{:.1} °C au réveil", sim.core_temp);
+    assert!((sim.core_temp - 320.0).abs() < 2.0, "{:.1} °C au réveil", sim.core_temp);
 }
 
 #[test]
@@ -213,7 +213,7 @@ fn pilote_relance_puis_retour_au_profil_normal() {
     // Pilote relancé : le cœur reste où il est.
     let mut fresh = Pilot::new();
     let again = watch("relancé", &mut sim, &mut fresh, &settings, 500.0);
-    assert!(again.temp.0 > 323.0 && again.temp.1 < 328.0 && !again.left_power && again.short_s == 0.0, "{again:?}");
+    assert!(again.temp.0 > 318.0 && again.temp.1 < 323.0 && !again.left_power && again.short_s == 0.0, "{again:?}");
     // Profil Normal : il remonte à la température réglée, sans se croire au démarrage.
     let mut off = settings.clone();
     off.profile = OperatingProfile::Normal;
@@ -303,7 +303,7 @@ fn profil_eco_qui_monte_seul_ce_n_est_pas_une_baisse() {
     // pilote mis à jour en route.
     let (mut sim, mut settings, mut pilot) = settled(30.0);
     settings.profile = OperatingProfile::Eco;
-    settings.rods.eco_min_temp = 290.0;
+    settings.rods.eco_lowest_temp = 290.0;
     run(&mut sim, &mut pilot, &settings, 1500.0, 0.65, |_, _| {});
     assert!(sim.core_temp < 305.0, "{:.1} °C", sim.core_temp);
     settings.turbine.total_demand = TotalDemandMode::Forced;

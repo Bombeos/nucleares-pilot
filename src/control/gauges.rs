@@ -3,6 +3,7 @@
 //! ([`super::SubsystemReport`]).
 
 use super::plant::{LOOPS, Plant};
+use super::pump_speed;
 use super::settings::Settings;
 
 /// Un circuit secondaire : générateur de vapeur, turbine et alternateur.
@@ -31,6 +32,8 @@ pub struct PumpGauge {
     pub installed: bool,
     pub running: bool,
     pub speed: Option<f64>,
+    /// Vitesse la plus basse que le pilote lui donne en production (%).
+    pub slowest: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -75,7 +78,7 @@ impl Gauges {
             }),
             primary: std::array::from_fn(|i| {
                 let p = &plant.primary[i];
-                PumpGauge { installed: p.installed, running: p.running(), speed: p.speed }
+                PumpGauge { installed: p.installed, running: p.running(), speed: p.speed, slowest: pump_speed::range(&settings.primary, p.capacity).0 }
             }),
             condenser_temp: c.temperature,
             condenser_level: plant.condenser_level(settings.condenser.capacity),

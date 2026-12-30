@@ -132,7 +132,7 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
         }
         Subsystem::Rods => {
             core_program(ui, s, report);
-            operating_profile(ui, s);
+            operating_profile(ui, s, report);
             let label = if s.profile == OperatingProfile::Eco { tr!("Température cœur la plus haute") } else { tr!("Température cœur visée") };
             row(ui, label, &mut s.rods.target_temp, 50.0..=700.0, 1.0, " °C", tr!("Zone verte du cadran du jeu : 300-400 °C"));
             ui.label(tr!("Chaleur au plus juste"));
@@ -422,37 +422,70 @@ fn total_demand(ui: &mut egui::Ui, s: &mut Settings) {
     }
 }
 
-/// Choix du profil de fonctionnement (Éco, Normal, Puissance) et ce qu'il donne.
-fn operating_profile(ui: &mut egui::Ui, s: &mut Settings) {
+/// Choix du profil de fonctionnement (Éco, Normal, Puissance) et ce qu'il donne : pour le profil choisi, sous les
+/// boutons ; pour les autres, en les survolant.
+fn operating_profile(ui: &mut egui::Ui, s: &mut Settings, report: Option<&PilotReport>) {
     ui.label(tr!("Profil de fonctionnement")).on_hover_text(tr!(
         "Ce que le pilote cherche en production : économiser le cœur, ou garder de la vapeur pour les grosses demandes"
     ));
-    let options = OperatingProfile::ALL.map(|profile| {
-        let hint = match profile {
-            OperatingProfile::Eco => tr!(
-                "Le cœur reste aussi peu chaud que les turbines le permettent, avec une réserve de vapeur si la demande monte. Moins de \
-                 vapeur part au condenseur, et le cœur fait moins de xénon"
-            ),
-            OperatingProfile::Normal => tr!("Le cœur reste à la température visée"),
-            OperatingProfile::Power => tr!(
-                "Pour les grosses demandes : les pompes primaires vont plus vite quand les turbines prennent beaucoup de vapeur, pour en \
-                 garder d'avance. Elles s'usent plus vite. Le cœur reste à la température visée : vers 360 °C, le jeu demande un arrêt \
-                 d'urgence"
-            ),
-        };
-        (profile, profile.label(), hint)
+    let details = |s: &Settings, profile| profile_details(s, profile, report);
+    let hints = OperatingProfile::ALL.map(|profile| {
+        let mut lines = details(s, profile);
+        if profile == OperatingProfile::Power {
+            lines.push(tr!("Le cœur ne chauffe pas plus qu'en Normal : vers 360 °C, le jeu demande un arrêt d'urgence").to_string());
+        }
+        lines.join("\n")
     });
+    let options = std::array::from_fn::<_, 3, _>(|i| (OperatingProfile::ALL[i], OperatingProfile::ALL[i].label(), hints[i].as_str()));
     widgets::choice(ui, &mut s.profile, &options);
     ui.end_row();
-    let plan = s.plan();
-    let given = if plan.adapts_core() {
-        tr!("{:.0} à {:.0} °C selon la demande, la vapeur des GV et le condenseur", plan.core_min, plan.core_max)
-    } else {
-        tr!("{:.0} °C, sans changer", plan.core_max)
-    };
     ui.label("");
-    ui.label(RichText::new(given).small().color(theme::MUTED));
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (i, line) in details(s, s.profile).into_iter().enumerate() {
+            let color = if i == 0 { theme::SOFT } else { theme::MUTED };
+            ui.add(egui::Label::new(RichText::new(line).small().color(color)).wrap());
+        }
+    });
     ui.end_row();
+}
+
+/// Un profil en quelques lignes : à quoi il sert, puis le cœur, les pompes primaires et la vapeur en réserve. Les mêmes
+/// lignes pour chaque profil : ce qui les distingue se voit en passant de l'un à l'autre.
+fn profile_details(s: &Settings, profile: OperatingProfile, report: Option<&PilotReport>) -> Vec<String> {
+    let plan = s.plan_with(profile);
+    let auto = s.primary.auto;
+    let purpose = match profile {
+        OperatingProfile::Eco => tr!(
+            "Pour les faibles demandes : le cœur chauffe moins, fait moins de xénon, et moins de vapeur part au condenseur"
+        ),
+        OperatingProfile::Normal if auto => tr!("Pour tous les jours : juste la vapeur qu'il faut, les pompes primaires s'usent moins"),
+        OperatingProfile::Normal => tr!("Le cœur reste à la température visée"),
+        OperatingProfile::Power if auto => {
+            tr!("Pour les grosses demandes : plus de vapeur d'avance qu'en Normal, mais les pompes primaires s'usent plus vite")
+        }
+        OperatingProfile::Power => {
+            tr!("Pareil que Normal tant que « Vitesse automatique » est décochée, sur la page des pompes primaires")
+        }
+    };
+    let core = if plan.adapts_core() {
+        tr!("Cœur : {:.0} à {:.0} °C selon la demande, la vapeur des GV et le condenseur", plan.core_min, plan.core_max)
+    } else {
+        tr!("Cœur : {:.0} °C, sans changer", plan.core_max)
+    };
+    let pumps = if auto {
+        let installed = report.into_iter().flat_map(|r| &r.key.gauges.primary).filter(|pump| pump.installed);
+        let slowest = installed.map(|pump| pump.slowest).reduce(f64::min).unwrap_or(s.primary.min_speed);
+        tr!("Pompes primaires : {:.0} % au moins, selon la demande", if plan.pumps_never_slower { s.primary.speed } else { slowest })
+    } else {
+        tr!("Pompes primaires : {:.0} %, sans changer", s.primary.speed)
+    };
+    let mut lines = vec![purpose.to_string(), core, pumps];
+    // Rien ne tient cette réserve avec un cœur et des pompes qui ne changent pas.
+    if auto || plan.adapts_core() {
+        lines.push(tr!("Vapeur en réserve : {:.0} % de contournement", plan.reserve_pct));
+    }
+    lines
 }
 
 /// Choix du profil de démarrage du cœur (Lent, Moyen, Rapide) et ce qu'il donne.
@@ -630,7 +663,7 @@ fn advanced_rows(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
         }
         Subsystem::Rods => {
             row(ui, tr!("Vitesse de changement de la température visée"), &mut s.rods.temp_ramp, 0.01..=10.0, 0.01, " °C/s", tr!("En puissance, quand tu changes la température visée, le pilote y va à cette vitesse"));
-            row(ui, tr!("Profil Éco : température la plus basse"), &mut s.rods.eco_min_temp, 200.0..=700.0, 1.0, " °C", tr!("Sous 324 °C, le voyant « Niveau opérationnel » du jeu passe de Normal à Faible, sans autre effet. Plus froid, les GV perdent vite leur pression"));
+            row(ui, tr!("Profil Éco : température la plus basse"), &mut s.rods.eco_lowest_temp, 200.0..=700.0, 1.0, " °C", tr!("Sous 324 °C, le voyant « Niveau opérationnel » du jeu passe de Normal à Faible, sans autre effet. Plus froid, les GV perdent vite leur pression"));
             alarm_temps(ui, &mut s.safety);
             startup_speeds(ui, s);
             let x = &mut s.rods;
@@ -1278,6 +1311,25 @@ mod tests {
                 assert!(widths[sub.index()] <= inner + 0.5, "{sub:?} ({lang:?}) : {:.1} px pour {inner:.1}", widths[sub.index()]);
             }
         }
+    }
+
+    #[test]
+    fn chaque_profil_dit_ce_qui_le_distingue() {
+        lang::set(Lang::French);
+        let mut settings = Settings::default();
+        let report = crate::ui::sample_report(&settings);
+        let texts = |s: &Settings| OperatingProfile::ALL.map(|profile| profile_details(s, profile, Some(&report)));
+        let [eco, normal, power] = texts(&settings);
+        assert!(eco[1].contains("320 à 350 °C"), "{eco:?}");
+        // Même cœur en Normal et en Puissance : l'usage, les pompes et la vapeur en réserve les séparent.
+        assert_eq!(normal[1], power[1]);
+        assert!([0, 2, 3].iter().all(|&i| normal[i] != power[i]), "{normal:?} {power:?}");
+        assert!(normal[3].contains("10 %") && power[2].contains("50 %") && power[3].contains("25 %"), "{normal:?} {power:?}");
+        // Sans la vitesse automatique, rien ne les sépare : c'est dit, et aucune réserve n'est promise.
+        settings.primary.auto = false;
+        let [eco, normal, power] = texts(&settings);
+        assert!(power[0].starts_with("Pareil que Normal") && normal[1..] == power[1..], "{normal:?} {power:?}");
+        assert_eq!((eco.len(), normal.len()), (4, 3));
     }
 
     /// Fait glisser la souris sur chaque ligne des réglages avancés, case cochée ou pas : seuls les

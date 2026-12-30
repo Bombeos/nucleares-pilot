@@ -148,7 +148,7 @@ fn une_forte_hausse_accelere_la_pompe_sans_retard() {
 fn eco_temperature_et_pompe_ne_se_courent_pas_apres() {
     let (mut sim, settings, mut pilot) = settled(30.0, OperatingProfile::Eco);
     let calm = watch("éco, 30 MW", &mut sim, &mut pilot, &settings, 2000.0);
-    assert!(calm.temp.0 > 322.0 && calm.temp.1 < 328.0 && calm.speed.1 < 26.0 && calm.turns == 0, "{calm:?}");
+    assert!(calm.temp.0 > 317.0 && calm.temp.1 < 323.0 && calm.speed.1 < 26.0 && calm.turns == 0, "{calm:?}");
     assert!(calm.bypass < 25.0, "{calm:?}");
     set_demand(&mut sim, 200.0);
     let up = watch("éco, 30 → 200", &mut sim, &mut pilot, &settings, 3000.0);

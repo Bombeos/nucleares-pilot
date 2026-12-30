@@ -503,8 +503,8 @@ the real time depends on your demand, your temperature and your fuel.
 
 | Profile | Core temperature | Steam in reserve |
 |---|---|---|
-| **Eco** | the lowest that is enough for the turbines, from 325 °C to the temperature you set | 10% of bypass |
-| **Normal** | the one you set (350 °C), unchanged | 10% of bypass |
+| **Eco** | the lowest that is enough for the turbines, from 320 °C to the temperature you set | 10% of bypass |
+| **Normal** | the one you set (350 °C), unchanged | 10% of bypass, primary pumps slowed down when demand is low |
 | **Power** | the one you set, unchanged | 25% of bypass, primary pumps never below the speed you set |
 
 In all three profiles, the speed of the primary pumps then adjusts the steam (see "Automatic speed of the primary pumps" below).
@@ -512,8 +512,22 @@ With that box unticked, Normal and Power are the same.
 
 Power does not run any hotter: around 361 °C (355 °C on advanced difficulty), the core pressure is such that the game calls for an
 emergency shutdown. The "Operational level" panel in the game only looks at the core temperature: Low below 324 °C, Normal up to
-385 °C, Excess above. It is a display, with no effect found in the game's code; Eco stops at 325 °C to stay in Normal, and this
-minimum is in the advanced settings.
+385 °C, Excess above. It is a display, with no effect found in the game's code; when demand is low, Eco goes down to 320 °C, so to
+Low. This minimum is in the advanced settings: 325 °C to stay in Normal.
+
+**Normal or Power?** The core is at the same temperature; the primary pumps make the difference. In Normal, they go just fast enough
+for the turbine and a 10% reserve: less steam to the condenser, less wear. In Power, they keep a 25% reserve and never go below the
+speed you set: more steam ready when demand jumps, but they wear out faster. Below the buttons, the core page says what the selected
+profile does; hover over another profile to compare. On the mock game set up like the author's game, one turbine:
+
+| Output | Normal | Power |
+|---|---|---|
+| 30 MW | pump at 25%, bypass at 32% | pump at 50%, bypass at 70% |
+| 140 MW | pump at 25%, bypass at 14% | pump at 50%, bypass at 52% |
+| 370 MW | pump at 50%, bypass at 12% | pump at 60%, bypass at 29% |
+
+In these runs, output rises just as fast in both profiles: the reserve of Power is a margin, it saves no time as long as Normal
+keeps up.
 
 **The Eco profile in detail.** At 350 °C, a single SG makes far more steam than a low demand needs: in the author's game, with the
 primary pump at 50%, the bypass was open at 70% and sent that steam to the condenser to produce 30 MW. The steam of an SG follows
@@ -527,7 +541,7 @@ enough, in steps of 5 °C:
 - during the Total demand, the core goes to the temperature you set; while you sleep, it does not go down.
 
 The "Adaptive temperature" line of the card says what the pilot is doing and why. On the mock game set up like this game, the core
-goes down to 325 °C for 30 MW and the bypass goes from 70% to 41% with the pump held at 50%, 18% with the automatic speed; at
+goes down to 320 °C for 30 MW and the bypass goes from 70% to 36% with the pump held at 50%, 15% with the automatic speed; at
 300 MW it goes back up to 335 °C, and output rises as fast as if the core had stayed at 350 °C. The temperature is chosen for
 primary pumps at the speed you set, not at their speed of the moment: the two settings do not chase each other.
 

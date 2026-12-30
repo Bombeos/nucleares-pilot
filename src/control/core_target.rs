@@ -1,7 +1,7 @@
 //! Température du cœur visée en ce moment.
 //!
 //! C'est la température réglée par le joueur, sauf avec le profil Éco ([`OperatingProfile`]) : le pilote cherche
-//! alors la température la plus basse qui fait assez de vapeur, entre `eco_min_temp` et la température réglée, qui
+//! alors la température la plus basse qui fait assez de vapeur, entre `eco_lowest_temp` et la température réglée, qui
 //! devient un maximum.
 //!
 //! [`OperatingProfile`]: super::settings::OperatingProfile
@@ -304,7 +304,7 @@ impl CoreTargetLoop {
             // la production, le cœur est en route vers sa cible.
             (None, Some(temp)) => match self.resumed.take() {
                 Some(due) => due,
-                None if p.any_coupled() => goal.min((temp + LEAD_UP).max(settings.rods.eco_min_temp)),
+                None if p.any_coupled() => goal.min((temp + LEAD_UP).max(settings.rods.eco_lowest_temp)),
                 None => goal,
             },
         };
