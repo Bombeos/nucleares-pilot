@@ -64,10 +64,21 @@ const LOW_PRESSURE_BACK: f64 = 10.0;
 const EMPTY_L: f64 = 50.0;
 const EMPTY_RPM: f64 = 0.5;
 const EMPTY_BAR: f64 = 1.1;
-/// Eau du cœur (L) : trop basse pour relancer les pompes, et volume normal remis au retour (112 000 L dans la
-/// partie de l'auteur, sur 118 568).
+/// Eau du cœur (L) : trop basse pour relancer les pompes, et volume remis au retour, qui laisse de la place à
+/// l'acide borique.
 const CORE_WATER_LOW: f64 = 100_000.0;
-const CORE_WATER_NORMAL: f64 = 112_000.0;
+const CORE_WATER_NORMAL: f64 = 110_350.0;
+/// Ce volume sur le cadran « Cuve du cœur » du jeu, gradué jusqu'à 2 500 : 25 × COOLANT_CORE_PRIMARY_LOOP_LEVEL.
+const CORE_GAUGE_NORMAL: f64 = 2300.0;
+/// Coupée, la pompe du cœur verse encore : 6 fois 400 L en vitesse ×1, 3 à 4 fois en ×4 (journaux du 30/12/2026).
+/// Elle verse d'un coup, environ une fois par seconde de jeu.
+const CORE_RUN_ON: f64 = 2_400.0;
+const CORE_RUN_ON_FAST: f64 = 1_500.0;
+const FAST_SPEED: f64 = 4.0;
+const CORE_FILL_STEP: f64 = 400.0;
+/// Vitesse du jeu à partir de laquelle le joueur dort (×20) : la pompe du cœur verse alors toute une cuve entre
+/// deux lectures.
+const SLEEP_SPEED: f64 = 10.0;
 /// Ce qui reste dans une cuve quand une pompe de charge cesse d'y puiser (L).
 const SOURCE_EMPTY: f64 = 500.0;
 /// Ce qui doit rester dans la réserve du circuit primaire (L) une fois le cœur rempli, sinon le pilote la
@@ -913,8 +924,9 @@ impl Maintenance {
         let (store, needed) = (service.primary_store.unwrap_or(0.0), missing + SOURCE_EMPTY);
         let short = !can_draw(service.primary_store, missing, core_pumping);
         let supplied = job.changes.filling_store && !self.store_stuck && closing(p, STORE_DRAIN);
+        let asleep = p.sim_speed.is_some_and(|speed| speed >= SLEEP_SPEED);
         let core = Tank {
-            label: text!("Eau du cœur remise"),
+            label: text!("Eau du cœur remise ({CORE_GAUGE_NORMAL:.0} sur le cadran du jeu)"),
             sub: Subsystem::Primary,
             pump: CORE_FILL,
             pumping: core_pumping,
@@ -922,6 +934,7 @@ impl Maintenance {
             volume: service.core_water,
             low: CORE_WATER_LOW,
             target: CORE_WATER_NORMAL,
+            stop_at: core_stop(p.sim_speed, core_pumping),
             obstacle: if ![CORE_VENT, CORE_DRAIN].iter().all(|name| closing(p, name)) {
                 Some(text!("referme l'évent et la vidange du cœur (RCV) : son eau repartirait"))
             } else if short && !supplied {
@@ -929,7 +942,11 @@ impl Maintenance {
             } else {
                 None
             },
-            waiting: short.then(|| text!("attend que le CST ait de quoi le remplir d'une traite : {store:.0} L, il en faut {needed:.0}")),
+            waiting: if short {
+                Some(text!("attend que le CST ait de quoi le remplir d'une traite : {store:.0} L, il en faut {needed:.0}"))
+            } else {
+                asleep.then(|| text!("attend que tu te réveilles : pendant ton sommeil, sa pompe le remplirait trop avant de s'arrêter"))
+            },
         };
         let percent = p.condenser_capacity(run.ctx.settings.condenser.capacity) / 100.0;
         // Tant que le cœur se remplit, il prend de l'avance : les GV y puiseront ensuite plus vite que son appoint.
@@ -944,6 +961,7 @@ impl Maintenance {
             volume: c.volume,
             low: CONDENSER_LOW * percent,
             target: level.max(CONDENSER_LOW) * percent,
+            stop_at: level.max(CONDENSER_LOW) * percent,
             obstacle: (!closing(p, condenser::PURGE_VALVE)).then(|| text!("referme la vidange du condenseur : son eau repartirait")),
             waiting: None,
         };
@@ -1360,6 +1378,14 @@ fn can_draw(source: Option<f64>, need: f64, pumping: bool) -> bool {
     source.is_none_or(|l| l > SOURCE_EMPTY + if pumping { 0.0 } else { need })
 }
 
+/// Volume (L) où couper la pompe du cœur pour qu'il finisse à [`CORE_WATER_NORMAL`], à une demi-dose près.
+fn core_stop(speed: Option<f64>, pumping: bool) -> f64 {
+    // Déjà coupée, elle verse peut-être encore : la plus grande avance, pour ne pas la rallumer.
+    let fast = if pumping { (speed.unwrap_or(1.0) - 1.0) / (FAST_SPEED - 1.0) } else { 0.0 };
+    let run_on = CORE_RUN_ON + (CORE_RUN_ON_FAST - CORE_RUN_ON) * fast.clamp(0.0, 1.0);
+    CORE_WATER_NORMAL - run_on - CORE_FILL_STEP / 2.0
+}
+
 /// Mène l'eau de la pompe interne au CST, et à lui seul. Vrai une fois les vannes en place.
 fn open_store_path(ctx: &mut Ctx, changes: &mut Changes) -> bool {
     let p = ctx.plant;
@@ -1476,6 +1502,8 @@ struct Tank {
     /// Sous ce volume, le pilote la remplit, jusqu'à `target` (L).
     low: f64,
     target: f64,
+    /// Volume (L) où couper la pompe, avant `target` si elle verse encore une fois coupée.
+    stop_at: f64,
     /// Ce qui empêche de la remplir, à faire par le joueur.
     obstacle: Option<Text>,
     /// Pas encore assez d'eau à y mettre, mais elle arrive.
@@ -1494,7 +1522,7 @@ fn refill(run: &mut Run, filling: &mut bool, tank: Tank) {
     } else if volume < tank.low {
         *filling = true;
     }
-    let full = volume >= tank.target;
+    let full = volume >= tank.stop_at;
     if full && !tank.pumping {
         *filling = false;
     }

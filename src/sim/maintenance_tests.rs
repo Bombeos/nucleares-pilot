@@ -1,6 +1,6 @@
 //! Mode maintenance face au faux jeu : la centrale entière, un circuit, les options et le retour.
 
-use super::tests::{all_auto, relaunched, run};
+use super::tests::{all_auto, relaunched, run, run_at_speed};
 use super::*;
 use crate::control::maintenance::{Job, MaintenanceReport, Stage, StepState};
 use crate::control::{Level, LoopState, MaintenanceTarget, Mode, Pilot, Settings, Subsystem};
@@ -403,7 +403,7 @@ fn les_circuits_se_vident_puis_se_remplissent() {
     assert!(wait(&mut sim, &mut pilot, &s, 3000.0, |_, r| r.job.as_ref().is_some_and(|j| j.released)), "{:?}", pilot.report().maintenance.steps);
     eprintln!("prête à redémarrer en {:.0} s", sim.time - start);
     assert_eq!(sim.fill_starts, [1, 1, 0, 1]);
-    assert!(sim.core_water > 111_000.0 && !sim.core_fill && sim.store_water < 100_000.0, "{:.0} L", sim.core_water);
+    assert!(sim.core_water > 110_000.0 && !sim.core_fill && sim.store_water < 100_000.0, "{:.0} L", sim.core_water);
     assert!(sim.prim_speed.iter().all(|x| *x > 45.0) && !sim.mode_shutdown);
     assert!(wait(&mut sim, &mut pilot, &s, 4000.0, |_, r| r.job.is_none()), "{:?}", pilot.report().maintenance.steps);
     eprintln!("tout est rempli en {:.0} s", sim.time - start);
@@ -413,6 +413,36 @@ fn les_circuits_se_vident_puis_se_remplissent() {
     assert_eq!(sim.dry_running_s, 0.0, "pompes lancées à sec");
     assert_filled_in_one_go(&sim);
     assert!(sim.cond_volume > 0.2 * CONDENSER_CAPACITY && sim.cond_volume < 0.7 * CONDENSER_CAPACITY);
+}
+
+/// La pompe du cœur verse encore après sa coupure : le pilote la coupe avant, et le cadran du jeu finit à 2300, dans
+/// toutes les vitesses, pour laisser la place à l'acide borique. Une seule mise en marche.
+#[test]
+fn le_coeur_se_remplit_jusqu_a_2300_sur_le_cadran() {
+    for (speed, wall_dt) in [(1.0, 0.2), (2.0, 0.2), (4.0, 0.16)] {
+        let (mut sim, mut pilot, mut s) = emptied_plant();
+        sim.store_water = 149_000.0;
+        s.maintenance.leave();
+        run_at_speed(&mut sim, &mut pilot, &s, 700.0, wall_dt, speed, |_| {});
+        let gauge = sim.core_water / 48.0;
+        eprintln!("×{speed} : {gauge:.0} sur le cadran");
+        assert!(!sim.core_fill && (2285.0..=2310.0).contains(&gauge), "×{speed} : {gauge:.0}, {:?}", pilot.report().maintenance.steps);
+        assert_filled_in_one_go(&sim);
+    }
+}
+
+/// Pendant le sommeil du joueur, la pompe du cœur le remplirait à ras bord en un instant : elle attend le réveil.
+#[test]
+fn le_coeur_attend_le_reveil_pour_se_remplir() {
+    let (mut sim, mut pilot, mut s) = emptied_plant();
+    sim.store_water = 149_000.0;
+    s.maintenance.leave();
+    run_at_speed(&mut sim, &mut pilot, &s, 600.0, 0.04, 20.0, |sim| assert!(!sim.core_fill && sim.core_water < 50.0));
+    let steps = &pilot.report().maintenance.steps;
+    assert!(steps.iter().any(|step| matches!(&step.state, StepState::Doing(why) if why.french().contains("réveilles"))), "{steps:?}");
+    run_at_speed(&mut sim, &mut pilot, &s, 700.0, 0.2, 1.0, |_| {});
+    assert!((110_000.0..110_700.0).contains(&sim.core_water), "{:.0} L", sim.core_water);
+    assert_filled_in_one_go(&sim);
 }
 
 /// Réserve du cœur gardée : sa vidange se referme dès que le cœur est vide, et le redémarrage vient plus vite.
@@ -427,7 +457,7 @@ fn la_reserve_du_coeur_peut_etre_gardee() {
     let start = sim.time;
     assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |_, r| r.job.as_ref().is_some_and(|j| j.released)), "{:?}", pilot.report().maintenance.steps);
     eprintln!("prête à redémarrer en {:.0} s", sim.time - start);
-    assert!(sim.core_water > 111_000.0 && sim.dry_running_s == 0.0);
+    assert!(sim.core_water > 110_000.0 && sim.dry_running_s == 0.0);
     assert!(wait(&mut sim, &mut pilot, &s, 3000.0, |_, r| r.job.is_none()), "{:?}", pilot.report().maintenance.steps);
     assert!(sim.store_water > 137_000.0);
     assert_filled_in_one_go(&sim);
@@ -530,7 +560,7 @@ fn la_remise_en_eau_survit_au_pilote() {
     let (mut pilot, s) = relaunched(&mut pilot, &mut sim, &s);
     assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |_, r| r.job.is_none()), "{:?}", pilot.report().maintenance.steps);
     assert!(vents(&sim).iter().all(|(_, x)| *x < 0.5), "{:?}", vents(&sim));
-    assert!(!sim.core_fill && (111_000.0..114_000.0).contains(&sim.core_water), "{:.0} L", sim.core_water);
+    assert!(!sim.core_fill && (110_000.0..110_700.0).contains(&sim.core_water), "{:.0} L", sim.core_water);
     assert!(sim.prim_speed.iter().all(|x| *x > 45.0) && sim.dry_running_s == 0.0);
 }
 
@@ -573,7 +603,7 @@ fn chaque_pompe_attend_la_cuve_ou_elle_puise() {
         r.job.is_none()
     });
     assert!(done, "{:?}", pilot.report().maintenance.steps);
-    assert!(sim.core_water > 111_000.0 && sim.store_water > 147_000.0 && sim.reservoir > 10_000.0);
+    assert!(sim.core_water > 110_000.0 && sim.store_water > 147_000.0 && sim.reservoir > 10_000.0);
     assert!(sim.store_branches.iter().all(|v| v.position > 99.0) && !sim.reservoir_pump && !sim.store_pump);
     assert_eq!(sim.fill_starts[..3], [1; 3]);
     assert_filled_in_one_go(&sim);
@@ -611,7 +641,7 @@ fn une_pompe_de_charge_qui_ne_tourne_pas_est_signalee() {
     run(&mut sim, &mut pilot, &s, 300.0, 0.5, |_, _| {});
     sim.fill_broken = [false; 4];
     assert!(wait(&mut sim, &mut pilot, &s, 5000.0, |_, r| r.job.is_none()), "{:?}", pilot.report().maintenance.steps);
-    assert!(sim.dry_running_s == 0.0 && sim.core_water > 111_000.0);
+    assert!(sim.dry_running_s == 0.0 && sim.core_water > 110_000.0);
     assert_filled_in_one_go(&sim);
 }
 

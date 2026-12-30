@@ -374,7 +374,8 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
   1. drain valves closed;
   2. CST filled from the external reservoir by the internal freight pump: valve M03 open, M01 and M02 closed, then put back
      as they were. If the external reservoir does not hold enough water, its own pump fills it too;
-  3. core filled from the CST, and condenser by its make-up at the same time;
+  3. core filled from the CST **up to about 2300 on the game's core vessel gauge** (110,350 L), to leave room for the boric
+     acid, and condenser by its make-up at the same time;
   4. SG pumps then primary pumps restarted;
   5. **"You can restart the core"** (about 25 minutes at ×1 speed, 15 if the CST was kept): the automatic controls fill the
      SGs and put back the boron that left with the core water, and the CST finishes filling.
@@ -382,6 +383,10 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
   **Each pump waits until the tank it draws from holds enough water**, instead of stopping and starting again: the core pump
   starts once the CST holds everything the core is missing. The step then shows the volume reached and the volume needed. A
   pump running dry, or into a full tank, wears out in the game.
+
+  **The core pump keeps pouring for several seconds after it is switched off** (2,400 L at ×1 speed, about 1,500 L at ×4): the
+  pilot switches it off early. While you sleep, the game runs too fast to stop it in time: it waits until you wake up. If you
+  fall asleep while it is already running, the pilot switches it off, but the core will still go past 2300.
 
   The pilot tells you what to do when it cannot fill a tank itself: CST or external reservoir that does not rise, freight
   pump switched on but not turning, condenser empty while its system is OFF, no boric acid left to put the boron back.

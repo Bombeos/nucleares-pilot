@@ -103,6 +103,12 @@ const STORE_WATER: f64 = 149_134.0;
 const STORE_MAX: f64 = 150_000.0;
 const CORE_DRAIN_FLOW: f64 = 100.0;
 const CORE_FILL_FLOW: f64 = 400.0;
+/// Elle verse par doses, une par seconde, et encore 6 doses une fois coupée en vitesse ×1, 4 en ×4. Quand le joueur
+/// dort (×20), l'heure avance bien plus vite que cette vitesse ne le dit : elle verse cent fois plus.
+const CORE_RUN_ON_S: f64 = 6.0;
+const CORE_RUN_ON_FAST_S: f64 = 4.0;
+const ASLEEP_SPEED: f64 = 20.0;
+const ASLEEP_FILL: f64 = 100.0;
 /// Pompes de charge interne (réservoir extérieur vers CST) et externe (vers ce réservoir), L/s.
 const STORE_FILL_FLOW: f64 = 100.0;
 const RESERVOIR_WATER: f64 = 480_000.0;
@@ -681,6 +687,9 @@ pub struct Sim {
     pub core_water: f64,
     pub store_water: f64,
     pub core_fill: bool,
+    /// Temps (s) pendant lequel cette pompe, coupée, verse encore, et temps depuis sa dernière dose.
+    core_run_on_s: f64,
+    core_dose_s: f64,
     /// Réservoir extérieur (L), ses deux pompes, et la vanne qui mène au CST.
     pub reservoir: f64,
     pub store_pump: bool,
@@ -908,6 +917,8 @@ impl Sim {
             core_water: CORE_WATER,
             store_water: STORE_WATER,
             core_fill: false,
+            core_run_on_s: 0.0,
+            core_dose_s: 0.0,
             reservoir: RESERVOIR_WATER,
             store_pump: false,
             reservoir_pump: false,
@@ -1676,14 +1687,24 @@ impl Sim {
         let out = flow(self.core_drain).min(self.core_water).min(STORE_MAX - self.store_water);
         self.core_water -= out;
         self.store_water += out;
-        let [core_runs, store_runs, reservoir_runs, _] = self.fill_runs();
+        let [core_on, store_runs, reservoir_runs, _] = self.fill_runs();
+        if core_on {
+            self.core_run_on_s = if self.speed >= 4.0 { CORE_RUN_ON_FAST_S } else { CORE_RUN_ON_S };
+        } else {
+            self.core_run_on_s -= dt;
+        }
+        let core_runs = self.core_run_on_s > 0.0;
         let worn = [
             core_runs && (self.store_water <= 0.0 || self.core_water >= CORE_WATER_MAX),
             store_runs && (self.reservoir <= 0.0 || self.store_water >= STORE_MAX),
         ];
         self.fill_worn_s += worn.into_iter().filter(|worn| *worn).count() as f64 * dt;
         if core_runs {
-            let filled = (CORE_FILL_FLOW * dt).min(self.store_water).min(CORE_WATER_MAX - self.core_water);
+            self.core_dose_s += dt;
+            let doses = self.core_dose_s.floor();
+            self.core_dose_s -= doses;
+            let faster = if self.speed >= ASLEEP_SPEED { ASLEEP_FILL } else { 1.0 };
+            let filled = (CORE_FILL_FLOW * doses * faster).min(self.store_water).min(CORE_WATER_MAX - self.core_water);
             // L'eau ajoutée n'a pas de bore.
             self.boron_ppm *= self.core_water / (self.core_water + filled).max(1.0);
             self.core_water += filled;

@@ -395,7 +395,8 @@ qui va se passer, et les éléments concernés passent en AUTO.
   1. vannes de vidange refermées ;
   2. CST rempli depuis le réservoir extérieur par la pompe de charge interne : vanne M03 ouverte, M01 et M02 fermées, puis
      remises comme avant. Si le réservoir extérieur n'a pas assez d'eau, sa propre pompe le remplit aussi ;
-  3. cœur rempli depuis le CST, et condenseur par son appoint en même temps ;
+  3. cœur rempli depuis le CST **jusqu'à environ 2300 sur le cadran « Cuve du cœur »** du jeu (110 350 L), pour laisser la
+     place à l'acide borique, et condenseur par son appoint en même temps ;
   4. pompes des GV puis pompes primaires relancées ;
   5. **« Tu peux redémarrer le cœur »** (environ 25 minutes en vitesse ×1, 15 si le CST a été gardé) : les automatismes
      remplissent les GV, remettent le bore parti avec l'eau du cœur, et le CST finit de se remplir.
@@ -403,6 +404,10 @@ qui va se passer, et les éléments concernés passent en AUTO.
   **Chaque pompe attend que la cuve où elle puise ait assez d'eau**, au lieu de s'arrêter et de repartir : celle du cœur
   démarre une fois que le CST contient tout ce qu'il manque au cœur. L'étape affiche alors le volume atteint et le volume
   nécessaire. Une pompe qui tourne à sec, ou vers une cuve pleine, s'use dans le jeu.
+
+  **La pompe du cœur verse encore plusieurs secondes une fois coupée** (2 400 L en vitesse ×1, environ 1 500 L en ×4) : le
+  pilote la coupe d'avance. Pendant que tu dors, le jeu va trop vite pour l'arrêter à temps : elle attend ton réveil. Si tu
+  t'endors alors qu'elle tourne déjà, le pilote la coupe, mais le cœur dépassera quand même 2300.
 
   Le pilote te dit quoi faire s'il ne peut pas remplir une cuve lui-même : CST ou réservoir extérieur qui ne monte pas,
   pompe de charge allumée qui ne tourne pas, condenseur vide alors que son élément est sur OFF, plus d'acide borique pour

@@ -2808,7 +2808,7 @@ fn turbines_l_essai_n_envoie_rien() {
 
 /// Comme [`run`], mais avec le jeu réglé à la vitesse `speed` (GAME_SIM_SPEED) : le pilote lit le jeu
 /// toutes les `wall_dt` secondes réelles, pendant lesquelles le jeu avance de `wall_dt × speed`.
-fn run_at_speed(
+pub(super) fn run_at_speed(
     sim: &mut Sim,
     pilot: &mut Pilot,
     settings: &Settings,
