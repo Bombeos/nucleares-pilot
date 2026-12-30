@@ -151,8 +151,10 @@ do by hand in the real game.
   (core, rods, pressurizer, condenser vacuum), the alerts, and one card per system with its three most useful
   readings. Clicking a card or an alert opens the page of that system.
 - **System page**: its alerts, its detailed readings, what the pilot is doing, and its settings; "Advanced
-  settings" holds the PID gains and the fine thresholds. Everything is saved in `data/reglages_pilote.json`
-  (except the modes). In the rest of this guide, the "card" of a system means this page.
+  settings" holds the PID gains and the fine thresholds. They are greyed out: these values are already tuned for
+  the game, and are best left alone. To change them anyway, tick "Edit these settings" at the top of the list;
+  each page has its own box, unticked every time the pilot starts. Everything is saved in
+  `data/reglages_pilote.json` (except the modes). In the rest of this guide, the "card" of a system means this page.
 - **A three-position switch per system**, on its card and on its page, each one independent of the others:
   - **OFF**: the pilot is off for this system, you stay in control and it sends nothing. Everything goes back
     to OFF each time the program starts.
@@ -279,7 +281,7 @@ pressurizer heating, the pumps and the supply are up to you.
   restarts by itself**.
 - An order given while the core is OFF is forgotten. In TEST, the procedure is calculated and logged, and
   nothing is sent.
-- Settings: heating rate on the card; approach, tolerated deviations, cooldown once the rods are inserted,
+- Settings: start-up profile on the card; speeds of each profile, alarm temperatures, tolerated deviations, cooldown once the rods are inserted,
   heating rate and temperature corrections (PID), whether primary pumps are required, whether filled SGs and condenser circulation are required,
   and the core model in "Advanced settings".
 
@@ -291,12 +293,13 @@ default). You can change the profile at any time, even during a heat-up.
 | Profile | Fine approach | Heating rate | Dilution during start-up | 20 → 350 °C (simulator, from the "Start" order to the target) |
 |---|---|---|---|---|
 | Slow | 0.05%/s | 0.25 °C/s | one pulse every 60 s | ≈ 23 min |
-| Medium | ×2 (0.10%/s) | ×2 (0.50 °C/s) | 45 s wait | ≈ 12 min |
-| Fast | ×3 (0.15%/s) | ×3 (0.75 °C/s) | 30 s wait | ≈ 8.5 min |
+| Medium | 0.10%/s | 0.50 °C/s | 45 s wait | ≈ 12 min |
+| Fast | 0.15%/s | 0.75 °C/s | 30 s wait | ≈ 8.5 min |
 
-- **Slow** applies the settings on the card as they are: it is the start-up from before the profiles. Medium
-  and Fast multiply the "Heating rate (Slow profile)" and the "Fine approach to ignition (Slow profile)" that you have set.
-- Fast is capped at 40% of the safety insertion threshold (0.8 °C/s for 2 °C/s), and is never slower than Slow.
+- These values can be changed profile by profile in "Advanced settings" ("Heating profiles" table): changing one
+  does not change the others.
+- The heating of Medium and Fast is capped at 40% of the safety insertion threshold (0.8 °C/s for 2 °C/s), or at
+  the rate of Slow if you have set it higher.
 - What **does not change**, on purpose: the limit on how fast the requested heat rises (no power spike, so no
   surplus of iodine and then xenon), the safety thresholds, the shutdown boron dose (boron does not move the
   ignition position, it only changes the heat per % of rod travel) and everything once at power (hold, boron in
@@ -802,10 +805,10 @@ connected resistor banks. Without a connected bank, that current wears the gener
 - The **generator breakers** and the **transformer levers** cannot be controlled through the API: they are left to
   the player.
 
-### Core thresholds (adjustable in degrees on the core card)
+### Core thresholds ("Advanced settings" on the core card)
 
 Target 350 °C (green zone of the dial: 300-400 °C), **alarm 390 °C** (red dial, emergency boration if boron is in
-AUTO), **safety insertion 400 °C**, **automatic SCRAM 420 °C**. The old saved thresholds (420 / 450 / 550 °C), the
+AUTO), **safety insertion 400 °C**, **automatic SCRAM 420 °C**. These are the game's own alarm steps: best kept. The old saved thresholds (420 / 450 / 550 °C), the
 old rod floor (94% insertion) and the old 5% steps are no longer read: the new values apply.
 
 ## Upgraded components

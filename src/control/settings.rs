@@ -309,11 +309,12 @@ impl MaintenanceSettings {
 /// Profil de démarrage du cœur, choisi sur sa carte : il règle ensemble l'approche de la
 /// criticité, la vitesse de chauffe et la cadence de la dilution au démarrage.
 ///
-/// **Lent** applique les réglages de la carte tels quels (le comportement d'avant les profils).
-/// **Moyen** et **Rapide** les accélèrent (×2 et ×3). Ce qui ne change pas, exprès : la limite de
-/// hausse de la chaleur demandée (pas de pic de puissance, donc pas de surplus d'iode puis de xénon),
-/// les seuils de sécurité, la dose de bore à l'arrêt (dans le jeu, le bore ne déplace pas la position
-/// d'allumage) et tout ce qui se passe une fois en puissance.
+/// Chaque profil a ses propres vitesses ([`StartupSpeeds`]), modifiables dans les réglages avancés du
+/// cœur. Au départ, **Moyen** et **Rapide** vont 2 et 3 fois plus vite que **Lent**, le démarrage
+/// d'avant les profils. Ce qui ne change pas, exprès : la limite de hausse de la chaleur demandée (pas
+/// de pic de puissance, donc pas de surplus d'iode puis de xénon), les seuils de sécurité, la dose de
+/// bore à l'arrêt (dans le jeu, le bore ne déplace pas la position d'allumage) et tout ce qui se passe
+/// une fois en puissance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum StartupProfile {
     #[default]
@@ -337,8 +338,8 @@ impl StartupProfile {
         }
     }
 
-    /// Accélération du démarrage par rapport au profil Lent.
-    pub fn speed(self) -> f64 {
+    /// Accélération du démarrage par rapport au profil Lent, avant toute modification par le joueur.
+    fn speed(self) -> f64 {
         match self {
             StartupProfile::Slow => 1.0,
             StartupProfile::Medium => 2.0,
@@ -354,7 +355,30 @@ impl StartupProfile {
             StartupProfile::Fast => 0.5,
         }
     }
+
+    /// Vitesses de ce profil avant toute modification, déduites de celles du profil Lent.
+    fn speeds_from(self, slow: StartupSpeeds) -> StartupSpeeds {
+        StartupSpeeds {
+            heatup_rate: self.speed() * slow.heatup_rate,
+            approach_rate: self.speed() * slow.approach_rate,
+            dilution_wait_s: self.dilution_wait_share() * slow.dilution_wait_s,
+        }
+    }
 }
+
+/// Vitesses d'un profil de démarrage.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StartupSpeeds {
+    /// Vitesse de chauffe visée (°C/s).
+    pub heatup_rate: f64,
+    /// Approche fine de la criticité (%/s).
+    pub approach_rate: f64,
+    /// Bore : attente après chaque à-coup de dilution au démarrage (s).
+    pub dilution_wait_s: f64,
+}
+
+/// Profil Lent d'origine.
+const SLOW_SPEEDS: StartupSpeeds = StartupSpeeds { heatup_rate: 0.25, approach_rate: 0.05, dilution_wait_s: 60.0 };
 
 /// Réglages de démarrage en service, selon le profil choisi ([`Settings::startup`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -378,11 +402,15 @@ pub struct RodsSettings {
     pub target_temp: f64,
     /// En puissance, vitesse maximale de la consigne effective quand la cible change (°C/s).
     pub temp_ramp: f64,
-    /// Profil de démarrage : Lent (réglages ci-dessous tels quels), Moyen ou Rapide.
+    /// Profil de démarrage : Lent, Moyen ou Rapide.
     pub startup_profile: StartupProfile,
     /// Démarrage, profil Lent : vitesse de chauffe du cœur (°C/s), comme la limite de chauffe d'un
-    /// vrai REP. Les profils Moyen et Rapide la multiplient ([`Settings::startup`]).
+    /// vrai REP. Ses deux autres vitesses sont `approach_rate` et `BoronSettings::startup_wait_s`.
     pub heatup_rate: f64,
+    /// Vitesses du profil Moyen.
+    pub medium_speeds: StartupSpeeds,
+    /// Vitesses du profil Rapide.
+    pub fast_speeds: StartupSpeeds,
     /// Démarrage : PID de la vitesse de chauffe. Sa sortie est la chaleur demandée au cœur
     /// (CORE_FACTOR) par °C/s d'écart, que le modèle du cœur traduit en position des barres.
     pub heatup_power_gains: PidGains,
@@ -398,8 +426,8 @@ pub struct RodsSettings {
     pub approach_margin: f64,
     /// Démarrage : vitesse de la sortie rapide (%/s ; le jeu limite de toute façon la vitesse des barres).
     pub approach_fast_rate: f64,
-    /// Démarrage : vitesse de l'approche fine, près de la position d'allumage prévue (%/s). Le
-    /// pilote s'arrête dès que le jeu annonce de la chaleur (CORE_FACTOR).
+    /// Démarrage, profil Lent : vitesse de l'approche fine, près de la position d'allumage prévue
+    /// (%/s). Le pilote s'arrête dès que le jeu annonce de la chaleur (CORE_FACTOR).
     pub approach_rate: f64,
     /// Secours si le jeu ne donne pas CORE_FACTOR : retrait par paliers de ce pas (% d'extraction).
     pub approach_increment: f64,
@@ -460,13 +488,15 @@ impl Default for RodsSettings {
             target_temp: 350.0,
             temp_ramp: 0.2,
             startup_profile: StartupProfile::Slow,
-            heatup_rate: 0.25,
+            heatup_rate: SLOW_SPEEDS.heatup_rate,
+            medium_speeds: StartupProfile::Medium.speeds_from(SLOW_SPEEDS),
+            fast_speeds: StartupProfile::Fast.speeds_from(SLOW_SPEEDS),
             heatup_power_gains: PidGains { kp: 0.2, ki: 0.06, kd: 0.0, d_filter_s: 4.0 },
             cool_down: true,
             ramp_lead: 10.0,
             approach_margin: 0.8,
             approach_fast_rate: 2.0,
-            approach_rate: 0.05,
+            approach_rate: SLOW_SPEEDS.approach_rate,
             approach_increment: 1.0,
             approach_wait_s: 20.0,
             require_primary_pumps: true,
@@ -573,7 +603,7 @@ impl Default for BoronSettings {
             shutdown_inject_rate: 40.0,
             startup_dilution: true,
             startup_pulse_s: 15.0,
-            startup_wait_s: 60.0,
+            startup_wait_s: SLOW_SPEEDS.dilution_wait_s,
             startup_min_ppm: 0.0,
         }
     }
@@ -1291,30 +1321,40 @@ impl Settings {
         }
     }
 
-    /// Réglages de démarrage selon le profil choisi sur la carte du cœur. Lent : ceux de la carte,
-    /// tels quels. Moyen, Rapide : vitesses multipliées, attentes raccourcies ; la vitesse de chauffe
-    /// reste sous 40 % du seuil de l'insertion de sécurité (0,8 °C/s pour 2 °C/s), sans jamais
-    /// descendre sous celle du profil Lent.
+    /// Réglages de démarrage selon le profil choisi sur la carte du cœur.
     pub fn startup(&self) -> StartupTuning {
+        self.startup_with(self.rods.startup_profile)
+    }
+
+    /// Réglages de démarrage que donne un profil.
+    pub fn startup_with(&self, profile: StartupProfile) -> StartupTuning {
         let r = &self.rods;
-        let profile = r.startup_profile;
-        let k = profile.speed();
-        if profile == StartupProfile::Slow {
-            return StartupTuning {
-                profile,
-                heatup_rate: r.heatup_rate,
-                approach_rate: r.approach_rate,
-                approach_wait_s: r.approach_wait_s,
-                dilution_wait_s: self.boron.startup_wait_s,
-            };
-        }
-        let cap = (HEATUP_SAFETY_SHARE * self.safety.temp_rate_act).max(r.heatup_rate);
+        let speeds = match profile {
+            StartupProfile::Slow => self.slow_speeds(),
+            StartupProfile::Medium => r.medium_speeds,
+            StartupProfile::Fast => r.fast_speeds,
+        };
+        let limit = if profile == StartupProfile::Slow { f64::INFINITY } else { self.heatup_limit() };
         StartupTuning {
             profile,
-            heatup_rate: (k * r.heatup_rate).min(cap),
-            approach_rate: (k * r.approach_rate).min(5.0),
-            approach_wait_s: r.approach_wait_s / k,
-            dilution_wait_s: profile.dilution_wait_share() * self.boron.startup_wait_s,
+            heatup_rate: speeds.heatup_rate.min(limit),
+            approach_rate: speeds.approach_rate,
+            approach_wait_s: r.approach_wait_s / profile.speed(),
+            dilution_wait_s: speeds.dilution_wait_s,
+        }
+    }
+
+    /// Vitesse de chauffe la plus haute des profils Moyen et Rapide (°C/s) : 40 % du seuil de l'insertion
+    /// de sécurité (0,8 °C/s pour 2 °C/s), sans descendre sous celle du profil Lent.
+    pub fn heatup_limit(&self) -> f64 {
+        (HEATUP_SAFETY_SHARE * self.safety.temp_rate_act).max(self.rods.heatup_rate)
+    }
+
+    fn slow_speeds(&self) -> StartupSpeeds {
+        StartupSpeeds {
+            heatup_rate: self.rods.heatup_rate,
+            approach_rate: self.rods.approach_rate,
+            dilution_wait_s: self.boron.startup_wait_s,
         }
     }
 
@@ -1346,6 +1386,11 @@ impl Settings {
         r.rod_min_interval_s = r.rod_min_interval_s.clamp(0.0, 120.0);
         r.onset_margin = r.onset_margin.clamp(0.1, 20.0);
         r.heatup_rate = r.heatup_rate.max(0.01);
+        for speeds in [&mut r.medium_speeds, &mut r.fast_speeds] {
+            speeds.heatup_rate = speeds.heatup_rate.max(0.01);
+            speeds.approach_rate = speeds.approach_rate.clamp(0.005, 5.0);
+            speeds.dilution_wait_s = speeds.dilution_wait_s.max(0.0);
+        }
         r.ramp_lead = r.ramp_lead.max(1.0);
         r.approach_increment = r.approach_increment.clamp(0.2, 50.0);
         r.approach_wait_s = r.approach_wait_s.max(0.0);
@@ -1434,12 +1479,31 @@ impl Settings {
     pub fn load(data_dir: &Path) -> (Self, Option<String>) {
         let path = Self::path(data_dir);
         match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<Settings>(&text) {
+            Ok(text) => match Self::read(&text) {
                 Ok(settings) => (settings, None),
                 Err(e) => (Self::default(), Some(tr!("{} illisible ({e}) : réglages par défaut", path.display()))),
             },
             Err(_) => (Self::default(), None),
         }
+    }
+
+    /// Lit des réglages enregistrés. Avant que Moyen et Rapide aient leurs propres vitesses, elles se
+    /// calculaient sur celles de Lent, que le joueur a pu changer : il garde les siennes.
+    fn read(text: &str) -> serde_json::Result<Self> {
+        let saved: serde_json::Value = serde_json::from_str(text)?;
+        let mut settings = Self::deserialize(&saved)?;
+        let (slow, limit) = (settings.slow_speeds(), settings.heatup_limit());
+        let speeds = |profile: StartupProfile| {
+            let speeds = profile.speeds_from(slow);
+            StartupSpeeds { heatup_rate: speeds.heatup_rate.min(limit), ..speeds }
+        };
+        if saved["rods"]["medium_speeds"].is_null() {
+            settings.rods.medium_speeds = speeds(StartupProfile::Medium);
+        }
+        if saved["rods"]["fast_speeds"].is_null() {
+            settings.rods.fast_speeds = speeds(StartupProfile::Fast);
+        }
+        Ok(settings)
     }
 
     pub fn save(&self, data_dir: &Path) -> Result<(), String> {
@@ -1502,35 +1566,49 @@ mod tests {
     }
 
     #[test]
-    fn le_profil_de_demarrage_est_enregistre_et_lent_ne_change_rien() {
-        let with = |profile| {
-            let mut s = Settings::default();
-            s.rods.startup_profile = profile;
-            s
-        };
-        let d = Settings::default();
-        let slow = d.startup();
+    fn chaque_profil_de_demarrage_a_ses_vitesses() {
+        let mut s = Settings::default();
+        let slow = s.startup();
         assert_eq!(slow.profile, StartupProfile::Slow);
-        assert_eq!(slow.heatup_rate, d.rods.heatup_rate);
-        assert_eq!(slow.approach_rate, d.rods.approach_rate);
-        assert_eq!(slow.approach_wait_s, d.rods.approach_wait_s);
-        assert_eq!(slow.dilution_wait_s, d.boron.startup_wait_s);
-        let (medium, fast) = (with(StartupProfile::Medium).startup(), with(StartupProfile::Fast).startup());
+        assert_eq!((slow.heatup_rate, slow.approach_rate, slow.dilution_wait_s), (0.25, 0.05, 60.0));
+        assert_eq!(slow.approach_wait_s, s.rods.approach_wait_s);
+        let (medium, fast) = (s.startup_with(StartupProfile::Medium), s.startup_with(StartupProfile::Fast));
         assert_eq!((medium.heatup_rate, fast.heatup_rate), (0.5, 0.75));
         assert!(medium.approach_rate > slow.approach_rate && fast.approach_rate > medium.approach_rate);
         assert_eq!((medium.dilution_wait_s, fast.dilution_wait_s), (45.0, 30.0));
         // Même en rattrapant un retard (jusqu'à 2 fois la vitesse visée), loin de la sécurité.
-        assert!(2.0 * fast.heatup_rate < d.safety.temp_rate_act);
-        let mut quick = with(StartupProfile::Fast);
-        quick.rods.heatup_rate = 1.0;
-        assert_eq!(quick.startup().heatup_rate, 1.0, "jamais plus lent que le profil Lent");
+        assert!(2.0 * fast.heatup_rate < s.safety.temp_rate_act);
 
-        let back: Settings = serde_json::from_str(&serde_json::to_string(&with(StartupProfile::Fast)).unwrap()).unwrap();
-        assert_eq!(back.rods.startup_profile, StartupProfile::Fast);
-        // Fichier d'avant les profils : Lent, avec ses propres réglages.
-        let old: Settings = serde_json::from_str(r#"{"rods":{"heatup_rate":0.3}}"#).unwrap();
-        assert_eq!(old.rods.startup_profile, StartupProfile::Slow);
-        assert_eq!(old.startup().heatup_rate, 0.3);
+        // Un profil modifié ne change pas les autres.
+        s.rods.startup_profile = StartupProfile::Fast;
+        s.rods.fast_speeds = StartupSpeeds { heatup_rate: 0.6, approach_rate: 0.2, dilution_wait_s: 20.0 };
+        s.rods.heatup_rate = 0.1;
+        let fast = s.startup();
+        assert_eq!((fast.heatup_rate, fast.approach_rate, fast.dilution_wait_s), (0.6, 0.2, 20.0));
+        assert_eq!(s.startup_with(StartupProfile::Medium), medium);
+        let back = Settings::read(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s, "vitesses et profil enregistrés");
+
+        // Trop près de l'insertion de sécurité (2 °C/s) : ramené à 40 % de son seuil.
+        s.rods.fast_speeds.heatup_rate = 3.0;
+        assert_eq!(s.startup().heatup_rate, 0.8);
+    }
+
+    #[test]
+    fn les_anciens_reglages_gardent_les_vitesses_calculees_sur_lent() {
+        let speeds = |text: &str| {
+            let s = Settings::read(text).unwrap();
+            StartupProfile::ALL.map(|profile| s.startup_with(profile)).map(|t| (t.heatup_rate, t.dilution_wait_s))
+        };
+        assert_eq!(speeds("{}"), [(0.25, 60.0), (0.5, 45.0), (0.75, 30.0)]);
+        // Lent modifié par le joueur avant que chaque profil ait ses vitesses : Rapide était plafonné.
+        let old = r#"{"rods":{"heatup_rate":0.3},"boron":{"startup_wait_s":80.0}}"#;
+        assert_eq!(speeds(old), [(0.3, 80.0), (0.6, 60.0), (0.8, 40.0)]);
+        // Une fois enregistrées, elles ne suivent plus Lent.
+        let mut s = Settings::read(old).unwrap();
+        s.rods.heatup_rate = 0.2;
+        let text = serde_json::to_string(&s).unwrap();
+        assert_eq!(speeds(&text), [(0.2, 80.0), (0.6, 60.0), (0.8, 40.0)]);
     }
 
     #[test]

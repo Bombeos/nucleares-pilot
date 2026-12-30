@@ -163,8 +163,10 @@ main dans le vrai jeu.
   par élément avec ses trois mesures les plus utiles. Un clic sur une carte ou une alerte ouvre la
   page de l'élément.
 - **Page d'un élément** : ses alertes, ses mesures détaillées, ce que fait le pilote, et ses réglages ;
-  « Réglages avancés » donne les gains des PID et les seuils fins. Tout est enregistré dans
-  `data/reglages_pilote.json` (sauf les modes). Dans la suite de ce guide, « la carte » d'un élément
+  « Réglages avancés » donne les gains des PID et les seuils fins. Ils sont grisés : ces valeurs sont déjà
+  réglées pour le jeu, et mieux vaut ne pas y toucher. Pour les changer quand même, coche « Modifier ces
+  réglages » en haut de la liste ; chaque page a sa case, décochée à chaque lancement du pilote. Tout est
+  enregistré dans `data/reglages_pilote.json` (sauf les modes). Dans la suite de ce guide, « la carte » d'un élément
   veut dire cette page.
 - **Un interrupteur à trois positions par élément**, sur sa carte et sur sa page, indépendants les
   uns des autres :
@@ -299,7 +301,7 @@ jamais de lui-même. À la fin, le chauffage du pressuriseur, les pompes et l'al
   et **ne redémarre jamais tout seul**.
 - Un ordre donné pendant que le cœur est sur OFF est oublié. En ESSAI, la procédure est calculée
   et notée dans le journal, rien n'est envoyé.
-- Réglages : vitesse de chauffe sur la carte ; approche, écarts tolérés, refroidissement une fois
+- Réglages : profil de démarrage sur la carte ; vitesses de chaque profil, températures d'alarme, écarts tolérés, refroidissement une fois
   les barres enfoncées, correction de la vitesse de chauffe et de la température (PID), exigence des pompes primaires, exigence
   des GV remplis et de la circulation du condenseur, modèle du cœur dans « Réglages avancés ».
 
@@ -311,14 +313,13 @@ les réglages ; Lent par défaut). Le profil se change à tout moment, même pen
 | Profil | Approche fine | Vitesse de chauffe | Dilution au démarrage | 20 → 350 °C (simulateur, de l'ordre « Démarrer » à la cible) |
 |---|---|---|---|---|
 | Lent | 0,05 %/s | 0,25 °C/s | à-coup toutes les 60 s | ≈ 23 min |
-| Moyen | ×2 (0,10 %/s) | ×2 (0,50 °C/s) | attente 45 s | ≈ 12 min |
-| Rapide | ×3 (0,15 %/s) | ×3 (0,75 °C/s) | attente 30 s | ≈ 8,5 min |
+| Moyen | 0,10 %/s | 0,50 °C/s | attente 45 s | ≈ 12 min |
+| Rapide | 0,15 %/s | 0,75 °C/s | attente 30 s | ≈ 8,5 min |
 
-- **Lent** applique les réglages de la carte tels quels : c'est le démarrage d'avant les profils.
-  Moyen et Rapide multiplient la « Vitesse de chauffe (profil Lent) » et l'« Approche fine
-  de l'allumage (profil Lent) » que tu as réglées.
-- Rapide est plafonné à 40 % du seuil de l'insertion de sécurité (0,8 °C/s pour 2 °C/s), et
-  jamais plus lent que Lent.
+- Ces valeurs se modifient profil par profil dans « Réglages avancés » (tableau « Profils de chauffe ») :
+  en changer un ne change pas les autres.
+- La chauffe de Moyen et de Rapide est plafonnée à 40 % du seuil de l'insertion de sécurité (0,8 °C/s
+  pour 2 °C/s), ou à la vitesse de Lent si tu l'as réglée plus haut.
 - Ce qui **ne change pas**, exprès : la limite de hausse de la chaleur demandée (pas de pic de
   puissance, donc pas de surplus d'iode puis de xénon), les seuils de sécurité, la dose de bore à
   l'arrêt (le bore ne déplace pas la position d'allumage, il change seulement la chaleur par % de
@@ -863,10 +864,11 @@ alternateurs.
 - Les **disjoncteurs des alternateurs** et les **leviers des transformateurs** ne se commandent pas
   par l'API : ils restent au joueur.
 
-### Seuils du cœur (réglables en degrés sur la carte du cœur)
+### Seuils du cœur (« Réglages avancés » de la carte du cœur)
 
 Visée 350 °C (zone verte du cadran : 300-400 °C), **alarme 390 °C** (cadran en rouge, borication
 d'urgence si le bore est en AUTO), **insertion de sécurité 400 °C**, **SCRAM automatique 420 °C**.
+Ce sont les crans d'alarme du jeu : mieux vaut les garder.
 Les anciens seuils enregistrés (420 / 450 / 550 °C), l'ancien plancher des barres (94 %
 d'insertion) et les anciens paliers de 5 % ne sont plus lus : les nouvelles valeurs s'appliquent.
 

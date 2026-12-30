@@ -9,10 +9,21 @@ use eframe::egui::{self, RichText};
 
 use crate::lang::{self, tr};
 use super::{theme, widgets};
-use crate::control::settings::{Adapt, Adaptation, BoolStyle, DecimalStyle};
+use crate::control::settings::{Adapt, Adaptation, BoolStyle, DecimalStyle, SafetySettings};
 use crate::control::{CoreOrder, CoreProgram, Outcome, PilotReport, Settings, Subsystem};
 use crate::pid::PidGains;
 use crate::telemetry::JournalStatus;
+
+/// Explication d'un réglage au survol, y compris quand il est grisé.
+trait Hint {
+    fn hint(self, text: &str) -> Self;
+}
+
+impl Hint for egui::Response {
+    fn hint(self, text: &str) -> Self {
+        if text.is_empty() { self } else { self.on_hover_text(text).on_disabled_hover_text(text) }
+    }
+}
 
 /// Titre d'un groupe de réglages dans une grille.
 fn group(title: &str) -> RichText {
@@ -21,10 +32,7 @@ fn group(title: &str) -> RichText {
 
 /// Une ligne de grille « libellé : valeur réglable ».
 fn row(ui: &mut egui::Ui, label: &str, value: &mut f64, range: RangeInclusive<f64>, speed: f64, suffix: &str, hint: &str) {
-    let response = ui.label(label);
-    if !hint.is_empty() {
-        response.on_hover_text(hint);
-    }
+    ui.label(label).hint(hint);
     ui.add(egui::DragValue::new(value).range(range).speed(speed).suffix(suffix).max_decimals(3));
     ui.end_row();
 }
@@ -46,7 +54,7 @@ fn grid(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, contents:
 
 /// Force d'un régulateur PID. `unit` : ce que vaut Kp, dit en survolant le titre.
 fn gains(ui: &mut egui::Ui, title: &str, unit: &str, g: &mut PidGains) {
-    ui.label(group(title)).on_hover_text(tr!("Régulateur PID. Unité de la force de correction : {unit}"));
+    ui.label(group(title)).hint(&tr!("Régulateur PID. Unité de la force de correction : {unit}"));
     ui.end_row();
     row(ui, tr!("  Force de la correction (Kp)"), &mut g.kp, 0.0..=1000.0, 0.01, "", tr!("Plus haut : le pilote corrige plus fort dès qu'il y a un écart. Trop haut : la mesure oscille"));
     row(ui, tr!("  Rattrapage d'un écart qui dure (Ki)"), &mut g.ki, 0.0..=100.0, 0.001, "", tr!("Plus haut : un petit écart qui reste disparaît plus vite. Trop haut : la mesure dépasse la cible, puis oscille"));
@@ -57,10 +65,7 @@ fn gains(ui: &mut egui::Ui, title: &str, unit: &str, g: &mut PidGains) {
 /// Une ligne de grille pour un seuil de barres stocké en % d'extraction mais affiché comme dans
 /// le jeu (insertion : 100 % = enfoncées) quand c'est le sens choisi.
 fn rods_row(ui: &mut egui::Ui, label: &str, extraction: &mut f64, inserted_100: bool, hint: &str) {
-    let response = ui.label(label);
-    if !hint.is_empty() {
-        response.on_hover_text(hint);
-    }
+    ui.label(label).hint(hint);
     let mut shown = if inserted_100 { 100.0 - *extraction } else { *extraction };
     if ui.add(egui::DragValue::new(&mut shown).range(0.0..=100.0).speed(0.5).suffix(tr!(" %")).max_decimals(1)).changed() {
         *extraction = if inserted_100 { 100.0 - shown } else { shown };
@@ -82,7 +87,7 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
                      fusion imminente. Seulement quand « Sécurités » est en AUTO."),
                 );
             ui.end_row();
-            ui.label(RichText::new(tr!("Les seuils de température se règlent sur la page du cœur.")).small().color(theme::MUTED));
+            ui.label(RichText::new(tr!("Les seuils de température sont dans les réglages avancés de la page du cœur.")).small().color(theme::MUTED));
             ui.end_row();
         }
         Subsystem::Grid => {
@@ -136,44 +141,6 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
                 ));
             ui.end_row();
             startup_profile(ui, s);
-            row(
-                ui,
-                tr!("Vitesse de chauffe (profil Lent)"),
-                &mut s.rods.heatup_rate,
-                0.01..=5.0,
-                0.01,
-                " °C/s",
-                tr!("Montée en température limitée, comme dans une vraie centrale. 0,25 °C/s ≈ 120 °C par heure de jeu \
-                 (1 minute de jeu ≈ 8 s) : environ 22 min pour passer de 20 à 350 °C. Moyen la double, Rapide la triple \
-                 (au plus 40 % du seuil de l'insertion de sécurité)"),
-            );
-            row(
-                ui,
-                tr!("Alarme au-dessus de"),
-                &mut s.safety.alarm_temp,
-                50.0..=700.0,
-                1.0,
-                " °C",
-                tr!("Alerte rouge ; si le bore est en AUTO, borication d'urgence tant que le cœur ne refroidit pas"),
-            );
-            row(
-                ui,
-                tr!("Barres enfoncées par sécurité au-dessus de"),
-                &mut s.safety.action_temp,
-                50.0..=700.0,
-                1.0,
-                " °C",
-                tr!("Si « Sécurités » est en AUTO, les barres sont enfoncées par paliers, jusqu'au bout s'il le faut"),
-            );
-            row(
-                ui,
-                tr!("SCRAM automatique à"),
-                &mut s.safety.scram_temp,
-                50.0..=700.0,
-                1.0,
-                " °C",
-                tr!("Bouton SCRAM du jeu, si « Sécurités » est en AUTO et le SCRAM automatique coché (page Sécurités)"),
-            );
         }
         Subsystem::Boron => {
             ui.label(tr!("Niveau de bore"));
@@ -448,19 +415,14 @@ fn startup_profile(ui: &mut egui::Ui, s: &mut Settings) {
         tr!("Règle ensemble l'approche de la criticité, la vitesse de chauffe et la cadence de la dilution au démarrage. \
          Ne change pas la limite anti-pic de puissance (xénon), les seuils de sécurité, ni la conduite en puissance."),
     );
-    let options = StartupProfile::ALL.map(|profile| {
-        let hint = match profile {
-            StartupProfile::Slow => tr!("Réglages de la page tels quels (le démarrage habituel)"),
-            StartupProfile::Medium => {
-                tr!("Chauffe et approche fine 2 fois plus rapides, dilution au démarrage plus fréquente (45 s d'attente au lieu de 60 s)")
-            }
-            StartupProfile::Fast => {
-                tr!("Chauffe et approche fine 3 fois plus rapides, dilution au démarrage deux fois plus fréquente. \
-                 Chauffe plafonnée à 40 % du seuil de l'insertion de sécurité")
-            }
-        };
-        (profile, profile.label(), hint)
+    let hints = StartupProfile::ALL.map(|profile| {
+        let t = s.startup_with(profile);
+        tr!(
+            "Chauffe à {:.2} °C/s, approche fine à {:.2} %/s, {:.0} s d'attente après un à-coup de dilution. Se modifie dans les réglages avancés",
+            t.heatup_rate, t.approach_rate, t.dilution_wait_s
+        )
     });
+    let options = std::array::from_fn::<_, 3, _>(|i| (StartupProfile::ALL[i], StartupProfile::ALL[i].label(), hints[i].as_str()));
     widgets::choice(ui, &mut s.rods.startup_profile, &options);
     ui.end_row();
     let t = s.startup();
@@ -477,7 +439,120 @@ fn startup_profile(ui: &mut egui::Ui, s: &mut Settings) {
     ui.end_row();
 }
 
+/// Réglages avancés d'un élément, grisés tant que le joueur n'a pas coché la case pour les modifier. La
+/// case n'est pas enregistrée : ils sont de nouveau grisés au lancement suivant.
 pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
+    let id = unlocked_id(sub);
+    let mut unlocked = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    if ui.checkbox(&mut unlocked, tr!("Modifier ces réglages")).changed() {
+        ui.data_mut(|d| d.insert_temp(id, unlocked));
+    }
+    let warning = tr!("Déconseillé : ces valeurs sont déjà réglées pour le jeu. Une mauvaise valeur peut arrêter le cœur ou abîmer la centrale.");
+    ui.add(egui::Label::new(RichText::new(warning).small().color(if unlocked { theme::AMBER } else { theme::MUTED })).wrap());
+    ui.add_space(4.0);
+    ui.add_enabled_ui(unlocked, |ui| advanced_rows(ui, sub, s));
+}
+
+/// Où l'écran retient que les réglages avancés d'un élément sont modifiables.
+fn unlocked_id(sub: Subsystem) -> egui::Id {
+    egui::Id::unique(("avance_modifiable", sub.index()))
+}
+
+/// Températures d'alarme du cœur.
+fn alarm_temps(ui: &mut egui::Ui, s: &mut SafetySettings) {
+    let game = SafetySettings::default();
+    ui.label(group(tr!("Températures d'alarme")));
+    let note = tr!("crans d'alarme du jeu : {:.0}, {:.0} et {:.0} °C, à garder", game.alarm_temp, game.action_temp, game.scram_temp);
+    ui.label(RichText::new(note).small().color(theme::MUTED));
+    ui.end_row();
+    row(
+        ui,
+        tr!("  Alarme au-dessus de"),
+        &mut s.alarm_temp,
+        50.0..=700.0,
+        1.0,
+        " °C",
+        tr!("Alerte rouge ; si le bore est en AUTO, borication d'urgence tant que le cœur ne refroidit pas"),
+    );
+    row(
+        ui,
+        tr!("  Barres enfoncées par sécurité au-dessus de"),
+        &mut s.action_temp,
+        50.0..=700.0,
+        1.0,
+        " °C",
+        tr!("Si « Sécurités » est en AUTO, les barres sont enfoncées par paliers, jusqu'au bout s'il le faut"),
+    );
+    row(
+        ui,
+        tr!("  SCRAM automatique à"),
+        &mut s.scram_temp,
+        50.0..=700.0,
+        1.0,
+        " °C",
+        tr!("Bouton SCRAM du jeu, si « Sécurités » est en AUTO et le SCRAM automatique coché (page Sécurités)"),
+    );
+}
+
+/// Vitesses des trois profils de démarrage, en tableau : un profil par colonne.
+fn startup_speeds(ui: &mut egui::Ui, s: &mut Settings) {
+    use crate::control::settings::StartupProfile;
+    /// Largeur d'une colonne (px) : les trois tiennent dans la moitié de la carte la plus étroite.
+    const COLUMN: f32 = 68.0;
+    let columns = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui, usize)| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            (0..3).for_each(|i| add(ui, i));
+        });
+        ui.end_row();
+    };
+    ui.label(group(tr!("Profils de chauffe")));
+    columns(ui, &mut |ui, i| {
+        let profile = StartupProfile::ALL[i];
+        let color = if profile == s.rods.startup_profile { theme::GOLD } else { theme::MUTED };
+        let name = RichText::new(profile.label().shown()).small().color(color);
+        ui.add_sized([COLUMN, 16.0], egui::Label::new(name).truncate());
+    });
+    let limit = s.heatup_limit();
+    let r = &mut s.rods;
+    let mut line = |label: &str, values: [&mut f64; 3], ranges: [RangeInclusive<f64>; 3], speed: f64, decimals: usize, hint: &str| {
+        ui.label(label).hint(hint);
+        let mut cells: Vec<_> = values.into_iter().zip(ranges).collect();
+        columns(ui, &mut |ui, i| {
+            let (value, range) = &mut cells[i];
+            // Une valeur enregistrée hors de la plage ne change pas parce qu'on l'affiche.
+            let field = egui::DragValue::new(*value).range(range.clone()).clamp_existing_to_range(false).speed(speed).max_decimals(decimals);
+            ui.add_sized([COLUMN, ui.spacing().interact_size.y], field);
+        });
+    };
+    line(
+        tr!("  Vitesse de chauffe (°C/s)"),
+        [&mut r.heatup_rate, &mut r.medium_speeds.heatup_rate, &mut r.fast_speeds.heatup_rate],
+        [0.01..=5.0, 0.01..=limit, 0.01..=limit],
+        0.01,
+        3,
+        tr!("Montée en température limitée, comme dans une vraie centrale. 0,25 °C/s : environ 22 min pour passer de 20 à 350 °C. \
+             Moyen et Rapide vont au plus à 40 % du seuil de l'insertion de sécurité"),
+    );
+    line(
+        tr!("  Approche fine de l'allumage (%/s)"),
+        [&mut r.approach_rate, &mut r.medium_speeds.approach_rate, &mut r.fast_speeds.approach_rate],
+        [0.005..=5.0, 0.005..=5.0, 0.005..=5.0],
+        0.005,
+        3,
+        tr!("Près de la position d'allumage prévue : le pilote s'arrête dès que le jeu annonce de la chaleur (CORE_FACTOR)"),
+    );
+    line(
+        tr!("  Attente après une dilution (s)"),
+        [&mut s.boron.startup_wait_s, &mut r.medium_speeds.dilution_wait_s, &mut r.fast_speeds.dilution_wait_s],
+        [0.0..=3600.0, 0.0..=3600.0, 0.0..=3600.0],
+        1.0,
+        0,
+        tr!("Bore, au démarrage : après chaque à-coup de dilution, le temps de voir si le cœur se met à chauffer"),
+    );
+}
+
+fn advanced_rows(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
     grid(ui, ("avance_grille", sub.index()), |ui| match sub {
         Subsystem::Safety => {
             let x = &mut s.safety;
@@ -492,7 +567,7 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
         Subsystem::Grid => {
             let g = &mut s.grid;
             row(ui, tr!("Réarmer après"), &mut g.rearm_after_s, 2.0..=600.0, 1.0, " s", tr!("Banc débranché, interrupteur sur marche, depuis ce temps (s de jeu)"));
-            ui.label(tr!("Réarmements par banc")).on_hover_text(tr!("Au-delà, le pilote te le signale (barres absentes, maintenance, levier de dérivation…)"));
+            ui.label(tr!("Réarmements par banc")).hint(tr!("Au-delà, le pilote te le signale (barres absentes, maintenance, levier de dérivation…)"));
             ui.add(egui::DragValue::new(&mut g.rearm_attempts).range(0..=10));
             ui.end_row();
             row(ui, tr!("Alerte bancs chargés au-delà de"), &mut g.load_alert_pct, 10.0..=200.0, 1.0, tr!(" %"), tr!("De leur capacité branchée, pendant 20 s"));
@@ -507,8 +582,10 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             );
         }
         Subsystem::Rods => {
+            row(ui, tr!("Vitesse de changement de la température visée"), &mut s.rods.temp_ramp, 0.01..=10.0, 0.01, " °C/s", tr!("En puissance, quand tu changes la température visée, le pilote y va à cette vitesse"));
+            alarm_temps(ui, &mut s.safety);
+            startup_speeds(ui, s);
             let x = &mut s.rods;
-            row(ui, tr!("Vitesse de changement de la température visée"), &mut x.temp_ramp, 0.01..=10.0, 0.01, " °C/s", tr!("En puissance, quand tu changes la température visée, le pilote y va à cette vitesse"));
             ui.label(group(tr!("Démarrage")));
             ui.end_row();
             let inv = s.commands.rods_100_is_inserted;
@@ -523,16 +600,6 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
                  (marge doublée tant que le modèle n'a pas vu ce cœur s'allumer)"),
             );
             row(ui, tr!("  Vitesse de la sortie rapide"), &mut x.approach_fast_rate, 0.05..=20.0, 0.05, " %/s", tr!("Le jeu limite de toute façon la vitesse des barres"));
-            row(
-                ui,
-                tr!("  Approche fine de l'allumage (profil Lent)"),
-                &mut x.approach_rate,
-                0.005..=5.0,
-                0.005,
-                " %/s",
-                tr!("Près de la position d'allumage prévue : le pilote s'arrête dès que le jeu annonce de la chaleur (CORE_FACTOR). \
-                 Moyen la double, Rapide la triple"),
-            );
             row(
                 ui,
                 tr!("  Secours : barres sorties par pas de"),
@@ -558,13 +625,13 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             ui.end_row();
             ui.label(tr!("  GV et condenseur"));
             ui.checkbox(&mut x.require_steam_loops, tr!("exiger GV remplis (pompes secondaires allumées) et circulation du condenseur"))
-                .on_hover_text(tr!("Comme la procédure du jeu : pour chaque circuit en service, pompe secondaire en marche et GV au niveau de démarrage"));
+                .hint(tr!("Comme la procédure du jeu : pour chaque circuit en service, pompe secondaire en marche et GV au niveau de démarrage"));
             ui.end_row();
             gains(ui, tr!("  Correction de la vitesse de chauffe (PID)"), "CORE_FACTOR / (°C/s)", &mut x.heatup_power_gains);
             ui.label(group(tr!("Mise à l'arrêt")));
             ui.end_row();
             ui.label(tr!("  Une fois les barres enfoncées"));
-            ui.checkbox(&mut x.cool_down, tr!("refroidir le cœur jusqu'à froid")).on_hover_text(cooling_hint());
+            ui.checkbox(&mut x.cool_down, tr!("refroidir le cœur jusqu'à froid")).hint(cooling_hint());
             ui.end_row();
             ui.label(group(tr!("Conduite des barres")));
             ui.end_row();
@@ -617,7 +684,7 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             ui.label("");
             if ui
                 .button(tr!("Oublier le modèle appris"))
-                .on_hover_text(
+                .hint(
                     tr!("Le modèle repart des valeurs mesurées dans ta partie le 2026-12-17 (allumage à 96,46 % d'insertion, \
                      0,91 de CORE_FACTOR par % sans bore). Enregistré dans data/modele_coeur.json."),
                 )
@@ -644,15 +711,6 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             ui.label(group(tr!("Au démarrage")));
             ui.end_row();
             row(ui, tr!("  Durée d'un à-coup de dilution"), &mut x.startup_pulse_s, 0.5..=600.0, 0.5, " s", "");
-            row(
-                ui,
-                tr!("  Attente après un à-coup (profil Lent)"),
-                &mut x.startup_wait_s,
-                0.0..=3600.0,
-                1.0,
-                " s",
-                tr!("Le temps de voir si le cœur se met à chauffer. Profil Moyen : 75 % de cette attente, Rapide : la moitié"),
-            );
             row(ui, tr!("  Ne jamais diluer sous"), &mut x.startup_min_ppm, 0.0..=20000.0, 5.0, " ppm", "");
             let ph = &mut s.phase;
             ui.label(group(tr!("Phases (communes à tout le pilote)")));
@@ -686,7 +744,7 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             row(ui, tr!("Capacité d'un GV (secours)"), &mut x.capacity, 1000.0..=1_000_000.0, 100.0, "", tr!("Secours seulement : le pilote prend le volume maximal de chaque GV donné par le jeu (VALVE_PANEL_JSON, 60 000 au départ) dès qu'il l'a lu"));
             ui.label(tr!("Suivi de la vapeur"));
             ui.checkbox(&mut x.feedforward, tr!("la pompe envoie autant d'eau qu'il sort de vapeur"))
-                .on_hover_text(tr!("Comme dans un vrai REP : autant d'eau que de vapeur, le PID corrige le niveau. Décoché : le niveau seul commande."));
+                .hint(tr!("Comme dans un vrai REP : autant d'eau que de vapeur, le PID corrige le niveau. Décoché : le niveau seul commande."));
             ui.end_row();
             row(ui, tr!("  Eau envoyée pour la vapeur qui sort"), &mut x.ff_gain, 0.0..=3.0, 0.01, "", tr!("1 = autant d'eau que de vapeur"));
             row(
@@ -713,7 +771,7 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             row(ui, tr!("Purge refermée sous"), &mut x.drain_below, 0.0..=100.0, 0.5, tr!(" %"), "");
             ui.label(tr!("Vannes du circuit"));
             ui.checkbox(&mut x.open_loop_valves, tr!("ouvrir celles du circuit en service si elles sont fermées"))
-                .on_hover_text(tr!("VALVULA_SALIDA_CONDENSADOR_0x et VALVULA_ENTRADA_CONDENSADOR_0x, comme le fait le jeu à l'étape P11"));
+                .hint(tr!("VALVULA_SALIDA_CONDENSADOR_0x et VALVULA_ENTRADA_CONDENSADOR_0x, comme le fait le jeu à l'étape P11"));
             ui.end_row();
         }
         Subsystem::Turbine => {
@@ -739,7 +797,7 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             row(ui, tr!("Admission bloquée sous"), &mut x.min_steam_pressure, 0.0..=300.0, 0.5, " bar", tr!("Pression d'un GV trop basse : il manque de vapeur"));
             row(ui, tr!("Alerte si l'écart de puissance dépasse"), &mut x.drift_alert_pct, 1.0..=100.0, 0.5, tr!(" %"), "");
             ui.label(tr!("Contournement (bypass)"));
-            ui.checkbox(&mut x.bypass_control, tr!("piloté : tient la pression des GV")).on_hover_text(
+            ui.checkbox(&mut x.bypass_control, tr!("piloté : tient la pression des GV")).hint(
                 tr!("Vers le condenseur, seulement s'il a son vide. Décoché, le contournement est laissé au joueur."),
             );
             ui.end_row();
@@ -750,7 +808,7 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             row(ui, tr!("Admission fermée au-delà de"), &mut x.overspeed_rpm, 100.0..=6000.0, 1.0, tr!(" tr/min"), tr!("Turbine découplée"));
             ui.label(tr!("Arrêt d'urgence des turbines"));
             ui.checkbox(&mut x.trip_enabled, tr!("STEAM_TURBINE_TRIP en dernier recours"))
-                .on_hover_text(tr!("Seule utilisation de cette commande : si une turbine dépasse le seuil ci-dessous malgré l'admission fermée"));
+                .hint(tr!("Seule utilisation de cette commande : si une turbine dépasse le seuil ci-dessous malgré l'admission fermée"));
             ui.end_row();
             row(ui, tr!("Arrêt d'urgence au-delà de"), &mut x.trip_rpm, 100.0..=6000.0, 1.0, tr!(" tr/min"), "");
         }
@@ -759,7 +817,7 @@ pub fn advanced(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
             gains(ui, tr!("Correction de la température (PID)"), "% / °C", &mut x.circ_gains);
             ui.label(tr!("Pompe à vide"));
             ui.checkbox(&mut x.vacuum_pump_bool, tr!("commande True / False au lieu de START / STOP"))
-                .on_hover_text(tr!("À cocher si le journal montre la commande START refusée ou sans effet"));
+                .hint(tr!("À cocher si le journal montre la commande START refusée ou sans effet"));
             ui.end_row();
             row(ui, tr!("Vide perdu au-delà de"), &mut x.vacuum_lost_pressure, 0.01..=1.0, 0.005, " bar", tr!("Pompe à vide de nouveau en STARTUP"));
             row(ui, tr!("Pompe à vide arrêtée sous"), &mut x.retention_stop, 0.0..=99.0, 0.5, tr!(" % de rétention"), tr!("Elle tournerait à sec ; relancée au seuil de démarrage"));
@@ -1171,5 +1229,53 @@ mod tests {
                 assert!(widths[sub.index()] <= inner + 0.5, "{sub:?} ({lang:?}) : {:.1} px pour {inner:.1}", widths[sub.index()]);
             }
         }
+    }
+
+    /// Fait glisser la souris sur chaque ligne des réglages avancés, case cochée ou pas : seuls les
+    /// réglages d'un élément débloqué changent.
+    #[test]
+    fn reglages_avances_grises_tant_que_la_case_n_est_pas_cochee() {
+        lang::set(Lang::French);
+        let drag_everywhere = |sub: Subsystem, unlocked: Option<Subsystem>| {
+            let mut settings = Settings::default();
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            if let Some(sub) = unlocked {
+                ctx.data_mut(|d| d.insert_temp(unlocked_id(sub), true));
+            }
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 1600.0));
+            let mut frame = |events: Vec<egui::Event>| {
+                let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+                ctx.run_ui(input, |ui| advanced(ui, sub, &mut settings)).drop_without_applying_deltas();
+            };
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            frame(vec![]);
+            // Sous la case et son avertissement, dans la colonne des valeurs.
+            for y in (60..1600).step_by(12) {
+                for x in (300..700).step_by(40) {
+                    let (from, to) = (egui::pos2(x as f32, y as f32), egui::pos2(x as f32 + 30.0, y as f32));
+                    frame(vec![egui::Event::PointerMoved(from)]);
+                    frame(vec![button(from, true)]);
+                    frame(vec![egui::Event::PointerMoved(to)]);
+                    frame(vec![button(to, false)]);
+                }
+            }
+            settings
+        };
+        for sub in ORDER {
+            assert_eq!(drag_everywhere(sub, None), Settings::default(), "{sub:?} : grisé par défaut");
+        }
+        assert_eq!(drag_everywhere(Subsystem::Boron, Some(Subsystem::Rods)), Settings::default(), "une case par élément");
+        let changed = drag_everywhere(Subsystem::Rods, Some(Subsystem::Rods));
+        let d = Settings::default();
+        assert_ne!(changed.safety.alarm_temp, d.safety.alarm_temp);
+        assert_ne!(changed.rods.heatup_rate, d.rods.heatup_rate);
+        assert_ne!(changed.rods.medium_speeds, d.rods.medium_speeds);
+        assert_ne!(changed.rods.fast_speeds, d.rods.fast_speeds);
     }
 }
