@@ -508,12 +508,14 @@ fn startup_profile(ui: &mut egui::Ui, s: &mut Settings) {
     widgets::choice(ui, &mut s.rods.startup_profile, &options);
     ui.end_row();
     let t = s.startup();
-    let minutes = (s.rods.target_temp - 20.0).max(0.0) / t.heatup_rate.max(0.01) / 60.0;
+    // En Éco, le cœur démarre au minimum du profil.
+    let target = s.plan().core_min;
+    let minutes = (target - 20.0).max(0.0) / t.heatup_rate.max(0.01) / 60.0;
     ui.label("");
     ui.label(
         RichText::new(tr!(
             "chauffe à {:.2} °C/s (≈ {minutes:.0} min de 20 à {:.0} °C), approche fine à {:.2} %/s",
-            t.heatup_rate, s.rods.target_temp, t.approach_rate
+            t.heatup_rate, target, t.approach_rate
         ))
         .small()
         .color(theme::MUTED),

@@ -1842,6 +1842,8 @@
 "Température adaptée": "Uyarlanan sıcaklık",
 "Température cœur la plus haute": "En yüksek çekirdek sıcaklığı",
 "attend que le cœur soit en production": "çekirdeğin üretime geçmesini bekliyor",
+"{rest:.0} °C au démarrage, plus seulement si les turbines manquent de vapeur": "Başlatmada {rest:.0} °C, yalnızca türbinlere buhar yetmezse daha yüksek",
+"{goal:.0} °C : il faut plus de pression dans les GV pour lancer les turbines": "{goal:.0} °C: türbinleri başlatmak için BÜ'lerde daha fazla basınç gerekiyor",
 "baisse à {goal:.0} °C : les GV font plus de vapeur que les turbines n'en prennent": "{goal:.0} °C değerine iniyor: BÜ'ler türbinlerin aldığından fazla buhar yapıyor",
 "monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur": "{goal:.0} °C değerine çıkıyor: türbinlere daha çok buhar gerekiyor",
 "{goal:.0} °C : la pression des GV baisse": "{goal:.0} °C: BÜ'lerin basıncı düşüyor",

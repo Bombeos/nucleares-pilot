@@ -596,6 +596,8 @@ de l'auteur, pompe primaire à 50 %, le contournement en envoyait 70 % au conden
 l'écart entre la température du cœur et celle de son eau (281 °C à 65 bar). Le pilote choisit donc la température la plus basse
 qui suffit, par pas de 5 °C :
 
+- le cœur démarre à la plus basse (320 °C) et n'en monte que si les turbines, une fois en charge, manquent de vapeur, ou si les GV
+  n'ont pas la pression qu'il faut pour les lancer ;
 - il compte la vapeur de chaque turbine pour la production visée, plus la réserve, qui sert tout de suite quand la demande monte ;
 - il réchauffe le cœur dès que la moitié de cette réserve manque, ou si la pression d'un GV baisse ; il ne le refroidit
   qu'après 5 min de vapeur en trop (à vitesse normale), pour ne pas bouger les barres sans arrêt ;
@@ -606,6 +608,10 @@ La ligne « Température adaptée » de la carte dit ce que le pilote fait et po
 cœur descend à 320 °C pour 30 MW et le contournement passe de 70 % à 36 % avec la pompe tenue à 50 %, 15 % avec la vitesse
 automatique ; à 300 MW il remonte à 335 °C, et la production monte aussi vite que si le cœur était resté à 350 °C. La température
 se choisit pour des pompes primaires à leur vitesse réglée, pas à celle du moment : les deux réglages ne se courent pas après.
+
+Avant, le cœur montait d'abord à la température réglée, puis redescendait. Dans la partie de l'auteur du 31 décembre (deux circuits),
+à 350 °C, les GV sont montés à 80 bar, avant comme après le couplage, et le pilote a dû ouvrir leur évent 9 fois en 8 minutes ; à
+320 °C, les mêmes 158 MW, et jusqu'à 241 MW, ont tenu à 65 bar.
 
 **Vitesse automatique des pompes primaires** (page des pompes primaires, « Réglages », cochée par défaut). La vapeur d'un GV suit le
 débit de sa pompe primaire (mesuré dans les journaux de l'auteur, de 250 à 750 L/min), et l'usure d'une pompe suit sa vitesse. En

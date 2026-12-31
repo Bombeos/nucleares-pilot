@@ -1842,6 +1842,8 @@
 "Température adaptée": "自适应温度",
 "Température cœur la plus haute": "堆芯最高温度",
 "attend que le cœur soit en production": "等待堆芯进入生产",
+"{rest:.0} °C au démarrage, plus seulement si les turbines manquent de vapeur": "启动时 {rest:.0} °C，仅在汽轮机蒸汽不足时才升高",
+"{goal:.0} °C : il faut plus de pression dans les GV pour lancer les turbines": "{goal:.0} °C：SG 需要更高的压力才能启动汽轮机",
 "baisse à {goal:.0} °C : les GV font plus de vapeur que les turbines n'en prennent": "降至 {goal:.0} °C：SG 产生的蒸汽多于汽轮机所用",
 "monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur": "升至 {goal:.0} °C：汽轮机需要更多蒸汽",
 "{goal:.0} °C : la pression des GV baisse": "{goal:.0} °C：SG 压力正在下降",

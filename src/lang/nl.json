@@ -1842,6 +1842,8 @@
 "Température adaptée": "Aangepaste temperatuur",
 "Température cœur la plus haute": "Hoogste kerntemperatuur",
 "attend que le cœur soit en production": "wacht tot de kern in productie is",
+"{rest:.0} °C au démarrage, plus seulement si les turbines manquent de vapeur": "{rest:.0} °C bij het opstarten, alleen hoger als de turbines stoom tekortkomen",
+"{goal:.0} °C : il faut plus de pression dans les GV pour lancer les turbines": "{goal:.0} °C: er is meer druk in de SG's nodig om de turbines te starten",
 "baisse à {goal:.0} °C : les GV font plus de vapeur que les turbines n'en prennent": "daalt naar {goal:.0} °C: de SG's maken meer stoom dan de turbines nemen",
 "monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur": "stijgt naar {goal:.0} °C: de turbines hebben meer stoom nodig",
 "{goal:.0} °C : la pression des GV baisse": "{goal:.0} °C: de druk van de SG's daalt",

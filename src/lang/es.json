@@ -1842,6 +1842,8 @@
 "Température adaptée": "Temperatura adaptada",
 "Température cœur la plus haute": "Temperatura más alta del núcleo",
 "attend que le cœur soit en production": "espera a que el núcleo esté en producción",
+"{rest:.0} °C au démarrage, plus seulement si les turbines manquent de vapeur": "{rest:.0} °C en el arranque, más solo si a las turbinas les falta vapor",
+"{goal:.0} °C : il faut plus de pression dans les GV pour lancer les turbines": "{goal:.0} °C: hace falta más presión en los GV para arrancar las turbinas",
 "baisse à {goal:.0} °C : les GV font plus de vapeur que les turbines n'en prennent": "baja a {goal:.0} °C: los GV hacen más vapor del que toman las turbinas",
 "monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur": "sube a {goal:.0} °C: las turbinas necesitan más vapor",
 "{goal:.0} °C : la pression des GV baisse": "{goal:.0} °C: la presión de los GV baja",

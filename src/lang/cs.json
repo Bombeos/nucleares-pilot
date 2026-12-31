@@ -1842,6 +1842,8 @@
 "Température adaptée": "Přizpůsobená teplota",
 "Température cœur la plus haute": "Nejvyšší teplota zóny",
 "attend que le cœur soit en production": "čeká, až bude zóna ve výrobě",
+"{rest:.0} °C au démarrage, plus seulement si les turbines manquent de vapeur": "{rest:.0} °C při spouštění, víc jen když turbínám chybí pára",
+"{goal:.0} °C : il faut plus de pression dans les GV pour lancer les turbines": "{goal:.0} °C: ke spuštění turbín je v PG potřeba vyšší tlak",
 "baisse à {goal:.0} °C : les GV font plus de vapeur que les turbines n'en prennent": "klesá na {goal:.0} °C: PG dělají víc páry, než turbíny berou",
 "monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur": "stoupá na {goal:.0} °C: turbíny potřebují víc páry",
 "{goal:.0} °C : la pression des GV baisse": "{goal:.0} °C: tlak PG klesá",

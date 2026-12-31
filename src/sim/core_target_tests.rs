@@ -3,8 +3,8 @@
 
 use super::tests::{all_auto, relaunched, run, run_at_speed};
 use super::*;
-use crate::control::settings::{OperatingProfile, TotalDemandMode};
-use crate::control::{Phase, Pilot, Settings, Subsystem, TurbineStep};
+use crate::control::settings::{OperatingProfile, StartupProfile, TotalDemandMode};
+use crate::control::{CoreOrder, Phase, Pilot, Settings, Subsystem, TurbineStep};
 
 /// Le circuit 1 seul en service, à 350 °C et 65 bar. Vapeur du GV et MW par % d'admission comme dans ses
 /// journaux : à 350 °C, le GV remplit 75 % d'ouverture, et 1 % d'admission donne ≈ 6 MW.
@@ -322,4 +322,140 @@ fn profil_eco_temperature_maximale_montee() {
     settings.rods.target_temp = 360.0;
     let seen = watch("éco, maximum monté", &mut sim, &mut pilot, &settings, 900.0);
     assert!(!seen.left_power && seen.short_s == 0.0 && seen.temp.1 < 330.0, "{seen:?}");
+}
+
+/// Démarrage à froid de la partie de l'auteur du 31/12/2026 : circuits 2 et 3, pompes primaires de 4 500 L/min, 1 600 ppm, profil de
+/// démarrage Rapide. Le joueur couple dès la synchro.
+fn cold_start(profile: OperatingProfile, demand: f64) -> (Sim, Settings, Pilot) {
+    let (warm, mut settings, _) = one_turbine(demand);
+    settings.primary.auto = true;
+    settings.turbine.in_service = [false, true, true];
+    settings.rods.startup_profile = StartupProfile::Fast;
+    settings.profile = profile;
+    let mut sim = Sim::cold_shutdown();
+    sim.demand_profile = vec![(0.0, demand)];
+    sim.upgrades.primary_pumps = [4.5; LOOPS];
+    sim.upgrades.sec_pumps = [1.8; LOOPS];
+    sim.bypass_rate = 1.25;
+    sim.auto_couple = true;
+    (sim.prim_switch[0], sim.sec_switch[0], sim.prim_speed[0]) = (false, false, 0.0);
+    sim.heat_exchange = 1.0 / 3.0;
+    for i in 1..LOOPS {
+        (sim.sg_outlet_max[i], sim.bypass_k[i], sim.mscv_k[i]) = (warm.sg_outlet_max[0], warm.bypass_k[0], warm.mscv_k[0]);
+    }
+    sim = sim.with_game_poison(0.0, 0.0).with_game_heat().with_game_readings(4.0);
+    (sim.gc.onset, sim.gc.slope_unit) = (warm.gc.onset, warm.gc.slope_unit);
+    sim.boron_ppm = 1600.0;
+    (sim, settings, Pilot::new())
+}
+
+#[derive(Debug, Default)]
+struct Start {
+    /// Première turbine couplée, puis demande atteinte (s après l'ordre de démarrage).
+    coupled: Option<f64>,
+    met: Option<f64>,
+    hottest: f64,
+    highest_bar: f64,
+    vents: u32,
+    peaks: u32,
+    /// Le pilote a cru à une baisse.
+    lowering: bool,
+}
+
+fn start_up(name: &str, sim: &mut Sim, pilot: &mut Pilot, settings: &mut Settings, seconds: f64) -> Start {
+    run(sim, pilot, settings, 60.0, 0.5, |_, _| {});
+    settings.rods.order(CoreOrder::Start);
+    follow_start(name, sim, pilot, settings, seconds)
+}
+
+fn follow_start(name: &str, sim: &mut Sim, pilot: &mut Pilot, settings: &Settings, seconds: f64) -> Start {
+    const DT: f64 = 0.5;
+    let (mut seen, mut vents, mut next) = (Start::default(), sim.sg_vent, 0.0);
+    for step in 0..(seconds / DT) as usize {
+        let t = step as f64 * DT;
+        run(sim, pilot, settings, DT, DT, |_, _| {});
+        seen.hottest = seen.hottest.max(sim.core_temp);
+        seen.highest_bar = sim.sg_pressure.iter().copied().fold(seen.highest_bar, f64::max);
+        seen.vents += (0..LOOPS).filter(|&i| sim.sg_vent[i] && !vents[i]).count() as u32;
+        vents = sim.sg_vent;
+        seen.lowering |= pilot.report().key.phase.phase == Phase::Lowering;
+        if sim.breaker_closed.contains(&true) {
+            seen.coupled.get_or_insert(t);
+        }
+        if sim.grid_mw() > 0.95 * sim.demand_mw {
+            seen.met.get_or_insert(t);
+        }
+        if t >= next {
+            next += 60.0;
+            let k = pilot.report().key;
+            eprintln!(
+                "{name} {t:5.0} s : {:?} {:.1} °C (vers {:.0}, dû {:.0}), GV {:.0}/{:.0} bar, pompe {:.0} %, contournement {:.0}/{:.0} %, admission {:.0}/{:.0} %, {:.0} tr/min, {:.0} MW pour {:.0}, CF {:.2} · {}",
+                k.phase.phase, sim.core_temp, k.core_temp_target, k.core_temp_due, sim.sg_pressure[1], sim.sg_pressure[2], sim.prim_speed[1], sim.bypass[1],
+                sim.bypass[2], sim.mscv[1], sim.mscv[2], sim.rpm[1], sim.grid_mw(), sim.demand_mw, sim.gc.factor, line(pilot)
+            );
+        }
+    }
+    seen.peaks = sim.gc.peaks;
+    eprintln!("{name} : {seen:?}");
+    seen
+}
+
+#[test]
+fn eco_demarre_a_320_sans_ouvrir_l_event_des_gv() {
+    // Un peu plus de vapeur que chez l'auteur : à 350 °C, l'évent s'ouvre dans le faux jeu aussi.
+    let start = |profile| {
+        let (mut sim, mut settings, mut pilot) = cold_start(profile, 158.0);
+        sim.heat_exchange *= 1.4;
+        start_up(&format!("{profile:?}, 158 MW"), &mut sim, &mut pilot, &mut settings, 1500.0)
+    };
+    let (eco, normal) = std::thread::scope(|s| {
+        let normal = s.spawn(|| start(OperatingProfile::Normal));
+        (start(OperatingProfile::Eco), normal.join().unwrap())
+    });
+    assert!(normal.vents > 0 && normal.hottest > 348.0, "essai sans effet : {normal:?}");
+    assert!(eco.vents == 0 && eco.highest_bar < 72.0 && eco.hottest < 323.0, "{eco:?}");
+    assert!(eco.met.is_some() && !eco.lowering && eco.peaks == 0, "{eco:?}");
+}
+
+#[test]
+fn eco_demarre_a_320_puis_monte_pour_une_forte_demande() {
+    let start = |profile| {
+        let (mut sim, mut settings, mut pilot) = cold_start(profile, 700.0);
+        let seen = start_up(&format!("{profile:?}, 700 MW"), &mut sim, &mut pilot, &mut settings, 1300.0);
+        (seen, sim.core_temp, sim.grid_mw())
+    };
+    let ((eco, temp, mw), (normal, ..)) = std::thread::scope(|s| {
+        let normal = s.spawn(|| start(OperatingProfile::Normal));
+        (start(OperatingProfile::Eco), normal.join().unwrap())
+    });
+    assert!(temp > 324.0 && temp < 345.0 && mw > 690.0, "{temp:.1} °C, {mw:.0} MW");
+    let (met, usual) = (eco.met.expect("demande atteinte"), normal.met.expect("demande atteinte à 350 °C"));
+    assert!(met < usual + 10.0, "aussi vite qu'à 350 °C : {met:.0} s pour {usual:.0} s");
+    assert!(!eco.lowering && eco.vents == 0 && eco.peaks == 0, "{eco:?}");
+}
+
+#[test]
+fn eco_minimum_trop_froid_pour_lancer_les_turbines() {
+    // 250 °C : les GV restent sous les 50 bar qu'il faut aux turbines. Le cœur monte jusque-là, pas plus.
+    let (mut sim, mut settings, mut pilot) = cold_start(OperatingProfile::Eco, 158.0);
+    settings.rods.eco_lowest_temp = 250.0;
+    let seen = start_up("Éco, 250 °C", &mut sim, &mut pilot, &mut settings, 1500.0);
+    assert!(seen.met.is_some() && seen.hottest < 325.0 && !seen.lowering, "{seen:?}");
+}
+
+#[test]
+fn changer_de_profil_pendant_le_demarrage() {
+    let (mut sim, mut settings, mut pilot) = cold_start(OperatingProfile::Normal, 158.0);
+    let hot = start_up("Normal", &mut sim, &mut pilot, &mut settings, 560.0);
+    assert!(hot.coupled.is_none() && sim.core_temp > 345.0, "{:.1} °C, {hot:?}", sim.core_temp);
+    // Éco avant le couplage : rien ne prend la vapeur, le cœur descend sans attendre. Pilote mis à jour en route.
+    settings.profile = OperatingProfile::Eco;
+    let down = follow_start("puis Éco", &mut sim, &mut pilot, &settings, 100.0);
+    let (mut pilot, mut settings) = relaunched(&mut pilot, &mut sim, &settings);
+    let after = follow_start("mis à jour", &mut sim, &mut pilot, &settings, 500.0);
+    assert!((sim.core_temp - 320.0).abs() < 2.0 && after.met.is_some(), "{:.1} °C, {after:?}", sim.core_temp);
+    assert!(!down.lowering && !after.lowering, "{down:?} {after:?}");
+    settings.profile = OperatingProfile::Normal;
+    let up = follow_start("retour à Normal", &mut sim, &mut pilot, &settings, 300.0);
+    assert!((sim.core_temp - 350.0).abs() < 3.0 && !up.lowering && sim.gc.peaks == 0, "{:.1} °C, {up:?}", sim.core_temp);
 }

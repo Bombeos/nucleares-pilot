@@ -2,7 +2,9 @@
 //!
 //! C'est la température réglée par le joueur, sauf avec le profil Éco ([`OperatingProfile`]) : le pilote cherche
 //! alors la température la plus basse qui fait assez de vapeur, entre `eco_lowest_temp` et la température réglée, qui
-//! devient un maximum.
+//! devient un maximum. Le cœur démarre à `eco_lowest_temp` et n'en monte que si les turbines en charge manquent de
+//! vapeur : jusque-là, personne ne la prend. Monté d'abord à 350 °C, il a ouvert 9 fois l'évent des GV à 80 bar, puis
+//! tenu à 320 °C les mêmes 158 MW, et jusqu'à 241 MW, à 65 bar (partie de l'auteur du 31/12/2026).
 //!
 //! [`OperatingProfile`]: super::settings::OperatingProfile
 //!
@@ -60,6 +62,9 @@ const DEMAND_RATIO: (f64, f64) = (0.5, 3.0);
 /// la température monte d'un pas tous les [`SHORT_EVERY_S`] s tant que cela dure.
 const SHORT_BAR: f64 = 10.0;
 const SHORT_EVERY_S: f64 = 60.0;
+/// Aucune turbine en charge, et un GV qui n'a pas la pression pour lancer la sienne alors que le cœur est à
+/// cela de sa cible (°C) : elle monte de même.
+const ARRIVED: f64 = 2.0;
 /// Condenseur trop chaud : tant de °C au-dessus de sa température visée.
 const CONDENSER_HOT: f64 = 5.0;
 /// [`CoreTarget::now`] reste à cela du cœur (°C) quand la cible monte, puis quand elle descend.
@@ -130,6 +135,8 @@ pub struct CoreTargetLoop {
     short_at: Option<f64>,
     raise: DriftWatch,
     lower: DriftWatch,
+    /// Cœur à sa température, et trop peu de pression pour lancer les turbines.
+    weak: DriftWatch,
 }
 
 /// Température d'ébullition de l'eau d'un GV (°C) à cette pression (bar), à 1 ou 2 °C près dans les journaux.
@@ -254,10 +261,13 @@ impl CoreTargetLoop {
         }
         // Premier cycle du pilote, turbine couplée : la phase n'est pas encore connue.
         let first = self.now.is_none() && p.any_coupled();
+        // Cœur à l'arrêt, qui démarre, ou sans turbine couplée : rien ne prend encore la vapeur.
+        let idle = matches!(phase.phase, Phase::Shutdown | Phase::Startup) || !p.any_coupled();
+        let rest = if idle { min } else { max };
         let mut note = None;
         if plan.adapts_core() && (at.core_held || first) {
             // Un cœur déjà moins chaud, turbine couplée (pilote relancé, élément remis en AUTO), reste où il est.
-            let start = p.core_temp.filter(|_| p.any_coupled()).map_or(settings.rods.target_temp, |t| (t / STEP).round() * STEP);
+            let start = p.core_temp.filter(|_| p.any_coupled()).map_or(min, |t| (t / STEP).round() * STEP);
             let goal = self.goal.unwrap_or(start).clamp_safe(min, max);
             let (goal, why) = self.choose(p, settings, &plan, phase, at, goal, clock);
             self.goal = Some(goal);
@@ -266,10 +276,14 @@ impl CoreTargetLoop {
             self.goal = None;
             self.wait();
             if plan.adapts_core() {
-                note = Some(text!("attend que le cœur soit en production"));
+                note = Some(if idle {
+                    text!("{rest:.0} °C au démarrage, plus seulement si les turbines manquent de vapeur")
+                } else {
+                    text!("attend que le cœur soit en production")
+                });
             }
         }
-        let goal = self.goal.unwrap_or(settings.rods.target_temp);
+        let goal = self.goal.unwrap_or(rest);
         let now = self.follow(goal, p, settings, phase);
         if self.goal.is_some() && goal - now > 0.5 {
             note = Some(text!("monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur"));
@@ -282,6 +296,7 @@ impl CoreTargetLoop {
     fn wait(&mut self) {
         self.raise.reset();
         self.lower.reset();
+        self.weak.reset();
         self.short_at = None;
     }
 
@@ -318,8 +333,21 @@ impl CoreTargetLoop {
             return (max, text!("{max:.0} °C, ta température, pendant la Demande totale"));
         }
         let loaded: Vec<usize> = (0..LOOPS).filter(|&i| at.loaded[i]).collect();
-        if loaded.is_empty() || !phase.stable {
+        // Le minimum choisi par le joueur ne donne pas toujours la pression qu'il faut pour lancer une turbine : sans
+        // elle, rien ne serait jamais en charge, et la température ne monterait plus.
+        let weak = loaded.is_empty()
+            && !p.any_coupled()
+            && p.core_temp.is_some_and(|t| t >= goal - ARRIVED)
+            && p.loops.iter().any(|l| l.turbine_installed && l.in_service && l.sg_pressure.is_some_and(|bar| bar < settings.turbine.roll_pressure));
+        if self.weak.check(weak && goal < max, clock, SHORT_EVERY_S) {
             self.wait();
+            let goal = step_up(goal + 0.1).min(max);
+            return (goal, text!("{goal:.0} °C : il faut plus de pression dans les GV pour lancer les turbines"));
+        }
+        if loaded.is_empty() || !phase.stable {
+            self.raise.reset();
+            self.lower.reset();
+            self.short_at = None;
             return (goal, text!("{goal:.0} °C gardés, le temps qu'une turbine soit en charge et le cœur stable"));
         }
         let losing_vacuum = losing_vacuum(p, settings);

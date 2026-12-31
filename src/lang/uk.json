@@ -1842,6 +1842,8 @@
 "Température adaptée": "Підлаштована температура",
 "Température cœur la plus haute": "Макс. температура зони",
 "attend que le cœur soit en production": "чекає, доки зона вийде на виробництво",
+"{rest:.0} °C au démarrage, plus seulement si les turbines manquent de vapeur": "{rest:.0} °C під час пуску, вище лише якщо турбінам бракує пари",
+"{goal:.0} °C : il faut plus de pression dans les GV pour lancer les turbines": "{goal:.0} °C: для пуску турбін потрібен більший тиск у ПГ",
 "baisse à {goal:.0} °C : les GV font plus de vapeur que les turbines n'en prennent": "знижується до {goal:.0} °C: ПГ дають більше пари, ніж беруть турбіни",
 "monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur": "піднімається до {goal:.0} °C: турбінам потрібно більше пари",
 "{goal:.0} °C : la pression des GV baisse": "{goal:.0} °C: тиск ПГ падає",

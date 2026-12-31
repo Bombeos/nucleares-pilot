@@ -1842,6 +1842,8 @@
 "Température adaptée": "자동 조절 온도",
 "Température cœur la plus haute": "노심 최고 온도",
 "attend que le cœur soit en production": "노심이 발전에 들어가기를 대기",
+"{rest:.0} °C au démarrage, plus seulement si les turbines manquent de vapeur": "기동 시 {rest:.0} °C, 터빈에 증기가 부족할 때만 올립니다",
+"{goal:.0} °C : il faut plus de pression dans les GV pour lancer les turbines": "{goal:.0} °C: 터빈을 기동하려면 SG 압력이 더 필요합니다",
 "baisse à {goal:.0} °C : les GV font plus de vapeur que les turbines n'en prennent": "{goal:.0} °C로 내리는 중: SG가 터빈이 쓰는 것보다 많은 증기를 만듭니다",
 "monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur": "{goal:.0} °C로 올리는 중: 터빈에 증기가 더 필요합니다",
 "{goal:.0} °C : la pression des GV baisse": "{goal:.0} °C: SG 압력이 떨어지고 있습니다",

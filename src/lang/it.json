@@ -1842,6 +1842,8 @@
 "Température adaptée": "Temperatura adattata",
 "Température cœur la plus haute": "Temperatura massima del nocciolo",
 "attend que le cœur soit en production": "aspetta che il nocciolo sia in produzione",
+"{rest:.0} °C au démarrage, plus seulement si les turbines manquent de vapeur": "{rest:.0} °C all'avvio, di più solo se alle turbine manca vapore",
+"{goal:.0} °C : il faut plus de pression dans les GV pour lancer les turbines": "{goal:.0} °C: serve più pressione nei GV per avviare le turbine",
 "baisse à {goal:.0} °C : les GV font plus de vapeur que les turbines n'en prennent": "scende a {goal:.0} °C: i GV fanno più vapore di quanto ne prendono le turbine",
 "monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur": "sale a {goal:.0} °C: le turbine hanno bisogno di più vapore",
 "{goal:.0} °C : la pression des GV baisse": "{goal:.0} °C: la pressione dei GV scende",

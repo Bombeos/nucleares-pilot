@@ -1842,6 +1842,8 @@
 "Température adaptée": "自動調整温度",
 "Température cœur la plus haute": "炉心の最高温度",
 "attend que le cœur soit en production": "炉心が発電に入るのを待機中",
+"{rest:.0} °C au démarrage, plus seulement si les turbines manquent de vapeur": "起動時は {rest:.0} °C、タービンの蒸気が足りないときだけ上げます",
+"{goal:.0} °C : il faut plus de pression dans les GV pour lancer les turbines": "{goal:.0} °C：タービンの起動には SG の圧力がもっと必要です",
 "baisse à {goal:.0} °C : les GV font plus de vapeur que les turbines n'en prennent": "{goal:.0} °C へ下降中：SG の蒸気がタービンの使う量より多い",
 "monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur": "{goal:.0} °C へ上昇中：タービンにもっと蒸気が必要",
 "{goal:.0} °C : la pression des GV baisse": "{goal:.0} °C：SG の圧力が下がっています",

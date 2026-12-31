@@ -571,6 +571,8 @@ primary pump at 50%, the bypass was open at 70% and sent that steam to the conde
 the gap between the core temperature and that of its water (281 °C at 65 bar). So the pilot picks the lowest temperature that is
 enough, in steps of 5 °C:
 
+- the core starts up at the lowest one (320 °C) and only goes higher if the turbines, once loaded, run short of steam, or if the
+  SGs do not have the pressure needed to start them;
 - it counts the steam each turbine needs for the target output, plus the reserve, which is used right away when demand goes up;
 - it heats the core up as soon as half of this reserve is missing, or if the pressure of an SG drops; it only cools it down after
   5 minutes of excess steam (at normal speed), so that the rods do not move all the time;
@@ -581,6 +583,10 @@ The "Adaptive temperature" line of the card says what the pilot is doing and why
 goes down to 320 °C for 30 MW and the bypass goes from 70% to 36% with the pump held at 50%, 15% with the automatic speed; at
 300 MW it goes back up to 335 °C, and output rises as fast as if the core had stayed at 350 °C. The temperature is chosen for
 primary pumps at the speed you set, not at their speed of the moment: the two settings do not chase each other.
+
+Before, the core first went up to the temperature you set, then came back down. In the author's game of December 31 (two loops), at
+350 °C, the SGs climbed to 80 bar, before and after going on the grid, and the pilot had to open their vents 9 times in 8 minutes; at
+320 °C, the same 158 MW, and up to 241 MW, held at 65 bar.
 
 **Automatic speed of the primary pumps** (primary pumps page, "Settings", on by default). The steam of an SG follows the flow of
 its primary pump (measured in the author's logs, from 250 to 750 L/min), and the wear of a pump follows its speed. In production, for

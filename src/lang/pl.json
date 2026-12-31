@@ -1842,6 +1842,8 @@
 "Température adaptée": "Temperatura dopasowana",
 "Température cœur la plus haute": "Najwyższa temperatura rdzenia",
 "attend que le cœur soit en production": "czeka, aż rdzeń będzie w produkcji",
+"{rest:.0} °C au démarrage, plus seulement si les turbines manquent de vapeur": "{rest:.0} °C przy rozruchu, więcej tylko gdy turbinom brakuje pary",
+"{goal:.0} °C : il faut plus de pression dans les GV pour lancer les turbines": "{goal:.0} °C: do uruchomienia turbin potrzeba wyższego ciśnienia w WP",
 "baisse à {goal:.0} °C : les GV font plus de vapeur que les turbines n'en prennent": "spada do {goal:.0} °C: WP dają więcej pary, niż biorą turbiny",
 "monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur": "rośnie do {goal:.0} °C: turbiny potrzebują więcej pary",
 "{goal:.0} °C : la pression des GV baisse": "{goal:.0} °C: ciśnienie WP spada",

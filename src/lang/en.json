@@ -1907,6 +1907,8 @@
 "Température adaptée": "Adaptive temperature",
 "Température cœur la plus haute": "Highest core temperature",
 "attend que le cœur soit en production": "waiting for the core to be in production",
+"{rest:.0} °C au démarrage, plus seulement si les turbines manquent de vapeur": "{rest:.0} °C for start-up, higher only if the turbines run short of steam",
+"{goal:.0} °C : il faut plus de pression dans les GV pour lancer les turbines": "{goal:.0} °C: the SGs need more pressure to start the turbines",
 "baisse à {goal:.0} °C : les GV font plus de vapeur que les turbines n'en prennent": "going down to {goal:.0} °C: the SGs make more steam than the turbines take",
 "monte à {goal:.0} °C : les turbines ont besoin de plus de vapeur": "going up to {goal:.0} °C: the turbines need more steam",
 "{goal:.0} °C : la pression des GV baisse": "{goal:.0} °C: the pressure of the SGs is dropping",
