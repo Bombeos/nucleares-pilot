@@ -401,9 +401,9 @@ qui va se passer, et les éléments concernés passent en AUTO.
   5. **« Tu peux redémarrer le cœur »** (environ 25 minutes en vitesse ×1, 15 si le CST a été gardé) : les automatismes
      remplissent les GV, remettent le bore parti avec l'eau du cœur, et le CST finit de se remplir.
 
-  Pendant ce temps, il **remplit la piscine du cœur**, que tu as vidée pour ouvrir les trappes. Referme d'abord toutes ses
+  Pendant ce temps, il **remplit la piscine du cœur**, si elle a été vidée pour ouvrir les trappes. Referme d'abord toutes ses
   trappes et ses portes : le jeu ne laisse pas tourner sa pompe sinon. Une piscine vide prend environ 6 minutes en vitesse
-  ×1, et l'eau vient de sa propre réserve (150 000 L), pas du CST. Le jeu ne donne pas le niveau de la piscine : le pilote
+  ×1, et l'eau vient de sa propre réserve (150 000 L), pas du CST. Le pilote
   la sait pleine quand sa réserve ne baisse plus, et arrête alors la pompe. Il la remplit entièrement, car en cas de
   surchauffe un cœur s'abîme deux fois plus vite sous une piscine vide.
 
@@ -421,9 +421,15 @@ qui va se passer, et les éléments concernés passent en AUTO.
   pompe de charge allumée qui ne tourne pas, condenseur vide alors que son élément est sur OFF, plus d'acide borique pour
   remettre le bore, trappe restée ouverte ou réserve de la piscine presque vide. Fermer le pilote arrête les pompes de
   remplissage qu'il avait lancées.
-- **Trois autres options**, désactivées par défaut car le jeu ne les exige pas : faire tomber la pression du
+- **Quatre autres options**, désactivées par défaut car le jeu ne les exige pas : faire tomber la pression du
   circuit primaire, vider seulement les générateurs de vapeur (inutile avec l'option précédente), remonter le
-  combustible. À choisir avant l'étape 2 ; la première et la troisième ne servent que pour toute la centrale.
+  combustible, vider la piscine du cœur à 50 %. À choisir avant l'étape 2, sauf les deux dernières, possibles jusqu'à la
+  remise en service. Vider les générateurs de vapeur sert aussi pour un seul circuit, les autres pour toute la centrale.
+- **Changer une cellule** : coche « Remonter le combustible » et **« Vider la piscine du cœur à 50 % »**. La cellule remonte
+  même piscine pleine, mais le jeu n'ouvre sa trappe que piscine à moitié vide. Le pilote renvoie l'eau dans la réserve de la
+  piscine et coupe la pompe un peu sous 50 % (environ 3 minutes et demie en vitesse ×1), pendant que le reste s'arrête. Tu
+  ouvres ensuite la trappe et tu changes la cellule avec le pont roulant. Si le jeu remplit la piscine en réparant le cœur, il
+  la vide de nouveau. Sans cette option, la piscine reste pleine. Si tu dors, la pompe attend ton réveil.
 - **Surveillance** : si le cœur se réchauffe ou si les barres sortent pendant la maintenance, une alerte le dit.
   Les Sécurités ne sont pas suspendues.
 - **Une mise à jour du pilote** pendant une maintenance ne l'interrompt pas. Si tu fermes le programme pendant

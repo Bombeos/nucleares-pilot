@@ -380,9 +380,9 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
   5. **"You can restart the core"** (about 25 minutes at ×1 speed, 15 if the CST was kept): the automatic controls fill the
      SGs and put back the boron that left with the core water, and the CST finishes filling.
 
-  Meanwhile, it **fills the core pool**, which you emptied to open the hatches. Close all its hatches and gates first: the
+  Meanwhile, it **fills the core pool**, if it was drained to open the hatches. Close all its hatches and gates first: the
   game does not let its pump run otherwise. An empty pool takes about 6 minutes at ×1 speed, and the water comes from its own
-  reserve (150,000 L), not from the CST. The game does not give the level of the pool: the pilot knows it is full when its
+  reserve (150,000 L), not from the CST. The pilot knows it is full when its
   reserve stops going down, and then stops the pump. It fills it completely, because an overheating core takes damage twice
   as fast under an empty pool.
 
@@ -399,9 +399,15 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
   The pilot tells you what to do when it cannot fill a tank itself: CST or external reservoir that does not rise, freight
   pump switched on but not turning, condenser empty while its system is OFF, no boric acid left to put the boron back, a
   hatch left open or the pool reserve almost empty. Closing the pilot stops the filling pumps it had started.
-- **Three other options**, off by default because the game does not require them: lower the pressure of the primary
-  circuit, drain only the steam generators (not needed with the previous option), raise the fuel. Choose them before
-  step 2; the first and the third are only used for the whole plant.
+- **Four other options**, off by default because the game does not require them: lower the pressure of the primary
+  circuit, drain only the steam generators (not needed with the previous option), raise the fuel, drain the core pool to
+  50%. Choose them before step 2, except the last two, which stay available until the return to service. Draining the steam
+  generators also works for a single loop, the others are for the whole plant.
+- **Replacing a fuel cell**: tick "Raise the fuel" and **"Drain the core pool to 50%"**. The cell rises even with a full pool,
+  but the game only opens its hatch once the pool is half empty. The pilot sends the water back to the reserve of the pool and
+  stops the pump a little below 50% (about three and a half minutes at ×1 speed), while the rest shuts down. You then open the
+  hatch and replace the cell with the crane. If the game fills the pool while repairing the core, the pilot drains it again.
+  Without this option, the pool stays full. If you sleep, the pump waits until you wake up.
 - **Monitoring**: if the core heats up or the rods come out during maintenance, an alert says so. Safety is not suspended.
 - **Updating the pilot** during maintenance does not interrupt it. If you close the program during maintenance, the page
   recognizes a plant left stopped when you come back and offers to put it back into service.

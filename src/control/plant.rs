@@ -366,7 +366,13 @@ pub struct VesselVolumes {
     pub condenser: Option<f64>,
     /// Réservoir de rétention du condenseur (2 000).
     pub retention: Option<f64>,
+    /// Eau (L) des deux cuves de [`POOL_CAPACITY`] : la piscine du cœur et la réserve du circuit primaire (CST).
+    /// Leurs noms sont traduits : voir [`Plant::pool_level`].
+    pub pool_or_store: Option<[f64; 2]>,
 }
+
+/// Capacité de la piscine du cœur (L). Une seule autre cuve du jeu a la même, le CST.
+pub const POOL_CAPACITY: f64 = 150_000.0;
 
 impl VesselVolumes {
     /// Lit la partie `vessels`. Les GV se repèrent par leur clé (`SteamGenerators_N`) ; le condenseur
@@ -379,8 +385,12 @@ impl VesselVolumes {
         };
         let mut out = Self::default();
         let mut condenser_side: Vec<f64> = Vec::new();
+        let mut pool_sized: Vec<f64> = Vec::new();
         for (name, v) in vessels {
             let Some(max) = max_volume(v) else { continue };
+            if (max - POOL_CAPACITY).abs() < 1.0 {
+                pool_sized.extend(v["Volume"][0].as_f64().filter(|l| l.is_finite()));
+            }
             if let Some(n) = name.strip_prefix("SteamGenerators_").and_then(|n| n.trim().parse::<usize>().ok()) {
                 if (1..=LOOPS).contains(&n) {
                     out.sg[n - 1] = Some(max);
@@ -396,6 +406,7 @@ impl VesselVolumes {
         if condenser_side.len() >= 2 && condenser_side[0] < condenser_side[condenser_side.len() - 1] {
             out.retention = Some(condenser_side[0]);
         }
+        out.pool_or_store = pool_sized.try_into().ok();
         out
     }
 }
@@ -610,16 +621,17 @@ pub enum PoolPump {
     Off,
     /// Demandée de la réserve vers la piscine. Une trappe ou une porte ouverte l'empêche de tourner.
     Filling { running: bool },
-    /// Demandée de la piscine vers la réserve.
-    Emptying,
+    /// Demandée de la piscine vers la réserve, bloquée de la même façon.
+    Emptying { running: bool },
 }
 
 impl PoolPump {
     fn read(code: i64) -> Option<Self> {
         match code {
-            1 | 4 => Some(Self::Emptying),
+            1 => Some(Self::Emptying { running: true }),
             2 => Some(Self::Off),
             3 => Some(Self::Filling { running: true }),
+            4 => Some(Self::Emptying { running: false }),
             5 => Some(Self::Filling { running: false }),
             _ => None,
         }
@@ -680,7 +692,7 @@ pub struct ServiceReadings {
     pub store_pump_switch: Option<bool>,
     pub reservoir_pump_switch: Option<bool>,
     /// CORE_POOL_COOLANT_TANK_VOLUME : réserve de la piscine du cœur (L). Le lot de variables ne donne pas le
-    /// niveau de la piscine elle-même.
+    /// niveau de la piscine elle-même : voir [`Plant::pool_level`].
     pub pool_store: Option<f64>,
     pub pool_pump: Option<PoolPump>,
 }
@@ -1064,6 +1076,16 @@ impl Plant {
         let capacity = self.condenser_capacity(fallback);
         (capacity > 0.0).then(|| volume / capacity * 100.0)
     }
+
+    /// Niveau de la piscine du cœur (%), relu avec le tableau des vannes : quelques secondes de retard. Le jeu
+    /// traduit le nom de ses cuves ; des deux qui ont cette capacité, celle qui n'a pas le volume du CST est la
+    /// piscine. S'ils sont presque égaux, l'une vaut l'autre.
+    pub fn pool_level(&self) -> Option<f64> {
+        let store = self.service.primary_store?;
+        let [a, b] = self.valves.vessels.pool_or_store?;
+        let pool = if (a - store).abs() <= (b - store).abs() { b } else { a };
+        Some(pool / POOL_CAPACITY * 100.0)
+    }
 }
 
 #[cfg(test)]
@@ -1123,7 +1145,10 @@ mod tests {
             "Réservoir de rétention du condenseur":{"Pressure":1.0,"Volume":[472.263184,2000.0]},
             "SteamGenerators_1":{"Pressure":1.0,"Volume":[0.0,60000.0]},
             "SteamGenerators_3":{"Pressure":1.0,"Volume":[0.0,75000.0]},
-            "SteamGenerators_9":{"Pressure":1.0,"Volume":[0.0,1.0]}}}"#;
+            "SteamGenerators_9":{"Pressure":1.0,"Volume":[0.0,1.0]},
+            " RÉSERVOIR DU CIRCUIT PRIMAIRE":{"Pressure":1.0,"Volume":[144889.578,150000.0]},
+            "PISCINE":{"Pressure":1.0,"Volume":[60000.0,150000.0]},
+            "RÉSERVOIR DE LA PISCINE":{"Pressure":1.0,"Volume":[80000.0,80000.0]}}}"#;
         let panel = Arc::new(parse_valve_panel(body).unwrap());
         assert_eq!(panel.vessels.sg, [Some(60000.0), None, Some(75000.0)]);
         assert_eq!(panel.vessels.condenser, Some(360000.0));
@@ -1135,6 +1160,10 @@ mod tests {
         assert_eq!(plant.sg_level(2, 60000.0), Some(40.0));
         assert_eq!(plant.sg_level(1, 60000.0), Some(50.0));
         assert_eq!(plant.retention_capacity(5.0), 2000.0);
+        // La piscine, quel que soit son nom : l'autre cuve de 150 000 L est le CST. Sans lui, rien ne le dit.
+        assert_eq!(plant.pool_level(), None);
+        plant.service.primary_store = Some(144_000.0);
+        assert_eq!(plant.pool_level(), Some(40.0));
         // Sans partie `vessels` (ancienne version, faux jeu) : les réglages.
         let bare = Arc::new(parse_valve_panel(r#"{"valves":{}}"#).unwrap());
         assert_eq!(bare.vessels, VesselVolumes::default());

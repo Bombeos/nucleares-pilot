@@ -356,63 +356,72 @@ fn options_card(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&Pilo
     section(ui, tr!("Options"));
     paragraph(
         ui,
-        tr!("Le jeu n'en exige aucune pour réparer. À choisir avant l'arrêt des équipements."),
+        tr!("Le jeu n'en exige aucune pour réparer. À choisir avant l'arrêt des équipements, sauf les deux dernières, possibles jusqu'à la \
+             remise en service."),
         12.5,
         theme::MUTED,
     );
-    let open = report.and_then(|r| r.maintenance.job.as_ref()).is_none_or(|j| j.stage == Stage::Stopping);
+    let stage = report.and_then(|r| r.maintenance.job.as_ref()).map(|j| j.stage);
+    let open = stage.is_none_or(|stage| stage == Stage::Stopping);
+    // Changer une cellule se décide aussi une fois la centrale à l'arrêt.
+    let refuel = stage != Some(Stage::Restoring);
     let m = &mut settings.maintenance;
     // Les GV sont déjà vidés par la première option.
     let emptied = m.empty_circuits;
     let options = [
         (
             &mut m.empty_circuits,
-            true,
+            open,
             tr!("Vider les circuits"),
             tr!("Par les évents et les vidanges : turbines, GV et, pour toute la centrale, condenseur et cœur. Chaque vanne se referme une \
                  fois son circuit à 0, et tu peux réparer sans attendre. Au retour, le pilote remet l'eau, ce qui prend plus de temps"),
         ),
         (
             &mut m.empty_store,
-            emptied,
+            open && emptied,
             tr!("Vider aussi la réserve d'eau du cœur (CST)"),
             tr!("Toute la centrale seulement. C'est elle qui remplit le cœur au retour : le pilote doit d'abord la remplir depuis le \
                  réservoir extérieur. Décoche pour redémarrer plus tôt"),
         ),
         (
             &mut m.depressurize,
-            true,
+            open,
             tr!("Faire tomber la pression du circuit primaire"),
             tr!("Toute la centrale seulement. Tu coupes le chauffage du pressuriseur, le pilote ouvre l'aspersion et l'évent"),
         ),
         (
             &mut m.drain,
-            !emptied,
+            open && !emptied,
             tr!("Vider les générateurs de vapeur"),
             tr!("Par leurs purges. Ils se remplissent à la remise en service, ce qui la rend plus longue"),
         ),
         (
             &mut m.lift_fuel,
-            true,
+            refuel,
             tr!("Remonter le combustible"),
             tr!("Toute la centrale seulement. Le pilote ne touche pas aux trappes : tu sors le combustible toi-même avec la grue"),
         ),
+        (
+            &mut m.half_pool,
+            refuel,
+            tr!("Vider la piscine du cœur à 50 %"),
+            tr!("Toute la centrale seulement. Pour changer une cellule, en plus de « Remonter le combustible » : le jeu n'ouvre les trappes que \
+                 piscine à moitié vide. Sans cette case, elle reste pleine. La remise en service la remplit"),
+        ),
     ];
-    ui.add_enabled_ui(open, |ui| {
-        for (value, useful, name, detail) in options {
-            ui.add_space(2.0);
-            ui.add_enabled_ui(useful, |ui| ui.horizontal_top(|ui| {
-                ui.add(egui::Checkbox::without_text(value));
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    if ui.add(egui::Label::new(RichText::new(name).size(13.5).color(theme::IVORY)).wrap().sense(egui::Sense::click())).clicked() {
-                        *value = !*value;
-                    }
-                    paragraph(ui, detail, 12.5, theme::SOFT);
-                });
-            }));
-        }
-    });
+    for (value, enabled, name, detail) in options {
+        ui.add_space(2.0);
+        ui.add_enabled_ui(enabled, |ui| ui.horizontal_top(|ui| {
+            ui.add(egui::Checkbox::without_text(value));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                if ui.add(egui::Label::new(RichText::new(name).size(13.5).color(theme::IVORY)).wrap().sense(egui::Sense::click())).clicked() {
+                    *value = !*value;
+                }
+                paragraph(ui, detail, 12.5, theme::SOFT);
+            });
+        }));
+    }
 }
 
 /// Ce que l'API du jeu ne permet pas de commander.
@@ -626,7 +635,7 @@ mod tests {
             }
             pilot.report()
         };
-        settings.maintenance.depressurize = true;
+        (settings.maintenance.depressurize, settings.maintenance.half_pool) = (true, true);
         let mut all = vec![run(settings, 4)];
         settings.enter_maintenance(MaintenanceTarget::Plant);
         all.push(run(settings, 4));

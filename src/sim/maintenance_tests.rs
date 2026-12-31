@@ -880,3 +880,112 @@ fn la_pompe_de_la_piscine_ne_reste_pas_en_marche_sans_le_pilote() {
     sim.pool_pump = Some(false);
     run(&mut sim, &mut pilot, &s, 30.0, 0.5, |sim, _| assert_eq!(sim.pool_pump, Some(false)));
 }
+
+/// Vidange de la piscine demandée pour changer une cellule : elle s'arrête un peu sous 50 %, la pompe coupée, et le jeu
+/// laisse alors ouvrir la trappe. Remplie en réparant le cœur, elle est vidée de nouveau ; la remise en service la remplit.
+#[test]
+fn la_piscine_se_vide_a_moitie_pour_changer_une_cellule() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    (s.maintenance.lift_fuel, s.maintenance.half_pool) = (true, true);
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    // Les autres étapes ne l'attendent pas.
+    assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |_, r| r.ready), "{:?}", pilot.report().maintenance.steps);
+    assert!(wait(&mut sim, &mut pilot, &s, 400.0, |_, r| halved(r)), "{:?}", pilot.report().maintenance.steps);
+    let half = |sim: &Sim| (0.40 * POOL_MAX..0.46 * POOL_MAX).contains(&sim.pool) && sim.pool_pump.is_none();
+    assert!(half(&sim) && sim.pool_starts == 1, "{} L", sim.pool);
+    assert_eq!(sim.bays, [2, 2, 2, 0, 0, 0, 0, 0, 0]);
+    // Trappe ouverte, puis refermée : rien ne bouge.
+    sim.hatch_open[0] = true;
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |sim, _| assert!(half(sim)));
+    sim.hatch_open[0] = false;
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |sim, _| assert!(half(sim)));
+    // Le jeu remplit la piscine en réparant le cœur.
+    sim.pool = POOL_MAX;
+    assert!(wait(&mut sim, &mut pilot, &s, 60.0, |sim, _| sim.pool_pump == Some(false)));
+    assert!(wait(&mut sim, &mut pilot, &s, 400.0, |_, r| halved(r)), "{:?}", pilot.report().maintenance.steps);
+    assert!(half(&sim) && sim.pool_starts == 2, "{} L", sim.pool);
+    s.maintenance.leave();
+    assert!(wait(&mut sim, &mut pilot, &s, 6000.0, |_, r| r.job.is_none()), "{:?}", pilot.report().maintenance.steps);
+    assert_eq!((sim.pool, sim.pool_starts, sim.fill_worn_s), (POOL_MAX, 3, 0.0));
+    assert_eq!(sim.bays, [1, 1, 1, 0, 0, 0, 0, 0, 0]);
+}
+
+fn halved(report: &MaintenanceReport) -> bool {
+    report.steps.iter().any(|step| step.label.french().contains("à moitié vide") && step.state == StepState::Done)
+}
+
+/// Sans cette option, la piscine reste pleine. Cochée ou décochée en pleine maintenance, le pilote suit.
+#[test]
+fn la_piscine_ne_se_vide_qu_a_la_demande() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.maintenance.lift_fuel = true;
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |_, r| r.ready), "{:?}", pilot.report().maintenance.steps);
+    run(&mut sim, &mut pilot, &s, 120.0, 0.5, |sim, _| assert!(sim.pool_pump.is_none()));
+    assert_eq!((sim.pool, sim.pool_starts), (POOL_MAX, 0));
+    s.maintenance.half_pool = true;
+    assert!(wait(&mut sim, &mut pilot, &s, 60.0, |sim, _| sim.pool < 140_000.0));
+    s.maintenance.half_pool = false;
+    run(&mut sim, &mut pilot, &s, 5.0, 0.5, |_, _| {});
+    let left = sim.pool;
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |sim, _| assert!(sim.pool_pump.is_none()));
+    assert_eq!(sim.pool, left);
+}
+
+/// La vidange non plus ne reste pas en marche sans le pilote : élément sur OFF, pilote fermé (il reprend après une mise
+/// à jour), sommeil du joueur. Remise en service avant la fin : la pompe repart dans l'autre sens.
+#[test]
+fn la_vidange_de_la_piscine_ne_tourne_pas_sans_le_pilote() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.maintenance.half_pool = true;
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    let draining = |sim: &Sim, _: &MaintenanceReport| sim.pool_pump == Some(false) && sim.pool < POOL_MAX;
+    assert!(wait(&mut sim, &mut pilot, &s, 1500.0, draining), "{:?}", pilot.report().maintenance.steps);
+    let (mut pilot, mut s) = relaunched(&mut pilot, &mut sim, &s);
+    assert!(sim.pool_pump.is_none());
+    assert!(wait(&mut sim, &mut pilot, &s, 60.0, draining));
+    s.modes.set(Subsystem::Primary, Mode::Manual);
+    run(&mut sim, &mut pilot, &s, 5.0, 0.5, |_, _| {});
+    assert!(sim.pool_pump.is_none());
+    s.modes.set(Subsystem::Primary, Mode::Auto);
+    assert!(wait(&mut sim, &mut pilot, &s, 60.0, draining));
+    run_at_speed(&mut sim, &mut pilot, &s, 5.0, 0.04, 20.0, |_| {});
+    run_at_speed(&mut sim, &mut pilot, &s, 60.0, 0.04, 20.0, |sim| assert!(sim.pool_pump.is_none()));
+    assert_eq!(sim.fill_worn_s, 0.0);
+    // Il en reste assez pour recommencer.
+    sim.pool = POOL_MAX;
+    run_at_speed(&mut sim, &mut pilot, &s, 60.0, 0.2, 1.0, |_| {});
+    assert_eq!(sim.pool_pump, Some(false));
+    s.maintenance.leave();
+    assert!(wait(&mut sim, &mut pilot, &s, 60.0, |sim, _| sim.pool_pump == Some(true)));
+    assert!(wait(&mut sim, &mut pilot, &s, 600.0, |_, r| pool_done(r)), "{:?}", pilot.report().maintenance.steps);
+    assert!(sim.pool == POOL_MAX && sim.pool_pump.is_none());
+}
+
+/// Le jeu ne donne pas le niveau de la piscine : le pilote compte l'eau rendue à la réserve, et reconnaît une piscine
+/// déjà vide. Une porte ouverte bloque la pompe : il le dit.
+#[test]
+fn la_vidange_se_passe_du_niveau_de_la_piscine() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    sim.pool_hidden = true;
+    s.maintenance.half_pool = true;
+    sim.pool_gate_open = true;
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |_, r| asks(r, "les portes de la piscine")), "{:?}", pilot.report().maintenance.steps);
+    sim.pool_gate_open = false;
+    assert!(wait(&mut sim, &mut pilot, &s, 400.0, |_, r| halved(r)), "{:?}", pilot.report().maintenance.steps);
+    assert!((0.40 * POOL_MAX..0.46 * POOL_MAX).contains(&sim.pool), "{} L", sim.pool);
+    // Le niveau revient, et le jeu a rempli la piscine entre-temps : c'est lui qui compte.
+    (sim.pool_hidden, sim.pool) = (false, POOL_MAX);
+    assert!(wait(&mut sim, &mut pilot, &s, 60.0, |sim, _| sim.pool_pump == Some(false)));
+    assert!(wait(&mut sim, &mut pilot, &s, 400.0, |_, r| halved(r)), "{:?}", pilot.report().maintenance.steps);
+    assert!((0.40 * POOL_MAX..0.46 * POOL_MAX).contains(&sim.pool), "{} L", sim.pool);
+
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    sim.pool_hidden = true;
+    empty_pool(&mut sim);
+    s.maintenance.half_pool = true;
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |_, r| halved(r)), "{:?}", pilot.report().maintenance.steps);
+    assert_eq!((sim.pool, sim.pool_starts, sim.fill_worn_s), (0.0, 1, 0.0));
+}

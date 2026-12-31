@@ -16,8 +16,8 @@
 //! Au retour, il remet l'eau avant de relancer les pompes : la réserve du cœur (CST) depuis le réservoir
 //! extérieur, le cœur depuis cette réserve, et en même temps le condenseur par son appoint. Il rend alors la
 //! main aux automatismes, qui remplissent les GV et remettent le bore, et finit de remplir la réserve.
-//! Pendant ce temps, il remplit aussi la piscine du cœur depuis sa propre réserve : le joueur l'a vidée pour ouvrir
-//! les trappes du combustible.
+//! Pendant ce temps, il remplit aussi la piscine du cœur depuis sa propre réserve : elle a été vidée pour ouvrir les
+//! trappes du combustible, par le joueur ou par le pilote (réglage `half_pool`, pour changer une cellule).
 //!
 //! Chaque pompe ne démarre qu'une fois assez d'eau dans la cuve où elle puise ([`can_draw`]) : la pompe de
 //! charge vide le CST quatre fois plus vite qu'il ne se remplit, et lancée trop tôt elle s'arrêtait et
@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use super::condition::{ConditionTracker, Grade, ServiceRow};
 use super::outbox::ValveAction;
-use super::plant::{BANKS, FUEL_BAYS, LOOP_STEAM_BAR, LOOPS, Plant, PoolPump};
+use super::plant::{BANKS, FUEL_BAYS, LOOP_STEAM_BAR, LOOPS, POOL_CAPACITY, Plant, PoolPump};
 use super::settings::{MaintenanceTarget, Mode, Settings, Subsystem};
 use super::{CoreProgram, Ctx, DriftWatch, Level, SLEEP_SPEED, condenser, grid, primary, reactor, secondary, turbine};
 use crate::lang::{Joined, Text, text};
@@ -104,6 +104,10 @@ const POOL_STORE_LOW: f64 = 10_000.0;
 const POOL_START_S: f64 = 60.0;
 /// Après le réveil du joueur, l'heure du jeu avance encore très vite un instant (s de jeu) : la pompe attend.
 const POOL_AWAKE_S: f64 = 5.0;
+/// Le jeu n'ouvre une trappe du combustible que piscine à « environ 50 % » (son protocole) : au-dessus, le pilote la
+/// vide, et s'arrête un peu plus bas. Son niveau est lu avec quelques secondes de retard.
+const POOL_HALF: f64 = 50.0;
+const POOL_HALF_STOP: f64 = 45.0;
 /// Condenseur sous ce niveau (%) : il est rempli avant de relancer les pompes des GV, qui y prennent leur eau.
 const CONDENSER_LOW: f64 = 20.0;
 /// Durée (min de jeu) pendant laquelle le combustible chauffe encore une fois éteint, en difficulté normale
@@ -203,6 +207,11 @@ pub struct Changes {
     /// Pompe de la piscine lancée par le pilote, et piscine remplie (ou laissée au joueur).
     pub filling_pool: bool,
     pub pool_done: bool,
+    /// Pompe de la piscine lancée par le pilote pour la vider à moitié. Si le jeu ne donne pas son niveau : volume (L)
+    /// de sa réserve au début, et vidange finie.
+    pub draining_pool: bool,
+    pub pool_from: Option<f64>,
+    pub pool_low: bool,
 }
 
 fn note<T: PartialEq>(list: &mut Vec<T>, item: T) {
@@ -506,7 +515,7 @@ impl Maintenance {
         if changes.draining_condenser && ctx.settings.modes.get(Subsystem::Condenser) == Mode::Auto {
             valve(ctx, Subsystem::Condenser, condenser::PURGE_VALVE, ValveAction::Close);
         }
-        if changes.filling_pool && ctx.settings.modes.get(Subsystem::Primary) == Mode::Auto {
+        if (changes.filling_pool || changes.draining_pool) && ctx.settings.modes.get(Subsystem::Primary) == Mode::Auto {
             ctx.out.forget_key(POOL_PUMP);
             stop_pool(ctx, false);
         }
@@ -822,6 +831,12 @@ impl Maintenance {
         });
 
         // 3. Options du joueur, que le jeu n'exige pas.
+        if options.half_pool {
+            self.halve_pool(run, &mut job.changes);
+        } else {
+            stop_draining(run.ctx, &mut job.changes);
+            (job.changes.pool_from, job.changes.pool_low) = (None, false);
+        }
         if options.depressurize {
             self.depressurize(run, job);
         }
@@ -1122,7 +1137,9 @@ impl Maintenance {
         let p = run.ctx.plant;
         let (Some(store), Some(pump)) = (p.service.pool_store, p.service.pool_pump) else { return true };
         let clock = run.ctx.clock;
+        (changes.pool_from, changes.pool_low) = (None, false);
         if run.ctx.settings.modes.get(Subsystem::Primary) == Mode::Manual {
+            stop_draining(run.ctx, changes);
             // Rendue au joueur en plein remplissage : la pompe lancée par le pilote ne tourne pas sans lui.
             if std::mem::take(&mut changes.filling_pool) {
                 stop_pool(run.ctx, pool_off(p));
@@ -1131,33 +1148,18 @@ impl Maintenance {
         }
         let asked = matches!(pump, PoolPump::Filling { .. });
         let running = pump == PoolPump::Filling { running: true };
-        let moved = self.pool_mark.is_none_or(|(mark, _)| (store - mark).abs() >= POOL_STEP);
-        if moved || !running {
-            self.pool_mark = Some((store, p.time_stamp));
-        }
-        let minute_over = self.pool_mark.and_then(|(_, at)| at).zip(p.time_stamp).is_none_or(|(at, now)| now > at);
-        changes.pool_done |= self.pool_still.check(running && !moved, clock, POOL_FULL_S) && minute_over && store > SOURCE_EMPTY;
+        changes.pool_done |= self.pool_over(p, store, running, clock) && store > SOURCE_EMPTY;
         let stuck = self.pool_dead.check(asked && !running, clock, POOL_START_S);
-        // Le sommeil fait passer des heures en un instant : la piscine serait pleine, et sa pompe usée à vide, avant
-        // que le pilote ait pu la couper.
-        if p.sim_speed.is_some_and(|speed| speed >= SLEEP_SPEED) {
-            self.pool_slept = Some(clock);
-        }
-        let asleep = self.pool_slept.is_some_and(|at| clock - at < POOL_AWAKE_S);
+        let asleep = self.pool_asleep(p, clock);
 
-        // Le jeu arrête cette pompe dès qu'une trappe ou une porte de la piscine est ouverte ; il ne donne que les
-        // trappes.
         let open = super::cells::numbers((0..FUEL_BAYS).filter(|&i| p.service.bays[i].hatch_open == Some(true)));
-        let hatches = p.service.bays.iter().any(|bay| bay.hatch_open == Some(true));
+        let hatches = hatch_open(p);
         let gesture = if hatches {
             Some(text!("referme la trappe du combustible : emplacement {}", open))
         } else if !can_draw(Some(store), POOL_STORE_LOW, asked) {
             Some(text!("la réserve de la piscine est presque vide ({store:.0} L) : remplis-la depuis la salle de traitement chimique"))
         } else if stuck {
-            Some(text!(
-                "sa pompe est allumée mais ne tourne pas : ferme toutes les trappes et les portes de la piscine, puis vérifie que la \
-                 pompe a du courant et qu'elle n'est ni en travaux ni en panne"
-            ))
+            Some(pool_pump_blocked())
         } else {
             None
         };
@@ -1165,16 +1167,20 @@ impl Maintenance {
         // Laissée en marche, une pompe bloquée part d'elle-même une fois tout refermé.
         let wanted = !changes.pool_done && !asleep && (gesture.is_none() || stuck && !hatches);
         if wanted {
-            changes.filling_pool = true;
+            // En pleine vidange, la pompe repart dans l'autre sens.
+            (changes.filling_pool, changes.draining_pool) = (true, false);
         } else if pool_off(p) {
             changes.filling_pool = false;
         }
         let poured = (*self.pool_start.get_or_insert(store) - store).max(0.0);
         // Rien d'autre ne lui prend son eau : elle n'attend pas les étapes précédentes.
         let blocked = std::mem::replace(&mut run.blocked, false);
-        run.aside(text!("Piscine du cœur remplie"), Subsystem::Primary, changes.pool_done && !changes.filling_pool, |ctx| {
+        let over = |changes: &Changes| changes.pool_done && !changes.filling_pool && !changes.draining_pool;
+        run.aside(text!("Piscine du cœur remplie"), Subsystem::Primary, over(changes), |ctx| {
             if wanted {
                 ctx.out.state(Subsystem::Primary, POOL_PUMP, "LOAD", Some(asked), clock);
+            } else if changes.draining_pool {
+                stop_draining(ctx, changes);
             } else {
                 stop_pool(ctx, pool_off(p));
             }
@@ -1187,7 +1193,71 @@ impl Maintenance {
             }
         });
         run.blocked = blocked;
-        changes.pool_done && !changes.filling_pool
+        over(changes)
+    }
+
+    /// La pompe de la piscine tourne, mais la réserve ne bouge plus : la piscine est pleine, ou vide.
+    fn pool_over(&mut self, p: &Plant, store: f64, running: bool, clock: f64) -> bool {
+        let moved = self.pool_mark.is_none_or(|(mark, _)| (store - mark).abs() >= POOL_STEP);
+        if moved || !running {
+            self.pool_mark = Some((store, p.time_stamp));
+        }
+        let minute_over = self.pool_mark.and_then(|(_, at)| at).zip(p.time_stamp).is_none_or(|(at, now)| now > at);
+        self.pool_still.check(running && !moved, clock, POOL_FULL_S) && minute_over
+    }
+
+    /// Le sommeil fait passer des heures en un instant : la piscine serait pleine ou vide, et sa pompe usée à sec, avant
+    /// que le pilote ait pu la couper.
+    fn pool_asleep(&mut self, p: &Plant, clock: f64) -> bool {
+        if p.sim_speed.is_some_and(|speed| speed >= SLEEP_SPEED) {
+            self.pool_slept = Some(clock);
+        }
+        self.pool_slept.is_some_and(|at| clock - at < POOL_AWAKE_S)
+    }
+
+    /// Vide la piscine du cœur à moitié dans sa réserve, à la demande du joueur : le jeu n'ouvre pas les trappes du
+    /// combustible sinon. Remontée entre-temps (le jeu la remplit en réparant le cœur), elle est vidée de nouveau.
+    fn halve_pool(&mut self, run: &mut Run, changes: &mut Changes) {
+        let p = run.ctx.plant;
+        let (Some(store), Some(pump)) = (p.service.pool_store, p.service.pool_pump) else { return };
+        let clock = run.ctx.clock;
+        if run.ctx.settings.modes.get(Subsystem::Primary) == Mode::Manual {
+            stop_draining(run.ctx, changes);
+        }
+        let asked = matches!(pump, PoolPump::Emptying { .. });
+        let running = pump == PoolPump::Emptying { running: true };
+        let level = p.pool_level();
+        let taken = store - *changes.pool_from.get_or_insert(store);
+        // Sa réserve ne monte plus : elle est vide. Sans son niveau, elle est supposée pleine au départ.
+        let halved = level.is_none() && taken >= (100.0 - POOL_HALF_STOP) / 100.0 * POOL_CAPACITY;
+        changes.pool_low |= self.pool_over(p, store, running, clock) || halved;
+        let limit = if changes.draining_pool { POOL_HALF_STOP } else { POOL_HALF };
+        // Trappe ouverte : le niveau convenait, et la pompe ne tourne plus.
+        let low = hatch_open(p) || level.map_or(changes.pool_low, |x| x <= limit);
+        // Le joueur la remplit : il sait ce qu'il fait.
+        let filled = matches!(pump, PoolPump::Filling { .. }) && !changes.filling_pool;
+        let stuck = self.pool_dead.check(asked && !running, clock, POOL_START_S);
+        let asleep = self.pool_asleep(p, clock);
+        // Rien d'autre ne lui prend son eau, et sa trappe est longue à attendre : elle se vide pendant que le reste s'arrête.
+        let blocked = std::mem::replace(&mut run.blocked, false);
+        run.aside(text!("Piscine du cœur à moitié vide"), Subsystem::Primary, low && !changes.draining_pool, |ctx| {
+            if low || asleep || filled {
+                stop_draining(ctx, changes);
+            } else {
+                changes.draining_pool = true;
+                ctx.out.state(Subsystem::Primary, POOL_PUMP, "REMOVE", Some(asked), clock);
+            }
+            if stuck && !low {
+                StepState::Player(pool_pump_blocked())
+            } else if asleep {
+                StepState::Doing(text!("attend que tu te réveilles : pendant ton sommeil, sa pompe la viderait d'un coup et tournerait à vide"))
+            } else if let Some(level) = level {
+                StepState::Doing(text!("niveau {}, il faut {:.0} % au plus", super::show(Some(level), 0, "%"), POOL_HALF))
+            } else {
+                StepState::Doing(text!("{:.0} L rendus à sa réserve", taken.max(0.0)))
+            }
+        });
+        run.blocked = blocked;
     }
 
     /// Remplit la réserve d'eau du cœur (CST) depuis le réservoir extérieur, pendant que le reste avance. Si elle
@@ -1522,6 +1592,26 @@ fn stop_pool(ctx: &mut Ctx, off: bool) -> bool {
     let clock = ctx.clock;
     ctx.out.state(Subsystem::Primary, POOL_PUMP, "OFF", Some(off), clock);
     off
+}
+
+/// Arrête la vidange de la piscine si le pilote l'a lancée.
+fn stop_draining(ctx: &mut Ctx, changes: &mut Changes) {
+    if changes.draining_pool {
+        let emptying = matches!(ctx.plant.service.pool_pump, Some(PoolPump::Emptying { .. }));
+        changes.draining_pool = !stop_pool(ctx, !emptying);
+    }
+}
+
+/// Le jeu arrête la pompe de la piscine dès qu'une trappe ou une porte est ouverte ; il ne donne que les trappes.
+fn hatch_open(p: &Plant) -> bool {
+    p.service.bays.iter().any(|bay| bay.hatch_open == Some(true))
+}
+
+fn pool_pump_blocked() -> Text {
+    text!(
+        "sa pompe est allumée mais ne tourne pas : ferme toutes les trappes et les portes de la piscine, puis vérifie que la \
+         pompe a du courant et qu'elle n'est ni en travaux ni en panne"
+    )
 }
 
 /// Mène l'eau de la pompe interne au CST, et à lui seul. Vrai une fois les vannes en place.

@@ -739,6 +739,8 @@ pub struct Sim {
     pub pool_pump: Option<bool>,
     pub pool_starts: u32,
     pub pool_gate_open: bool,
+    /// Le tableau des vannes ne donne pas la piscine (autre version du jeu).
+    pub pool_hidden: bool,
     pub hatch_open: [bool; FUEL_BAYS],
     pool_dry_s: f64,
     /// Temps (s) passé avec une pompe de circulation qui tourne à sec, cœur ou condenseur vide.
@@ -973,6 +975,7 @@ impl Sim {
             pool_pump: None,
             pool_starts: 0,
             pool_gate_open: false,
+            pool_hidden: false,
             hatch_open: [false; FUEL_BAYS],
             pool_dry_s: 0.0,
             dry_running_s: 0.0,
@@ -2176,6 +2179,11 @@ impl Sim {
         vessels.insert("Condenseur".into(), vessel(self.cond_volume, CONDENSER_CAPACITY));
         vessels.insert("Réservoir de rétention du condenseur".into(), vessel(self.retention, RETENTION_CAPACITY));
         vessels.insert("PRÉSSURISEUR".into(), vessel(720.0, 1200.0));
+        vessels.insert(" RÉSERVOIR DU CIRCUIT PRIMAIRE".into(), vessel(self.store_water, STORE_MAX));
+        if !self.pool_hidden {
+            vessels.insert("PISCINE".into(), vessel(self.pool, POOL_MAX));
+        }
+        vessels.insert("RÉSERVOIR DE LA PISCINE".into(), vessel(self.pool_store, POOL_STORE_WATER));
         json!({ "pipes": {}, "pumps": pumps, "valves": valves, "vessels": vessels }).to_string()
     }
 
