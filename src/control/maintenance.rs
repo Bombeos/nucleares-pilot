@@ -19,6 +19,11 @@
 //! Pendant ce temps, il remplit aussi la piscine du cœur depuis sa propre réserve : elle a été vidée pour ouvrir les
 //! trappes du combustible, par le joueur ou par le pilote (réglage `half_pool`, pour changer une cellule).
 //!
+//! Dans le jeu, une cellule descendue réagit dès que ses barres sont sorties, même en mode SHUTDOWN et pompes
+//! arrêtées. Les barres ne remontent donc pour être changées (réglage `lift_rods`) qu'une fois toutes les cellules
+//! hors du cœur, et au retour aucune ne redescend avant que toutes les barres soient lues enfoncées. Une fois en
+//! haut, le pilote ne leur envoie plus rien : leur moteur en marche s'abîme si la grue y travaille.
+//!
 //! Chaque pompe ne démarre qu'une fois assez d'eau dans la cuve où elle puise ([`can_draw`]) : la pompe de
 //! charge vide le CST quatre fois plus vite qu'il ne se remplit, et lancée trop tôt elle s'arrêtait et
 //! repartait sans cesse. À sec, ou vers une cuve pleine, le jeu use la pompe. L'appoint du condenseur et la
@@ -32,8 +37,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::condition::{ConditionTracker, Grade, ServiceRow};
-use super::outbox::ValveAction;
-use super::plant::{BANKS, FUEL_BAYS, LOOP_STEAM_BAR, LOOPS, POOL_CAPACITY, Plant, PoolPump};
+use super::outbox::{RETRY_S, ValveAction};
+use super::plant::{BANKS, FUEL_BAYS, FuelBay, LOOP_STEAM_BAR, LOOPS, POOL_CAPACITY, Plant, PoolPump};
 use super::settings::{MaintenanceTarget, Mode, Settings, Subsystem};
 use super::{CoreProgram, Ctx, DriftWatch, Level, SLEEP_SPEED, condenser, grid, primary, reactor, secondary, turbine};
 use crate::lang::{Joined, Text, text};
@@ -42,8 +47,19 @@ use crate::pid::ramp;
 /// Température du cœur sous laquelle le jeu accepte les réparations en difficulté avancée
 /// (GAME_DIFFICULTY à 2 ou plus) ; sinon, celle du cœur froid.
 const COLD_CORE_ADVANCED: f64 = 130.0;
-/// Barres enfoncées à fond, à la précision de la mesure (% d'extraction).
+/// Barres enfoncées à fond, à la précision de la mesure (% d'extraction), et sorties à fond : sans la grue, le jeu
+/// refuse d'enlever une barre qui n'est pas tout en haut.
 const RODS_IN: f64 = 1.0;
+const RODS_OUT: f64 = 99.9;
+/// Une cellule en route entre le cœur et le haut est lue « vide » pendant environ 3 s : le cœur n'est sans combustible
+/// qu'au bout de ce temps (s de jeu).
+const BAY_TRAVEL_S: f64 = 15.0;
+/// Barres qui n'avancent pas de ce pas (%) en ce temps (s de jeu) : leur banc n'est pas activé, ou leur moteur ne
+/// marche pas. Dans le jeu, elles vont d'un bout à l'autre en 2 min.
+const RODS_STEP: f64 = 0.5;
+const RODS_STUCK_S: f64 = 20.0;
+/// Après la pose ou le retrait d'une barre (s de jeu), le pilote laisse la grue s'écarter avant de lancer un moteur.
+const RODS_PLACED_S: f64 = 20.0;
 /// Une vanne réglable ou une consigne sous cette ouverture est fermée (%).
 const SHUT: f64 = 1.0;
 /// Une pompe sous cette vitesse est arrêtée (%).
@@ -136,6 +152,10 @@ pub fn core_outlet_valve(i: usize) -> String {
 fn bay_var(i: usize) -> String {
     format!("CORE_BAY_{}_FUEL_LOADING", i + 1)
 }
+/// Commande du seul banc `i` : les autres, où la grue travaille peut-être, ne reçoivent rien.
+fn rods_var(p: &Plant, i: usize) -> String {
+    if p.rod_banks[i].known { format!("ROD_BANK_POS_{i}_ORDERED") } else { reactor::RODS_VAR.to_string() }
+}
 const CORE_MODE: &str = "CORE_OPERATION_MODE";
 /// Pompe de charge du circuit primaire, malgré son nom : elle remplit la cuve du cœur depuis le CST.
 const CORE_FILL: &str = "FREIGHT_PUMP_FEEDWATER_SWITCH";
@@ -191,6 +211,8 @@ pub struct Changes {
     pub sg_pumps: Vec<usize>,
     pub banks: Vec<usize>,
     pub fuel_bays: Vec<usize>,
+    /// Barres remontées à fond pour être changées : elles sont au joueur jusqu'à la remise en service.
+    pub rods_lifted: bool,
     /// Évents et vidanges dont le circuit a été vidé : refermés, ils ne rouvrent pas.
     pub emptied: Vec<String>,
     /// Remplissage du cœur ou du condenseur commencé par le pilote : il doit arrêter la pompe.
@@ -271,6 +293,8 @@ pub struct MaintenanceReport {
     pub steps: Vec<Step>,
     /// Tout ce que le jeu exige est fait : le joueur peut réparer.
     pub ready: bool,
+    /// Le joueur veut changer les barres, et elles ne sont pas encore en haut : la grue abîmerait leur moteur.
+    pub rods_awaited: bool,
     /// État de chaque composant (voir [`super::condition`]).
     pub rows: Vec<ServiceRow>,
     /// Le rapport du jeu ne montre que ce qui se répare : filtre « seulement les dangers » de la tablette.
@@ -293,9 +317,36 @@ pub fn cold_limit(p: &Plant) -> f64 {
     if p.difficulty.is_some_and(|d| d >= 2.0) { limit.max(COLD_CORE_ADVANCED) } else { limit }
 }
 
-/// Barres au fond, combustible éteint et refroidi.
+/// Extraction (%) des barres de l'emplacement `i` ; `None` : il n'en a pas, ou elle n'est pas lue.
+fn rods_at(p: &Plant, i: usize) -> Option<f64> {
+    if p.rod_banks[i].known { p.rod_banks[i].position } else { p.rods_extraction }
+}
+
+/// Bancs dont les barres ne sont pas à fond : sorties (`out`) ou enfoncées.
+fn rods_late(p: &Plant, out: bool) -> Vec<usize> {
+    let late = |x: f64| if out { x < RODS_OUT } else { x > RODS_IN };
+    (0..FUEL_BAYS).filter(|&i| rods_at(p, i).is_some_and(late)).collect()
+}
+
+/// Une cellule est dans le cœur à l'emplacement `i`, ou le jeu ne le dit pas.
+fn cell_inside(p: &Plant, i: usize) -> bool {
+    p.service.bays[i].state.is_none() || p.service.bays[i].lowered() || p.cell_active(i)
+}
+
+/// Aucune cellule dans le cœur : la position des barres n'y change plus rien.
+fn no_fuel(p: &Plant) -> bool {
+    !(0..FUEL_BAYS).any(|i| cell_inside(p, i))
+}
+
+/// Barres sorties alors qu'il reste du combustible à tenir.
+fn rods_loose(p: &Plant) -> bool {
+    p.rods_extraction.is_some_and(|x| x > RODS_IN) && !no_fuel(p)
+}
+
+/// Barres au fond ou cœur vide, combustible éteint et refroidi.
 fn core_ready(p: &Plant) -> bool {
-    p.rods_extraction.is_some_and(|x| x <= RODS_IN)
+    p.rods_extraction.is_some()
+        && !rods_loose(p)
         && p.service.core_lit != Some(true)
         && p.core_temp.is_some_and(|t| t <= cold_limit(p))
 }
@@ -303,7 +354,7 @@ fn core_ready(p: &Plant) -> bool {
 /// Ce qui manque pour que le jeu accepte de réparer ce qui demande un cœur à l'arrêt.
 pub(super) fn core_missing(p: &Plant) -> Option<Text> {
     let limit = cold_limit(p);
-    if p.service.core_lit == Some(true) || p.rods_extraction.is_some_and(|x| x > RODS_IN) {
+    if p.service.core_lit == Some(true) || rods_loose(p) {
         Some(text!("mets le cœur à l'arrêt"))
     } else if let Some(temp) = p.core_temp.filter(|t| *t > limit) {
         Some(text!("cœur à {temp:.0} °C, il faut {limit:.0} °C au plus"))
@@ -438,6 +489,19 @@ pub struct Maintenance {
     stuck: [DriftWatch; LOOPS],
     /// Vannes de dépressurisation ouvertes.
     venting: bool,
+    /// Chaque emplacement de combustible tel qu'il est lu, depuis quand aucun n'a changé, et ceux dont la cellule vient
+    /// de quitter le cœur.
+    bays: [FuelBay; FUEL_BAYS],
+    bays_still: DriftWatch,
+    rising: [bool; FUEL_BAYS],
+    /// Barres envoyées d'ici à fond : ce qui leur reste à parcourir (%) la dernière fois qu'elles ont avancé, depuis
+    /// quand elles n'avancent plus, et depuis quand elles ont un ordre.
+    rods_left: Option<f64>,
+    rods_still: DriftWatch,
+    rods_retry: DriftWatch,
+    /// Nombre de barres dans le cœur, et depuis quand il n'a pas changé.
+    rods_count: Option<f64>,
+    rods_placed: DriftWatch,
     /// Horloge du jeu (min) la dernière fois que le cœur a été vu allumé ; au lancement, l'heure du lancement.
     last_lit: Option<f64>,
     /// Dernier volume (L) qui a bougé pendant le remplissage du CST (le sien, ou celui du réservoir extérieur s'il
@@ -601,6 +665,17 @@ impl Maintenance {
         if self.notice.as_ref().is_some_and(|(_, until)| ctx.clock > *until) {
             self.notice = None;
         }
+        if self.rods_count != p.rods_installed {
+            self.rods_count = p.rods_installed;
+            self.rods_placed.reset();
+        }
+        self.rods_placed.check(true, ctx.clock, RODS_PLACED_S);
+        let before = std::mem::replace(&mut self.bays, p.service.bays);
+        for (i, (old, new)) in before.iter().zip(&p.service.bays).enumerate().filter(|(_, (old, new))| old.state != new.state) {
+            self.rising[i] = old.lowered() && new.empty();
+            self.bays_still.reset();
+        }
+        self.bays_still.check(true, ctx.clock, BAY_TRAVEL_S);
         let mut steps = Vec::new();
         if let Some(mut job) = self.job.take() {
             let mut run = Run { ctx, steps: Vec::new(), blocked: false, skip_off: job.stage == Stage::Restoring };
@@ -620,6 +695,8 @@ impl Maintenance {
         }
         let ready = self.job.as_ref().is_some_and(|j| j.stage == Stage::Securing)
             && steps.iter().all(|s| s.aside || s.state == StepState::Done);
+        let rods_awaited = ctx.settings.maintenance.lift_rods
+            && self.job.as_ref().is_some_and(|j| j.stops_plant() && j.stage == Stage::Securing && !j.changes.rods_lifted);
         let idle_minutes = self.last_energy.zip(p.time_stamp).map(|(last, now)| now - last);
         if self.job.as_ref().is_some_and(|j| j.target == MaintenanceTarget::Plant)
             && p.difficulty.is_none_or(|d| d >= 1.0)
@@ -645,6 +722,7 @@ impl Maintenance {
         self.report = MaintenanceReport {
             steps,
             ready,
+            rods_awaited,
             rows,
             filtered: p.valves.wear.as_ref().is_some_and(|w| w.filtered),
             reading: self.conditions.reading(),
@@ -674,6 +752,68 @@ impl Maintenance {
             return StepState::Player(text!("mets l'interrupteur de la pompe primaire {} sur marche", i + 1));
         }
         StepState::Doing(text!("pompe {} à {:.0} %", i + 1, self.pump_sp[i].unwrap_or(0.0)))
+    }
+
+    /// Envoie à fond, vers le haut (`out`) ou dans le cœur, les bancs qui n'y sont pas encore : étape à afficher.
+    fn move_rods(&mut self, ctx: &mut Ctx, out: bool, late: &[usize]) -> StepState {
+        let p = ctx.plant;
+        let clock = ctx.clock;
+        let scale = ctx.settings.commands.rods_100_is_inserted;
+        let target = if out { 100.0 } else { 0.0 };
+        let gap = |i: usize| rods_at(p, i).map_or(0.0, |x| (target - x).abs());
+        let furthest = late.iter().copied().map(gap).fold(0.0, f64::max);
+        let position = reactor::pos_text((target - furthest).abs(), scale);
+        if self.rods_placed.elapsed(clock) < RODS_PLACED_S {
+            self.rods_left = None;
+            return StepState::Doing(position);
+        }
+        let left = late.iter().copied().map(gap).sum::<f64>();
+        if self.rods_left.is_none_or(|mark| (mark - left).abs() >= RODS_STEP) {
+            self.rods_left = Some(left);
+            self.rods_still.reset();
+        }
+        let stuck = self.rods_still.check(true, clock, RODS_STUCK_S);
+        // Le jeu ignore l'ordre donné à un banc que le joueur n'a pas activé : il est redonné jusqu'à ce qu'il soit pris.
+        let again = self.rods_retry.check(true, clock, RETRY_S);
+        if again {
+            self.rods_retry.reset();
+        }
+        for &i in late {
+            let taken = p.rod_banks[i].ordered.is_some_and(|x| (x - target).abs() < RODS_STEP);
+            let var = rods_var(p, i);
+            if again && !taken {
+                ctx.out.forget_key(&var);
+            }
+            ctx.out.number(Subsystem::Rods, &var, Plant::extraction_to_game(target, scale), 0.1, clock);
+        }
+        if stuck {
+            return StepState::Player(text!(
+                "les barres ne bougent plus (emplacement {}) : active leur banc sur le panneau des barres, ou vérifie leur pompe \
+                 hydraulique et son courant",
+                super::cells::numbers(late.iter().copied())
+            ));
+        }
+        StepState::Doing(position)
+    }
+
+    /// Un emplacement lu vide l'est vraiment : sa cellule n'est pas en route.
+    fn bays_settled(&self, clock: f64) -> bool {
+        self.bays_still.elapsed(clock) >= BAY_TRAVEL_S
+    }
+
+    /// Barres remontées à fond pour que le joueur les change, une seule fois : ensuite, il en fait ce qu'il veut.
+    fn lift_rods(&mut self, run: &mut Run, changes: &mut Changes) {
+        let p = run.ctx.plant;
+        let late = rods_late(p, true);
+        let unfueled = no_fuel(p) && p.service.core_lit != Some(true) && self.bays_settled(run.ctx.clock);
+        changes.rods_lifted |= unfueled && late.is_empty();
+        run.aside(text!("Barres de contrôle remontées à fond"), Subsystem::Rods, changes.rods_lifted, |ctx| {
+            if unfueled {
+                self.move_rods(ctx, true, &late)
+            } else {
+                StepState::Doing(text!("attend que tout le combustible soit hors du cœur"))
+            }
+        });
     }
 
     fn pump_restarted(&self, ctx: &Ctx, i: usize) -> bool {
@@ -730,7 +870,12 @@ impl Maintenance {
             }
             job.stage = Stage::Securing;
         }
-        if p.rods_extraction.is_some_and(|x| x > RODS_IN) || p.service.core_lit == Some(true) {
+        if rods_loose(p) || p.service.core_lit == Some(true) {
+            // Les pompes sont arrêtées : ces barres rentrent sans attendre le joueur.
+            let loose: Vec<usize> = rods_late(p, false).into_iter().filter(|&i| cell_inside(p, i)).collect();
+            if !loose.is_empty() && s.modes.get(Subsystem::Rods) != Mode::Manual {
+                self.move_rods(run.ctx, false, &loose);
+            }
             run.ctx.alert(
                 Level::Critical,
                 Subsystem::Rods,
@@ -840,16 +985,23 @@ impl Maintenance {
         if options.depressurize {
             self.depressurize(run, job);
         }
-        if options.lift_fuel {
+        if options.lift_fuel || options.lift_rods {
             let lowered: Vec<usize> = (0..FUEL_BAYS).filter(|&i| p.service.bays[i].lowered()).collect();
-            run.step(text!("Combustible remonté"), Subsystem::Rods, lowered.is_empty(), |ctx| {
+            let settled = self.bays_settled(run.ctx.clock);
+            let rising = self.rising.iter().filter(|&&rising| rising && !settled).count();
+            run.step(text!("Combustible remonté"), Subsystem::Rods, lowered.is_empty() && rising == 0, |ctx| {
                 for &i in &lowered {
                     note(&mut job.changes.fuel_bays, i);
                     let clock = ctx.clock;
                     ctx.out.state(Subsystem::Rods, &bay_var(i), "UNLOAD", Some(false), clock);
                 }
-                StepState::Doing(text!("{} emplacement(s) à remonter", lowered.len()))
+                StepState::Doing(text!("{} emplacement(s) à remonter", lowered.len() + rising))
             });
+        }
+        if options.lift_rods {
+            self.lift_rods(run, &mut job.changes);
+        } else {
+            job.changes.rods_lifted = false;
         }
         let mut circuits = Vec::new();
         if options.empty_circuits {
@@ -969,6 +1121,16 @@ impl Maintenance {
         if job.released {
             return self.finish_restart(run, job);
         }
+        // Les barres d'abord, qui que ce soit qui les ait sorties : elles mettent 2 min à rentrer, pendant que l'eau revient.
+        job.changes.rods_lifted = false;
+        let late = rods_late(p, false);
+        let placed = (0..FUEL_BAYS).any(|i| rods_at(p, i).is_some());
+        let rods_in = placed && late.is_empty();
+        if placed || p.rods_extraction.is_some() {
+            run.aside(text!("Barres de contrôle enfoncées à fond"), Subsystem::Rods, rods_in, |ctx| {
+                if placed { self.move_rods(ctx, false, &late) } else { StepState::Player(text!("installe les barres de contrôle")) }
+            });
+        }
         self.reopen_valves(run, job);
         drain_condenser(run, &mut job.changes, if run.blocked { Drain::Finish } else { Drain::Start });
         self.refill_store(run, job);
@@ -1040,7 +1202,8 @@ impl Maintenance {
             in_progress()
         });
         // Un emplacement vidé ou rempli par le joueur entre-temps n'est plus l'affaire du pilote.
-        job.changes.fuel_bays.retain(|&i| p.service.bays[i].raised());
+        let settled = self.bays_settled(clock);
+        job.changes.fuel_bays.retain(|&i| p.service.bays[i].raised() || p.service.bays[i].empty() && !settled);
         let hatches: Vec<Text> = job
             .changes
             .fuel_bays
@@ -1051,6 +1214,8 @@ impl Maintenance {
         let bays = job.changes.fuel_bays.clone();
         // Sans ses barres, une cellule redescendue chaufferait à fond : elle reste en haut.
         let bare: Vec<usize> = bays.iter().copied().filter(|&i| p.rod_banks[i].missing()).collect();
+        // Rien ne descend tant que toutes les barres présentes, et celles de cette cellule, ne sont pas lues à fond.
+        let held = |i: usize| late.is_empty() && rods_at(p, i).is_some_and(|x| x <= RODS_IN);
         // Circuit primaire sur OFF : c'est le joueur qui remet l'eau, et rien ne redescend dans un cœur vide.
         let dry = p.service.core_water.is_some_and(|l| l < CORE_WATER_LOW);
         if !bays.is_empty() {
@@ -1059,7 +1224,8 @@ impl Maintenance {
                     return StepState::Player(text!("remets d'abord l'eau du cœur"));
                 }
                 for &i in &bays {
-                    if ctx.plant.service.bays[i].hatch_open != Some(true) && !bare.contains(&i) {
+                    let bay = &ctx.plant.service.bays[i];
+                    if bay.raised() && bay.hatch_open != Some(true) && held(i) {
                         let clock = ctx.clock;
                         ctx.out.state(Subsystem::Rods, &bay_var(i), "LOAD", Some(false), clock);
                     }
@@ -1069,10 +1235,12 @@ impl Maintenance {
                         "installe les barres de contrôle avant que le combustible redescende : emplacement {}",
                         super::cells::numbers(bare.iter().copied())
                     ))
-                } else if hatches.is_empty() {
-                    in_progress()
-                } else {
+                } else if !hatches.is_empty() {
                     StepState::Player(text!("referme la trappe du combustible : emplacement {}", hatches.joined(", ")))
+                } else if !bays.iter().all(|&i| held(i)) {
+                    StepState::Doing(text!("attend que les barres soient enfoncées à fond"))
+                } else {
+                    in_progress()
                 }
             });
         }
@@ -1094,8 +1262,10 @@ impl Maintenance {
             let states: Vec<StepState> = pumps.iter().map(|&i| self.restart_pump(ctx, i, rate)).collect();
             states.iter().find(|s| matches!(s, StepState::Player(_))).or(states.last()).cloned().unwrap_or(StepState::Done)
         });
-        // Les pompes tournent : les automatismes reprennent la main, il reste les remplissages.
-        job.released = !run.blocked;
+        // Les pompes tournent : les automatismes reprennent la main, il reste les remplissages. Mais pas avec des barres
+        // sorties : celui du cœur y verrait un démarrage en cours, et le continuerait sans que le joueur l'ait demandé.
+        let rods_kept = p.rods_extraction.is_some() && !rods_in && run.ctx.settings.modes.get(Subsystem::Rods) != Mode::Manual;
+        job.released = !run.blocked && !rods_kept;
         false
     }
 

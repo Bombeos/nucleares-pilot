@@ -350,7 +350,7 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
 | 1. Shutdown | The core shuts down and cools with its own procedure (see "Core start-up and shutdown"); **you take the turbines off the grid** once they are unloaded. Nothing else stops until the core is cold. | The turbine unloads while the others take over, then **you open its breaker**. The core stays lit. |
 | 2. Securing | Core in SHUTDOWN mode, then the vacuum and make-up, boron, turbines, SG pumps and circulation stop, with **the primary pumps last**; then the SG valves close, the resistor banks are disconnected, and the **circuits are emptied** (see below). | Admission closed, primary pump slowed down gently (0.5% per second), SG pump stopped, SG isolated from the core and the condenser, remaining steam sent to the condenser, then its turbine and its SG are emptied. |
 | 3. Ready | "Ready, you can repair and replace", even while the circuits finish emptying. The pilot keeps everything stopped. | The same, for this loop only. |
-| 4. **Return to service** | Vents and drains closed, valves put back as they were, **circuits filled**, core in NOMINAL mode, banks reconnected, SG pumps then primary pumps restarted, boron put back. The core stays shut down: you then start it from its page. | The SG fills up, its primary pump restarts gently, then the turbine runs up and you synchronize it. |
+| 4. **Return to service** | Vents and drains closed, valves put back as they were, **circuits filled**, rods checked fully inserted, core in NOMINAL mode, banks reconnected, SG pumps then primary pumps restarted, boron put back. The core stays shut down: you then start it from its page. | The SG fills up, its primary pump restarts gently, then the turbine runs up and you synchronize it. |
 
 - **How long**: on the mock game tuned to the reference game, the whole plant is ready 17 game minutes after full
   power. You can **cancel the maintenance** as long as step 2 has not started.
@@ -376,8 +376,10 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
      as they were. If the external reservoir does not hold enough water, its own pump fills it too;
   3. core filled from the CST **up to about 2300 on the game's core vessel gauge** (110,350 L), to leave room for the boric
      acid, and condenser by its make-up at the same time;
-  4. SG pumps then primary pumps restarted;
-  5. **"You can restart the core"** (about 25 minutes at ×1 speed, 15 if the CST was kept): the automatic controls fill the
+  4. fuel lowered again, if it had been raised: **the rods go down from the start, the pilot checks that they are fully inserted,
+     and no cell goes down before that**;
+  5. SG pumps then primary pumps restarted;
+  6. **"You can restart the core"** (about 25 minutes at ×1 speed, 15 if the CST was kept): the automatic controls fill the
      SGs and put back the boron that left with the core water, and the CST finishes filling.
 
   Meanwhile, it **fills the core pool**, if it was drained to open the hatches. Close all its hatches and gates first: the
@@ -399,16 +401,23 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
   The pilot tells you what to do when it cannot fill a tank itself: CST or external reservoir that does not rise, freight
   pump switched on but not turning, condenser empty while its system is OFF, no boric acid left to put the boron back, a
   hatch left open or the pool reserve almost empty. Closing the pilot stops the filling pumps it had started.
-- **Four other options**, off by default because the game does not require them: lower the pressure of the primary
-  circuit, drain only the steam generators (not needed with the previous option), raise the fuel, drain the core pool to
-  50%. Choose them before step 2, except the last two, which stay available until the return to service. Draining the steam
+- **Five other options**, off by default because the game does not require them: lower the pressure of the primary
+  circuit, drain only the steam generators (not needed with the previous option), raise the fuel, raise the rods to replace
+  them, drain the core pool to 50%. Choose them before step 2, except the last three, which stay available until the return to service. Draining the steam
   generators also works for a single loop, the others are for the whole plant.
 - **Replacing a fuel cell**: tick "Raise the fuel" and **"Drain the core pool to 50%"**. The cell rises even with a full pool,
   but the game only opens its hatch once the pool is half empty. The pilot sends the water back to the reserve of the pool and
   stops the pump a little below 50% (about three and a half minutes at ×1 speed), while the rest shuts down. You then open the
   hatch and replace the cell with the crane. If the game fills the pool while repairing the core, the pilot drains it again.
   Without this option, the pool stays full. If you sleep, the pump waits until you wake up.
-- **Monitoring**: if the core heats up or the rods come out during maintenance, an alert says so. Safety is not suspended.
+- **Replacing the rods**: tick **"Raise the rods to replace them"**. The pilot raises all the fuel first, then the rods all the
+  way up (about 2 minutes at ×1 speed). The order matters: in the game, a cell left in the core lights up again as soon as its
+  rods come out, even in SHUTDOWN mode. You then replace the rods with the crane; the pilot sends them nothing more, because a
+  running rod motor gets damaged if the crane works on it. The new rods stay up: "Return to service" lowers them, checks that
+  they are fully inserted, and only then lowers the fuel. If a bank does not move, the pilot asks you to switch it on at the rod
+  panel and keeps the fuel up.
+- **Monitoring**: if the core heats up during maintenance, an alert says so. If rods come out while their cell is in the core, an
+  alert says so and the pilot pushes them back in (Rods system on AUTO). Safety is not suspended.
 - **Updating the pilot** during maintenance does not interrupt it. If you close the program during maintenance, the page
   recognizes a plant left stopped when you come back and offers to put it back into service.
 

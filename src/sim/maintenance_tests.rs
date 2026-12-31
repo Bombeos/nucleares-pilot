@@ -989,3 +989,243 @@ fn la_vidange_se_passe_du_niveau_de_la_piscine() {
     assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |_, r| halved(r)), "{:?}", pilot.report().maintenance.steps);
     assert_eq!((sim.pool, sim.pool_starts, sim.fill_worn_s), (0.0, 1, 0.0));
 }
+
+/// Aucune cellule n'est dans le cœur, ni en route, sans ses barres enfoncées à fond : elle se rallumerait, pompes
+/// arrêtées.
+fn assert_fuel_held(sim: &Sim) {
+    let rods = sim.banks_pos();
+    for i in 0..FUEL_BAYS {
+        let inside = sim.bays[i] == 1 || sim.bay_moves[i].is_some();
+        assert!(!inside || rods[i].is_some_and(|x| x >= 99.0), "cellule {} dans le cœur, barres à {:?}", i + 1, rods[i]);
+    }
+    assert!(sim.core_temp < 60.0, "cœur à {:.0} °C", sim.core_temp);
+}
+
+fn rods_all_at(sim: &Sim, wanted: f64) -> bool {
+    sim.banks_pos().iter().flatten().all(|x| (x - wanted).abs() < 0.2)
+}
+
+fn critical(pilot: &Pilot) -> Vec<String> {
+    pilot.report().alerts.iter().filter(|a| a.level == Level::Critical).map(|a| a.message.french().to_string()).collect()
+}
+
+fn state_of(report: &MaintenanceReport, label: &str) -> Option<StepState> {
+    report.steps.iter().find(|step| step.label.french() == label).map(|step| step.state.clone())
+}
+
+const RODS_UP: &str = "Barres de contrôle remontées à fond";
+const RODS_DOWN: &str = "Barres de contrôle enfoncées à fond";
+
+/// Centrale en maintenance, combustible puis barres remontés par le pilote.
+fn rods_lifted() -> (Sim, Pilot, Settings) {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.maintenance.empty_circuits = false;
+    s.maintenance.lift_rods = true;
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    let up = |sim: &Sim, r: &MaintenanceReport| {
+        assert_fuel_held(sim);
+        let done = state_of(r, RODS_UP) == Some(StepState::Done);
+        assert!(!r.ready || r.rods_awaited != done, "le joueur sait quand il peut changer les barres");
+        r.ready && done
+    };
+    assert!(wait(&mut sim, &mut pilot, &s, 600.0, up), "{:?}", pilot.report().maintenance.steps);
+    (sim, pilot, s)
+}
+
+/// Demande de l'auteur : pour changer les barres, le combustible sort, les barres remontent à fond ; au retour, elles
+/// descendent, puis seulement les cellules.
+#[test]
+fn les_barres_remontent_pour_etre_changees_et_rentrent_avant_le_combustible() {
+    let (mut sim, mut pilot, mut s) = rods_lifted();
+    run(&mut sim, &mut pilot, &s, 5.0, 0.5, |_, _| {});
+    assert!(rods_all_at(&sim, 0.0), "{:?}", sim.banks_pos());
+    assert_eq!(sim.bays, [2, 2, 2, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(critical(&pilot), Vec::<String>::new());
+    assert_eq!(missing(&pilot.report().maintenance, "Barres de contrôle"), None);
+
+    // La grue y travaille : plus aucun ordre ne part, barres enlevées, puis neuves posées en haut.
+    assert_eq!(run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {}), 0);
+    let old = (sim.more_rods[1].take(), sim.more_rods[2].take());
+    sim.rods_out = true;
+    assert_eq!(run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {}), 0);
+    (sim.more_rods[1], sim.more_rods[2], sim.rods_out) = (old.0, old.1, false);
+    // Une cellule sortie aussi, puis remise : la centrale reste prête.
+    sim.bays[1] = 0;
+    run(&mut sim, &mut pilot, &s, 5.0, 0.5, |_, _| {});
+    assert!(pilot.report().maintenance.ready, "{:?}", pilot.report().maintenance.steps);
+    sim.bays[1] = 2;
+    assert_eq!(run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {}), 0);
+    assert!(rods_all_at(&sim, 0.0));
+    assert_eq!(critical(&pilot), Vec::<String>::new());
+
+    s.maintenance.leave();
+    let back = |sim: &Sim, r: &MaintenanceReport| {
+        assert_fuel_held(sim);
+        r.job.is_none()
+    };
+    assert!(wait(&mut sim, &mut pilot, &s, 900.0, back), "{:?}", pilot.report().maintenance.steps);
+    assert_eq!(sim.bays, [1, 1, 1, 0, 0, 0, 0, 0, 0]);
+    run(&mut sim, &mut pilot, &s, 300.0, 0.5, |sim, _| assert_fuel_held(sim));
+}
+
+/// Barres remontées à la main par le joueur, sans l'option : le pilote les laisse, ne s'en alarme pas (aucune cellule
+/// dans le cœur), et les enfonce avant de redescendre le combustible.
+#[test]
+fn les_barres_sorties_par_le_joueur_rentrent_avant_le_combustible() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.maintenance.empty_circuits = false;
+    s.maintenance.lift_fuel = true;
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 300.0, |sim, r| r.ready && sim.bays[..3] == [2, 2, 2]));
+    assert!(rods_all_at(&sim, 100.0), "sans l'option, le pilote ne touche pas aux barres");
+    sim.post("RODS_ALL_POS_ORDERED", "0").unwrap();
+    run(&mut sim, &mut pilot, &s, 200.0, 0.5, |_, _| {});
+    assert!(rods_all_at(&sim, 0.0), "{:?}", sim.banks_pos());
+    assert_eq!(critical(&pilot), Vec::<String>::new());
+    assert_eq!(missing(&pilot.report().maintenance, "Cœur"), None);
+
+    s.maintenance.leave();
+    // Contrôlées avant : tant qu'elles descendent, le combustible attend, et le pilote le dit.
+    let waits = |sim: &Sim, r: &MaintenanceReport| {
+        assert_fuel_held(sim);
+        matches!(state_of(r, "Combustible redescendu"), Some(StepState::Doing(text)) if text.french().contains("barres"))
+    };
+    assert!(wait(&mut sim, &mut pilot, &s, 60.0, waits), "{:?}", pilot.report().maintenance.steps);
+    assert!(matches!(state_of(&pilot.report().maintenance, RODS_DOWN), Some(StepState::Doing(_))));
+    let back = |sim: &Sim, r: &MaintenanceReport| {
+        assert_fuel_held(sim);
+        r.job.is_none()
+    };
+    assert!(wait(&mut sim, &mut pilot, &s, 900.0, back), "{:?}", pilot.report().maintenance.steps);
+    assert_eq!(sim.bays, [1, 1, 1, 0, 0, 0, 0, 0, 0]);
+}
+
+/// Un banc que le joueur n'a pas activé n'obéit pas : le pilote le lui demande, dans les deux sens, et aucune cellule
+/// ne descend avant.
+#[test]
+fn un_banc_inactif_retient_le_combustible() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.maintenance.empty_circuits = false;
+    s.maintenance.lift_rods = true;
+    sim.bank_active[1] = false;
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    let asked = |sim: &Sim, r: &MaintenanceReport| {
+        assert_fuel_held(sim);
+        asks(r, "active leur banc") && asks(r, "emplacement 2")
+    };
+    assert!(wait(&mut sim, &mut pilot, &s, 600.0, asked), "{:?}", pilot.report().maintenance.steps);
+    assert!(pilot.report().maintenance.ready, "les réparations n'attendent pas les barres");
+    run(&mut sim, &mut pilot, &s, 120.0, 0.5, |_, _| {});
+    sim.bank_active[1] = true;
+    let up = |_: &Sim, r: &MaintenanceReport| state_of(r, RODS_UP) == Some(StepState::Done);
+    assert!(wait(&mut sim, &mut pilot, &s, 300.0, up), "{:?}", pilot.report().maintenance.steps);
+
+    sim.bank_active[1] = false;
+    s.maintenance.leave();
+    assert!(wait(&mut sim, &mut pilot, &s, 600.0, asked), "{:?}", pilot.report().maintenance.steps);
+    run(&mut sim, &mut pilot, &s, 300.0, 0.5, |sim, _| assert_eq!(sim.bays[..3], [2, 2, 2]));
+    sim.bank_active[1] = true;
+    let back = |sim: &Sim, r: &MaintenanceReport| {
+        assert_fuel_held(sim);
+        r.job.is_none()
+    };
+    assert!(wait(&mut sim, &mut pilot, &s, 900.0, back), "{:?}", pilot.report().maintenance.steps);
+    assert_eq!(sim.bays, [1, 1, 1, 0, 0, 0, 0, 0, 0]);
+}
+
+/// Barres posées pendant la remise en service : elles sont en haut, et rentrent avant que leur cellule descende.
+#[test]
+fn des_barres_posees_en_haut_rentrent_avant_leur_cellule() {
+    let (mut sim, mut pilot, mut s) = rods_lifted();
+    let rods = sim.more_rods[1].take();
+    s.maintenance.leave();
+    let asked = |sim: &Sim, r: &MaintenanceReport| {
+        assert_fuel_held(sim);
+        asks(r, "installe les barres") && sim.bays[..3] == [1, 2, 1]
+    };
+    assert!(wait(&mut sim, &mut pilot, &s, 600.0, asked), "{:?}", pilot.report().maintenance.steps);
+    sim.more_rods[1] = rods.map(|_| SimRods { pos: 0.0, ordered: 0.0, blocked: false });
+    let back = |sim: &Sim, r: &MaintenanceReport| {
+        assert_fuel_held(sim);
+        r.job.is_none()
+    };
+    assert!(wait(&mut sim, &mut pilot, &s, 900.0, back), "{:?}", pilot.report().maintenance.steps);
+    assert_eq!(sim.bays, [1, 1, 1, 0, 0, 0, 0, 0, 0]);
+}
+
+/// Changées, les barres sont au joueur : s'il les enfonce lui-même, le pilote ne les remonte pas.
+#[test]
+fn les_barres_ne_remontent_qu_une_fois() {
+    let (mut sim, mut pilot, mut s) = rods_lifted();
+    sim.post("RODS_ALL_POS_ORDERED", "100").unwrap();
+    assert_eq!(run(&mut sim, &mut pilot, &s, 300.0, 0.5, |_, _| {}), 0);
+    assert!(rods_all_at(&sim, 100.0));
+    // Remise en service annulée en route : le combustible ressort d'abord, les barres remontent ensuite.
+    s.maintenance.leave();
+    let lowering = |sim: &Sim, _: &MaintenanceReport| {
+        assert_fuel_held(sim);
+        sim.bay_moves[0].is_some()
+    };
+    assert!(wait(&mut sim, &mut pilot, &s, 600.0, lowering), "{:?}", pilot.report().maintenance.steps);
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    let up = |sim: &Sim, _: &MaintenanceReport| {
+        assert_fuel_held(sim);
+        rods_all_at(sim, 0.0)
+    };
+    assert!(wait(&mut sim, &mut pilot, &s, 900.0, up), "{:?}", pilot.report().maintenance.steps);
+    assert_eq!(sim.bays, [2, 2, 2, 0, 0, 0, 0, 0, 0]);
+}
+
+/// Élément « Barres » sur OFF : le pilote ne bouge ni barres ni combustible, et le dit.
+#[test]
+fn barres_sur_off_rien_ne_bouge() {
+    let (mut sim, mut pilot, mut s) = rods_lifted();
+    s.modes.set(Subsystem::Rods, Mode::Manual);
+    s.maintenance.leave();
+    let told = |_: &Sim, r: &MaintenanceReport| matches!(state_of(r, RODS_DOWN), Some(StepState::Player(_)));
+    assert!(wait(&mut sim, &mut pilot, &s, 5.0, told), "{:?}", pilot.report().maintenance.steps);
+    run(&mut sim, &mut pilot, &s, 400.0, 0.5, |sim, _| {
+        assert!(rods_all_at(sim, 0.0));
+        assert_eq!(sim.bays[..3], [2, 2, 2]);
+    });
+}
+
+/// Barres sorties sur une cellule restée dans le cœur, pompes arrêtées : elles rentrent aussitôt, et le joueur est
+/// prévenu.
+#[test]
+fn des_barres_sorties_sur_une_cellule_rentrent_aussitot() {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.maintenance.empty_circuits = false;
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 300.0, |_, r| r.ready));
+    sim.post("RODS_ALL_POS_ORDERED", "0").unwrap();
+    let mut alerted = false;
+    for _ in 0..60 {
+        run(&mut sim, &mut pilot, &s, 1.0, 0.5, |_, _| {});
+        alerted |= critical(&pilot).iter().any(|a| a.contains("enfonce toutes les barres"));
+    }
+    assert!(alerted && rods_all_at(&sim, 100.0) && sim.core_temp < 60.0, "{:?}, {:.0} °C", sim.banks_pos(), sim.core_temp);
+}
+
+/// Remise en service sans cellule ni barres dans le cœur : la main n'est pas rendue barres sorties, sinon le pilote y
+/// verrait un démarrage en cours. Posées en haut, elles rentrent, et rien ne démarre.
+#[test]
+fn la_main_n_est_pas_rendue_barres_sorties() {
+    let (mut sim, mut pilot, mut s) = rods_lifted();
+    let rods = (sim.more_rods[1].take(), sim.more_rods[2].take());
+    sim.rods_out = true;
+    sim.bays = [0; FUEL_BAYS];
+    s.maintenance.leave();
+    let asked = |_: &Sim, r: &MaintenanceReport| asks(r, "installe les barres de contrôle");
+    assert!(wait(&mut sim, &mut pilot, &s, 60.0, asked), "{:?}", pilot.report().maintenance.steps);
+    run(&mut sim, &mut pilot, &s, 400.0, 0.5, |_, _| {});
+    assert!(!pilot.report().maintenance.job.as_ref().unwrap().released);
+    (sim.more_rods[1], sim.more_rods[2], sim.rods_out) = (rods.0, rods.1, false);
+    assert!(rods_all_at(&sim, 0.0), "posées en haut : {:?}", sim.banks_pos());
+    let released = |_: &Sim, r: &MaintenanceReport| r.job.as_ref().is_none_or(|j| j.released);
+    assert!(wait(&mut sim, &mut pilot, &s, 300.0, released), "{:?}", pilot.report().maintenance.steps);
+    assert!(rods_all_at(&sim, 100.0) || sim.banks_pos().iter().flatten().all(|x| *x >= 99.0));
+    // Les cellules reviennent, posées par le joueur : le cœur reste éteint tant qu'il ne démarre pas.
+    sim.bays[..3].fill(1);
+    run(&mut sim, &mut pilot, &s, 300.0, 0.5, |sim, _| assert_fuel_held(sim));
+}

@@ -285,6 +285,9 @@ pub struct MaintenanceSettings {
     pub drain: bool,
     /// Remonter le combustible hors du cœur.
     pub lift_fuel: bool,
+    /// Remonter les barres à fond pour les changer. Le combustible est remonté avant, même sans `lift_fuel` : dans le
+    /// jeu, il se rallume dès que ses barres sortent.
+    pub lift_rods: bool,
     /// Vider la piscine du cœur à moitié, pour ouvrir une trappe et changer une cellule. Jamais sans cette option :
     /// une piscine pleine protège mieux le cœur, et la remise en service n'a rien à y remettre.
     pub half_pool: bool,
@@ -294,7 +297,7 @@ pub struct MaintenanceSettings {
 
 impl Default for MaintenanceSettings {
     fn default() -> Self {
-        Self { empty_circuits: true, empty_store: true, depressurize: false, drain: false, lift_fuel: false, half_pool: false, request: MaintenanceRequest::default() }
+        Self { empty_circuits: true, empty_store: true, depressurize: false, drain: false, lift_fuel: false, lift_rods: false, half_pool: false, request: MaintenanceRequest::default() }
     }
 }
 
@@ -1634,7 +1637,7 @@ mod tests {
         let mut s = Settings::default();
         assert_eq!(s.maintenance, MaintenanceSettings::default());
         assert!(s.maintenance.empty_circuits, "circuits vidés par défaut");
-        assert!(s.maintenance.empty_store && !s.maintenance.depressurize && !s.maintenance.drain && !s.maintenance.lift_fuel && !s.maintenance.half_pool, "aucune autre option par défaut");
+        assert!(s.maintenance.empty_store && !s.maintenance.depressurize && !s.maintenance.drain && !s.maintenance.lift_fuel && !s.maintenance.lift_rods && !s.maintenance.half_pool, "aucune autre option par défaut");
         // Réglages enregistrés avant cette option : elle prend sa valeur par défaut.
         let old: Settings = serde_json::from_str(r#"{"maintenance":{"drain":true}}"#).unwrap();
         assert!(old.maintenance.empty_circuits && old.maintenance.drain);

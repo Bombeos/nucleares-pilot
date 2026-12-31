@@ -817,7 +817,7 @@ pub struct Sim {
     pub blackout_lit_s: f64,
     /// Les pompes repartent lentement après une coupure.
     pumps_recovering: bool,
-    /// CORE_OPERATION_MODE sur SHUTDOWN : barres bloquées au fond, comme dans le jeu.
+    /// CORE_OPERATION_MODE sur SHUTDOWN : le jeu n'y touche pas aux barres, et le combustible peut réagir.
     pub mode_shutdown: bool,
     /// Combustible de chaque emplacement (CORE_BAY_x_STATE : 1 descendu, 2 remonté), et déplacement en
     /// cours (état visé, secondes restantes).
@@ -1412,7 +1412,7 @@ impl Sim {
         };
 
         // Actionneurs.
-        if self.scram || self.mode_shutdown {
+        if self.scram {
             self.rods_ordered = 100.0;
             self.more_rods.iter_mut().flatten().for_each(|rods| rods.ordered = 100.0);
         }
@@ -1913,7 +1913,8 @@ impl Sim {
         n("GAME_DIFFICULTY", 1.0);
         n("CORE_OPERATION_MODE", if self.mode_shutdown { 0.0 } else { 1.0 });
         for (i, state) in self.bays.iter().enumerate() {
-            n(&format!("CORE_BAY_{}_STATE", i + 1), *state as f64);
+            // En route, le bloc n'est ni en haut ni en bas : le jeu donne l'emplacement vide.
+            n(&format!("CORE_BAY_{}_STATE", i + 1), if self.bay_moves[i].is_some() { 0.0 } else { *state as f64 });
         }
         match self.core {
             CoreKind::Game => {
@@ -2471,7 +2472,6 @@ impl Sim {
             "STEAM_EJECTOR_CONDENSER_RETURN_VALVE" => self.return_valve = pct()?,
             "CORE_SCRAM_BUTTON" => self.scram = boolean()?,
             "CORE_OPERATION_MODE" => match value.trim() {
-                "SHUTDOWN" if self.rods_pos < 99.0 => return Err("SHUTDOWN refusé : barres sorties".into()),
                 "SHUTDOWN" => self.mode_shutdown = true,
                 "NOMINAL" | "MAXIMUM" => self.mode_shutdown = false,
                 _ => return Err(format!("SHUTDOWN, NOMINAL ou MAXIMUM attendu pour {variable}, reçu « {value} »")),

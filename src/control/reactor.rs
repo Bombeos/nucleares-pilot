@@ -1414,7 +1414,7 @@ fn rods_text(p: &Plant, inserted_100: bool) -> Text {
 }
 
 /// Une position (en % d'extraction) dans le sens d'affichage du jeu.
-fn pos_text(extraction: f64, inserted_100: bool) -> Text {
+pub(super) fn pos_text(extraction: f64, inserted_100: bool) -> Text {
     if inserted_100 { text!("insertion {:.1} %", 100.0 - extraction) } else { text!("sortie {extraction:.1} %") }
 }
 

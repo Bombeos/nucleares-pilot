@@ -371,7 +371,7 @@ qui va se passer, et les éléments concernés passent en AUTO.
 | 1. Arrêt | Le cœur s'arrête et refroidit avec sa propre procédure (voir « Démarrage et arrêt du cœur ») ; **tu découples les turbines** une fois déchargées. Rien d'autre ne s'arrête avant que le cœur soit froid. | La turbine se décharge pendant que les autres prennent le relais, puis **tu ouvres son disjoncteur**. Le cœur reste allumé. |
 | 2. Mise en sécurité | Cœur en mode SHUTDOWN, puis arrêt du vide et de l'appoint, du bore, des turbines, des pompes des GV, de la circulation, et **des pompes primaires en dernier** ; ensuite, vannes des GV fermées, bancs de résistances débranchés, puis **circuits vidés** (voir plus bas). | Admission fermée, pompe primaire ralentie doucement (0,5 % par seconde), pompe du GV arrêtée, GV isolé du cœur et du condenseur, vapeur restante envoyée au condenseur, puis sa turbine et son GV vidés. |
 | 3. Prêt | « Prêt, tu peux réparer et remplacer », même si les circuits finissent de se vider. Le pilote garde tout à l'arrêt. | Pareil, pour ce circuit seulement. |
-| 4. **Remettre en service** | Évents et vidanges refermés, vannes remises comme avant, **circuits remplis**, cœur en mode NOMINAL, bancs rebranchés, pompes des GV puis pompes primaires relancées, bore remis. Le cœur reste à l'arrêt : tu le démarres ensuite sur sa page. | Le GV se remplit, sa pompe primaire repart doucement, puis la turbine monte en vitesse et tu la couples. |
+| 4. **Remettre en service** | Évents et vidanges refermés, vannes remises comme avant, **circuits remplis**, barres contrôlées enfoncées à fond, cœur en mode NOMINAL, bancs rebranchés, pompes des GV puis pompes primaires relancées, bore remis. Le cœur reste à l'arrêt : tu le démarres ensuite sur sa page. | Le GV se remplit, sa pompe primaire repart doucement, puis la turbine monte en vitesse et tu la couples. |
 
 - **Durée** : sur le faux jeu réglé sur la partie de référence, toute la centrale est prête 17 minutes de jeu
   après la pleine puissance. **Annuler la maintenance** est possible tant que l'étape 2 n'a pas commencé.
@@ -397,8 +397,10 @@ qui va se passer, et les éléments concernés passent en AUTO.
      remises comme avant. Si le réservoir extérieur n'a pas assez d'eau, sa propre pompe le remplit aussi ;
   3. cœur rempli depuis le CST **jusqu'à environ 2300 sur le cadran « Cuve du cœur »** du jeu (110 350 L), pour laisser la
      place à l'acide borique, et condenseur par son appoint en même temps ;
-  4. pompes des GV puis pompes primaires relancées ;
-  5. **« Tu peux redémarrer le cœur »** (environ 25 minutes en vitesse ×1, 15 si le CST a été gardé) : les automatismes
+  4. combustible redescendu, s'il avait été remonté : **les barres descendent dès le début, le pilote contrôle qu'elles sont
+     enfoncées à fond, et aucune cellule ne descend avant** ;
+  5. pompes des GV puis pompes primaires relancées ;
+  6. **« Tu peux redémarrer le cœur »** (environ 25 minutes en vitesse ×1, 15 si le CST a été gardé) : les automatismes
      remplissent les GV, remettent le bore parti avec l'eau du cœur, et le CST finit de se remplir.
 
   Pendant ce temps, il **remplit la piscine du cœur**, si elle a été vidée pour ouvrir les trappes. Referme d'abord toutes ses
@@ -421,17 +423,23 @@ qui va se passer, et les éléments concernés passent en AUTO.
   pompe de charge allumée qui ne tourne pas, condenseur vide alors que son élément est sur OFF, plus d'acide borique pour
   remettre le bore, trappe restée ouverte ou réserve de la piscine presque vide. Fermer le pilote arrête les pompes de
   remplissage qu'il avait lancées.
-- **Quatre autres options**, désactivées par défaut car le jeu ne les exige pas : faire tomber la pression du
+- **Cinq autres options**, désactivées par défaut car le jeu ne les exige pas : faire tomber la pression du
   circuit primaire, vider seulement les générateurs de vapeur (inutile avec l'option précédente), remonter le
-  combustible, vider la piscine du cœur à 50 %. À choisir avant l'étape 2, sauf les deux dernières, possibles jusqu'à la
-  remise en service. Vider les générateurs de vapeur sert aussi pour un seul circuit, les autres pour toute la centrale.
+  combustible, remonter les barres pour les changer, vider la piscine du cœur à 50 %. À choisir avant l'étape 2, sauf les trois
+  dernières, possibles jusqu'à la remise en service. Vider les générateurs de vapeur sert aussi pour un seul circuit, les autres pour toute la centrale.
 - **Changer une cellule** : coche « Remonter le combustible » et **« Vider la piscine du cœur à 50 % »**. La cellule remonte
   même piscine pleine, mais le jeu n'ouvre sa trappe que piscine à moitié vide. Le pilote renvoie l'eau dans la réserve de la
   piscine et coupe la pompe un peu sous 50 % (environ 3 minutes et demie en vitesse ×1), pendant que le reste s'arrête. Tu
   ouvres ensuite la trappe et tu changes la cellule avec le pont roulant. Si le jeu remplit la piscine en réparant le cœur, il
   la vide de nouveau. Sans cette option, la piscine reste pleine. Si tu dors, la pompe attend ton réveil.
-- **Surveillance** : si le cœur se réchauffe ou si les barres sortent pendant la maintenance, une alerte le dit.
-  Les Sécurités ne sont pas suspendues.
+- **Changer les barres** : coche **« Remonter les barres pour les changer »**. Le pilote remonte d'abord tout le combustible,
+  puis les barres à fond (environ 2 minutes en vitesse ×1). L'ordre compte : dans le jeu, une cellule restée dans le cœur se
+  rallume dès que ses barres sortent, même en mode SHUTDOWN. Tu changes ensuite les barres avec le pont roulant ; le pilote ne
+  leur envoie plus rien, car un moteur de barres en marche s'abîme si le pont roulant y travaille. Les barres neuves restent en haut :
+  « Remettre en service » les descend, contrôle qu'elles sont enfoncées à fond, puis seulement redescend le combustible. Si un
+  banc ne bouge pas, le pilote te demande de l'activer sur le panneau des barres et garde le combustible en haut.
+- **Surveillance** : si le cœur se réchauffe pendant la maintenance, une alerte le dit. Si des barres sortent alors que leur
+  cellule est dans le cœur, une alerte le dit et le pilote les renfonce (élément « Barres » sur AUTO). Les Sécurités ne sont pas suspendues.
 - **Une mise à jour du pilote** pendant une maintenance ne l'interrompt pas. Si tu fermes le programme pendant
   une maintenance, la page reconnaît au retour une centrale restée arrêtée et propose de la remettre en service.
 

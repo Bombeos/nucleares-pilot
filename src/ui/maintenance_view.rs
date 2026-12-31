@@ -121,6 +121,7 @@ fn headline(m: &MaintenanceReport) -> (String, Color32) {
             (tr!("{name} : tu peux redémarrer le cœur, les derniers remplissages se terminent"), theme::GREEN)
         }
         (Stage::Restoring, _) => (tr!("{name} : remise en service en cours"), theme::BLUE),
+        _ if m.ready && m.rods_awaited => (tr!("{name} : prêt, mais attends que les barres soient en haut avant de les changer"), theme::GREEN),
         _ if m.ready && m.steps.iter().any(|s| s.state != StepState::Done) => {
             (tr!("{name} : prêt, tu peux réparer et remplacer pendant que les circuits finissent de se vider"), theme::GREEN)
         }
@@ -356,7 +357,7 @@ fn options_card(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&Pilo
     section(ui, tr!("Options"));
     paragraph(
         ui,
-        tr!("Le jeu n'en exige aucune pour réparer. À choisir avant l'arrêt des équipements, sauf les deux dernières, possibles jusqu'à la \
+        tr!("Le jeu n'en exige aucune pour réparer. À choisir avant l'arrêt des équipements, sauf les trois dernières, possibles jusqu'à la \
              remise en service."),
         12.5,
         theme::MUTED,
@@ -368,6 +369,8 @@ fn options_card(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&Pilo
     let m = &mut settings.maintenance;
     // Les GV sont déjà vidés par la première option.
     let emptied = m.empty_circuits;
+    // Et le combustible est toujours remonté avant les barres.
+    let rods = m.lift_rods;
     let options = [
         (
             &mut m.empty_circuits,
@@ -397,9 +400,16 @@ fn options_card(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&Pilo
         ),
         (
             &mut m.lift_fuel,
-            refuel,
+            refuel && !rods,
             tr!("Remonter le combustible"),
             tr!("Toute la centrale seulement. Le pilote ne touche pas aux trappes : tu sors le combustible toi-même avec la grue"),
+        ),
+        (
+            &mut m.lift_rods,
+            refuel,
+            tr!("Remonter les barres pour les changer"),
+            tr!("Toute la centrale seulement. Le pilote remonte d'abord le combustible, puis les barres à fond : tu les changes toi-même avec la \
+                 grue. La remise en service les enfonce avant de redescendre le combustible"),
         ),
         (
             &mut m.half_pool,
@@ -635,7 +645,7 @@ mod tests {
             }
             pilot.report()
         };
-        (settings.maintenance.depressurize, settings.maintenance.half_pool) = (true, true);
+        (settings.maintenance.depressurize, settings.maintenance.half_pool, settings.maintenance.lift_rods) = (true, true, true);
         let mut all = vec![run(settings, 4)];
         settings.enter_maintenance(MaintenanceTarget::Plant);
         all.push(run(settings, 4));

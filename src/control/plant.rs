@@ -652,10 +652,14 @@ pub struct FuelBay {
 }
 
 impl FuelBay {
-    /// Valeurs de CORE_BAY_x_STATE (0 : vide).
+    /// Valeurs de CORE_BAY_x_STATE. Un bloc en route entre le haut et le bas est aussi lu « vide », pendant environ 3 s.
+    const EMPTY: i64 = 0;
     const LOWERED: i64 = 1;
     const RAISED: i64 = 2;
 
+    pub fn empty(&self) -> bool {
+        self.state == Some(Self::EMPTY)
+    }
     pub fn lowered(&self) -> bool {
         self.state == Some(Self::LOWERED)
     }
