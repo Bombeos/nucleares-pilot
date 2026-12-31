@@ -11,6 +11,9 @@
 //! La phase est calculée à chaque lecture, même quand tout est sur OFF : elle est affichée en haut
 //! du tableau de bord et sert aux automatismes qui suivent une procédure par phases (le bore pour
 //! l'instant). Positions des barres en % d'extraction (0 = enfoncées à fond).
+//!
+//! Pendant la maintenance de toute la centrale, elle reste à l'arrêt quoi que disent les barres ([`Upkeep`]) : le joueur
+//! les sort pour les changer, combustible hors du cœur, et ce n'est pas un démarrage (partie du 31/12/2026).
 
 use crate::lang::{Text, text};
 use super::plant::Plant;
@@ -48,6 +51,16 @@ impl Phase {
     }
 }
 
+/// Maintenance de toute la centrale, cœur éteint : ce qu'elle affiche à la place de la phase mesurée.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Upkeep {
+    /// Remise en service commencée.
+    pub restoring: bool,
+    pub detail: Text,
+    /// `detail` est un geste attendu du joueur.
+    pub asks: bool,
+}
+
 /// Ce que les automatismes et l'affichage savent de la phase en cours.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PhaseInfo {
@@ -62,6 +75,8 @@ pub struct PhaseInfo {
     pub elapsed_s: f64,
     /// Précision affichée sous le nom de la phase.
     pub detail: Text,
+    /// Centrale en maintenance : arrêts, cuves vides et barres sorties sont voulus.
+    pub upkeep: Option<Upkeep>,
 }
 
 #[derive(Debug, Default)]
@@ -79,12 +94,22 @@ impl PhaseTracker {
     }
 
     /// `target` : température que le cœur doit avoir en ce moment ([`super::core_target`]).
-    pub fn update(&mut self, plant: &Plant, settings: &Settings, target: f64, clock: f64, temp_rate: Option<f64>) -> PhaseInfo {
+    pub fn update(
+        &mut self,
+        plant: &Plant,
+        settings: &Settings,
+        target: f64,
+        clock: f64,
+        temp_rate: Option<f64>,
+        upkeep: Option<Upkeep>,
+    ) -> PhaseInfo {
         let ps = &settings.phase;
         let threshold = target - ps.power_margin;
-        let heating = temp_rate.is_some_and(|r| r > ps.heating_rate);
+        // Le jeu remet le cœur à la température de l'air en le réparant : ce saut n'est pas une chauffe.
+        let heating = upkeep.is_none() && temp_rate.is_some_and(|r| r > ps.heating_rate);
 
         let next = match (plant.core_temp, plant.rods_extraction) {
+            _ if upkeep.is_some() => Phase::Shutdown,
             (Some(temp), Some(ext)) => {
                 let hot = if self.phase == Phase::Power { temp >= threshold - ps.power_hysteresis } else { temp >= threshold };
                 if ext <= SHUTDOWN_EXTRACTION {
@@ -110,6 +135,7 @@ impl PhaseTracker {
         let elapsed = clock - self.entered;
         let rate = temp_rate.map_or(Text::default(), |r| text!(" ({r:+.2} °C/s)"));
         let detail = match self.phase {
+            _ if upkeep.is_some() => upkeep.as_ref().map(|u| u.detail.clone()).unwrap_or_default(),
             Phase::Unknown => text!("température du cœur ou position des barres illisible"),
             Phase::Shutdown => text!("barres enfoncées à fond, cœur à {}", show(plant.core_temp, 0, "°C")),
             Phase::Startup if heating => text!("montée en température{rate}, puissance à {threshold:.0} °C"),
@@ -126,7 +152,7 @@ impl PhaseTracker {
                 _ => text!("cœur à {}, puissance à {threshold:.0} °C", show(plant.core_temp, 0, "°C")),
             },
         };
-        PhaseInfo { phase: self.phase, previous: self.previous, stable, heating, elapsed_s: elapsed, detail }
+        PhaseInfo { phase: self.phase, previous: self.previous, stable, heating, elapsed_s: elapsed, detail, upkeep }
     }
 }
 
@@ -143,7 +169,7 @@ mod tests {
         let settings = Settings::default(); // cœur visé 350 °C : puissance à partir de 330 °C
         let mut t = PhaseTracker::default();
         let at = |t: &mut PhaseTracker, clock: f64, temp: f64, ext: f64, rate: f64| {
-            t.update(&plant(temp, ext), &settings, 350.0, clock, Some(rate))
+            t.update(&plant(temp, ext), &settings, 350.0, clock, Some(rate), None)
         };
         assert_eq!(at(&mut t, 0.0, 20.0, 0.0, 0.0).phase, Phase::Shutdown);
         let info = at(&mut t, 1.0, 20.0, 90.0, 0.0);
@@ -163,7 +189,7 @@ mod tests {
         assert_eq!(info.phase, Phase::Shutdown);
         assert_eq!(info.previous, Phase::Lowering);
         // Mesure illisible.
-        let info = t.update(&Plant::default(), &settings, 350.0, 81.0, None);
+        let info = t.update(&Plant::default(), &settings, 350.0, 81.0, None, None);
         assert_eq!(info.phase, Phase::Unknown);
     }
 
@@ -172,8 +198,22 @@ mod tests {
         // Xénon : à la puissance, les barres sortent à fond et le cœur refroidit quand même.
         let settings = Settings::default();
         let mut t = PhaseTracker::default();
-        t.update(&plant(350.0, 70.0), &settings, 350.0, 0.0, Some(0.0));
-        assert_eq!(t.update(&plant(300.0, 95.0), &settings, 350.0, 10.0, Some(-0.2)).phase, Phase::Startup);
+        t.update(&plant(350.0, 70.0), &settings, 350.0, 0.0, Some(0.0), None);
+        assert_eq!(t.update(&plant(300.0, 95.0), &settings, 350.0, 10.0, Some(-0.2), None).phase, Phase::Startup);
+    }
+
+    #[test]
+    fn des_barres_sorties_pendant_la_maintenance_ne_sont_pas_un_demarrage() {
+        // Partie du 31/12/2026 : barres neuves en haut, et le saut de 0 à 15 °C du cœur réparé pris pour une chauffe.
+        let settings = Settings::default();
+        let mut t = PhaseTracker::default();
+        let upkeep = Upkeep { detail: text!("centrale en maintenance"), ..Upkeep::default() };
+        let info = t.update(&plant(15.0, 100.0), &settings, 350.0, 0.0, Some(0.46), Some(upkeep.clone()));
+        assert_eq!((info.phase, info.heating, info.detail.french()), (Phase::Shutdown, false, "centrale en maintenance"));
+        assert_eq!(info.upkeep, Some(upkeep));
+        // La maintenance finie, les mesures font de nouveau foi.
+        let info = t.update(&plant(15.0, 100.0), &settings, 350.0, 1.0, Some(0.46), None);
+        assert_eq!((info.phase, info.previous, info.upkeep), (Phase::Startup, Phase::Shutdown, None));
     }
 
     #[test]
@@ -181,7 +221,7 @@ mod tests {
         let settings = Settings::default();
         let mut t = PhaseTracker::from_power();
         let mut at = |clock: f64, rate: Option<f64>| {
-            let info = t.update(&plant(300.0, 40.0), &settings, 350.0, clock, rate);
+            let info = t.update(&plant(300.0, 40.0), &settings, 350.0, clock, rate, None);
             assert_eq!(info.phase, Phase::Lowering);
             info.detail.french().to_string()
         };

@@ -218,6 +218,7 @@ Shown first at the top of the window, worked out from the readings (even when ev
 | Start-up | rods coming out, core not yet at temperature (setpoint − 20 °C) |
 | Power | core at temperature; "stable" after 1 min |
 | Power reduction / shutting down | coming from power, the core has fallen 30 °C below the temperature it should have, rods not fully in yet. Raising the target temperature is not one: the core stays in power while it heats up, and the turbines keep their load |
+| Maintenance, then Return to service | the whole plant is under maintenance: the current step is shown instead of the demand. Pulling the rods out to replace them does not count as a start-up |
 
 The thresholds are set in "Advanced settings" on the boron card ("Phases" section). Boron, the core, the SGs
 and the condenser use them.
@@ -380,7 +381,12 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
      and no cell goes down before that**;
   5. SG pumps then primary pumps restarted;
   6. **"You can restart the core"** (about 25 minutes at ×1 speed, 15 if the CST was kept): the automatic controls fill the
-     SGs and put back the boron that left with the core water, and the CST finishes filling.
+     SGs and put back the boron that left with the core water, and the CST finishes filling;
+  7. **core vessel brought back between 2300 and 2350 on the game's gauge**, whether or not the circuits were drained. Too
+     high (the game fills it to 2428 when it repairs it), the pilot opens the RCV Valve: the excess goes to the CST, at 100
+     litres per second. If the CST is full, it opens the CST drain too. Too low (the primary pumps fill their loops), the core
+     pump adds some, as long as you have not restarted the core. Each time it waits until the level is stable, and it no
+     longer drains anything once the core is above 130 °C.
 
   Meanwhile, it **fills the core pool**, if it was drained to open the hatches. Close all its hatches and gates first: the
   game does not let its pump run otherwise. An empty pool takes about 6 minutes at ×1 speed, and the water comes from its own
@@ -394,7 +400,7 @@ plant** or a **single loop**; a confirmation says what is going to happen, and t
 
   **The core pump keeps pouring for several seconds after it is switched off** (2,400 L at ×1 speed, about 1,500 L at ×4): the
   pilot switches it off early. While you sleep, the game runs too fast to stop it in time: it waits until you wake up. If you
-  fall asleep while it is already running, the pilot switches it off, but the core will still go past 2300. The pool
+  fall asleep while it is already running, the pilot switches it off, the core goes past 2350 and the excess is drained when you wake up. The pool
   pump also waits until you wake up: it would run dry once the pool is full. The condenser pump waits 30 s more, and if you
   fell asleep while it was running, the pilot drains the excess.
 

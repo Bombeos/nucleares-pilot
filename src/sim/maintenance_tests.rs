@@ -3,7 +3,7 @@
 use super::tests::{all_auto, relaunched, run, run_at_speed};
 use super::*;
 use crate::control::maintenance::{Job, MaintenanceReport, Stage, StepState};
-use crate::control::{Level, LoopState, MaintenanceTarget, Mode, Pilot, Settings, Subsystem};
+use crate::control::{Level, LoopState, MaintenanceTarget, Mode, Phase, Pilot, Settings, Subsystem};
 
 /// Une lecture toutes les 0,5 s ; s'arrête dès que `until` est vrai, au plus tard après `seconds`.
 fn wait(sim: &mut Sim, pilot: &mut Pilot, s: &Settings, seconds: f64, mut until: impl FnMut(&Sim, &MaintenanceReport) -> bool) -> bool {
@@ -427,7 +427,7 @@ fn le_coeur_se_remplit_jusqu_a_2300_sur_le_cadran() {
         run_at_speed(&mut sim, &mut pilot, &s, 700.0, wall_dt, speed, |_| {});
         let gauge = sim.core_water / 48.0;
         eprintln!("×{speed} : {gauge:.0} sur le cadran");
-        assert!(!sim.core_fill && (2285.0..=2310.0).contains(&gauge), "×{speed} : {gauge:.0}, {:?}", pilot.report().maintenance.steps);
+        assert!(!sim.core_fill && (2300.0..=2350.0).contains(&gauge), "×{speed} : {gauge:.0}, {:?}", pilot.report().maintenance.steps);
         assert_filled_in_one_go(&sim);
     }
 }
@@ -442,7 +442,7 @@ fn le_coeur_attend_le_reveil_pour_se_remplir() {
     let steps = &pilot.report().maintenance.steps;
     assert!(steps.iter().any(|step| matches!(&step.state, StepState::Doing(why) if why.french().contains("réveilles"))), "{steps:?}");
     run_at_speed(&mut sim, &mut pilot, &s, 700.0, 0.2, 1.0, |_| {});
-    assert!((110_000.0..110_700.0).contains(&sim.core_water), "{:.0} L", sim.core_water);
+    assert!((110_350.0..=111_000.0).contains(&sim.core_water), "{:.0} L", sim.core_water);
     assert_filled_in_one_go(&sim);
 }
 
@@ -650,7 +650,7 @@ fn la_remise_en_eau_survit_au_pilote() {
     let (mut pilot, s) = relaunched(&mut pilot, &mut sim, &s);
     assert!(wait(&mut sim, &mut pilot, &s, 1500.0, |_, r| r.job.is_none()), "{:?}", pilot.report().maintenance.steps);
     assert!(vents(&sim).iter().all(|(_, x)| *x < 0.5), "{:?}", vents(&sim));
-    assert!(!sim.core_fill && (110_000.0..110_700.0).contains(&sim.core_water), "{:.0} L", sim.core_water);
+    assert!(!sim.core_fill && (110_350.0..=111_000.0).contains(&sim.core_water), "{:.0} L", sim.core_water);
     assert!(sim.prim_speed.iter().all(|x| *x > 45.0) && sim.dry_running_s == 0.0);
 }
 
@@ -1228,4 +1228,145 @@ fn la_main_n_est_pas_rendue_barres_sorties() {
     // Les cellules reviennent, posées par le joueur : le cœur reste éteint tant qu'il ne démarre pas.
     sim.bays[..3].fill(1);
     run(&mut sim, &mut pilot, &s, 300.0, 0.5, |sim, _| assert_fuel_held(sim));
+}
+
+/// Partie du 31/12/2026 : le joueur sort les barres à la main pour les changer, cœur sans combustible. La fenêtre
+/// montrait « Démarrage, montée en température », la demande et des alertes de démarrage. Aucun ordre ne part.
+#[test]
+fn la_maintenance_ne_passe_pas_pour_un_demarrage() {
+    let (mut sim, mut pilot, mut s) = emptied_plant();
+    sim.bays[..3].fill(2);
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {});
+    (sim.rods_pos, sim.rods_ordered) = (0.0, 0.0);
+    for r in sim.more_rods.iter_mut().flatten() {
+        (r.pos, r.ordered) = (0.0, 0.0);
+    }
+    let sent = run(&mut sim, &mut pilot, &s, 120.0, 0.5, |_, _| {});
+    let report = pilot.report();
+    assert_eq!(sent, 0, "{:?}", report.journal.first());
+    assert_eq!((report.key.phase.phase, report.key.phase.heating, report.key.shown_demand()), (Phase::Shutdown, false, None));
+    let upkeep = report.key.phase.upkeep.expect("en maintenance");
+    assert!(!upkeep.restoring && !upkeep.asks && upkeep.detail.french().contains("prêt"), "{upkeep:?}");
+    let alerts: Vec<_> = report.alerts.iter().map(|a| a.message.french().to_string()).collect();
+    let false_alarm = |text: &String| ["démarr", "Démarr", "condenseur", "Pompe secondaire", "GV"].iter().any(|word| text.contains(word));
+    assert!(!alerts.iter().any(false_alarm), "{alerts:?}");
+
+    // La remise en service se lit aussi, puis la phase mesurée revient avec les automatismes.
+    s.maintenance.leave();
+    run(&mut sim, &mut pilot, &s, 5.0, 0.5, |_, _| {});
+    assert!(pilot.report().key.phase.upkeep.is_some_and(|u| u.restoring));
+    assert!(wait(&mut sim, &mut pilot, &s, 4000.0, |_, r| r.job.as_ref().is_none_or(|j| j.released)), "{:?}", pilot.report().maintenance.steps);
+    run(&mut sim, &mut pilot, &s, 1.0, 0.5, |_, _| {});
+    let phase = pilot.report().key.phase;
+    assert!(phase.upkeep.is_none() && phase.phase == Phase::Shutdown, "{phase:?}");
+}
+
+const CORE_LEVEL: &str = "Cuve du cœur entre 2300 et 2350 sur le cadran du jeu";
+
+/// Cadran « Cuve du cœur » du jeu.
+fn core_gauge(sim: &Sim) -> f64 {
+    sim.core_water / 48.0
+}
+
+/// Maintenance finie sans vider les circuits, avec ces volumes (L) dans la cuve du cœur et le CST.
+fn core_level_after_maintenance(core: f64, store: f64) -> (Sim, Pilot, Settings) {
+    let (mut sim, mut pilot, mut s) = stopped_plant();
+    s.maintenance.empty_circuits = false;
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 300.0, |_, r| r.ready), "{:?}", pilot.report().maintenance.steps);
+    (sim.core_water, sim.store_water) = (core, store);
+    s.maintenance.leave();
+    (sim, pilot, s)
+}
+
+fn assert_core_left_alone(sim: &Sim) {
+    assert!(!sim.core_fill && sim.core_drain.position < 0.5 && sim.store_drain.position < 0.5, "{:?}", vents(sim));
+}
+
+/// Demande de l'auteur : à la remise en service, la cuve du cœur revient entre 2300 et 2350, trop pleine (le jeu la
+/// remplit à 2428 en la réparant) ou trop basse (les pompes primaires remplissent leur circuit), dans toutes les
+/// vitesses, que le CST ait de la place ou non.
+#[test]
+fn la_cuve_du_coeur_revient_a_son_niveau() {
+    for (core, store) in [(116_500.0, 50_000.0), (116_500.0, 149_000.0), (113_000.0, 149_900.0), (102_500.0, 100_000.0), (110_200.0, 100_000.0)] {
+        for (speed, wall_dt) in [(1.0, 0.2), (4.0, 0.16)] {
+            let (mut sim, mut pilot, s) = core_level_after_maintenance(core, store);
+            let (mut opened, mut was_open) = (0, false);
+            run_at_speed(&mut sim, &mut pilot, &s, 900.0, wall_dt, speed, |sim| {
+                let open = sim.core_drain.position > 0.5;
+                opened += usize::from(open && !was_open);
+                was_open = open;
+            });
+            let case = format!("{core:.0} L, CST {store:.0} L, ×{speed} : {:.0} sur le cadran", core_gauge(&sim));
+            eprintln!("{case}");
+            let report = pilot.report().maintenance;
+            assert!((2300.0..=2350.0).contains(&core_gauge(&sim)), "{case}, {:?}", report.steps);
+            assert!(report.job.is_none() || state_of(&report, CORE_LEVEL) == Some(StepState::Done), "{case}, {:?}", report.steps);
+            assert_core_left_alone(&sim);
+            // Une seule fois : ni la vanne ni la pompe n'hésitent.
+            assert!(opened <= 1 && (core < 112_750.0 || opened == 1), "{case}, {opened} ouvertures");
+            assert_filled_in_one_go(&sim);
+        }
+    }
+}
+
+/// Déjà bonne, la cuve du cœur n'est pas touchée.
+#[test]
+fn la_cuve_du_coeur_au_bon_niveau_reste_comme_elle_est() {
+    let (mut sim, mut pilot, s) = core_level_after_maintenance(111_000.0, 100_000.0);
+    run(&mut sim, &mut pilot, &s, 400.0, 0.5, |sim, _| assert!(sim.core_drain.position < 0.5 && !sim.core_fill));
+    assert!(pilot.report().maintenance.job.is_none(), "{:?}", pilot.report().maintenance.steps);
+}
+
+/// Attend que le pilote vide la cuve du cœur trop pleine.
+fn core_draining() -> (Sim, Pilot, Settings) {
+    let (mut sim, mut pilot, s) = core_level_after_maintenance(116_500.0, 149_000.0);
+    let open = |sim: &Sim, _: &MaintenanceReport| sim.core_drain.position > 90.0 && sim.store_drain.position > 90.0;
+    assert!(wait(&mut sim, &mut pilot, &s, 400.0, open), "{:?}", pilot.report().maintenance.steps);
+    (sim, pilot, s)
+}
+
+/// Les vannes ouvertes pour redescendre le niveau ne restent jamais ouvertes sans le pilote : joueur endormi, circuit
+/// primaire sur OFF, pilote fermé, retour en maintenance.
+#[test]
+fn la_vidange_de_la_cuve_du_coeur_ne_reste_pas_ouverte() {
+    let (mut sim, mut pilot, s) = core_draining();
+    run_at_speed(&mut sim, &mut pilot, &s, 2_000.0, 0.04, 20.0, |_| {});
+    assert_core_left_alone(&sim);
+    assert!(core_gauge(&sim) > 2000.0, "vidée pendant le sommeil : {:.0}", core_gauge(&sim));
+    run_at_speed(&mut sim, &mut pilot, &s, 900.0, 0.2, 1.0, |_| {});
+    assert!((2300.0..=2350.0).contains(&core_gauge(&sim)), "au réveil : {:.0}", core_gauge(&sim));
+
+    let (mut sim, mut pilot, mut s) = core_draining();
+    s.modes.set(Subsystem::Primary, Mode::Manual);
+    run(&mut sim, &mut pilot, &s, 30.0, 0.5, |_, _| {});
+    assert_core_left_alone(&sim);
+
+    let (mut sim, mut pilot, s) = core_draining();
+    let (mut pilot, s) = relaunched(&mut pilot, &mut sim, &s);
+    sim.step(10.0);
+    assert_core_left_alone(&sim);
+    assert!(wait(&mut sim, &mut pilot, &s, 900.0, |_, r| r.job.is_none()), "{:?}", pilot.report().maintenance.steps);
+    assert_core_left_alone(&sim);
+    assert!((2300.0..=2350.0).contains(&core_gauge(&sim)), "après une mise à jour : {:.0}", core_gauge(&sim));
+
+    let (mut sim, mut pilot, mut s) = core_draining();
+    s.enter_maintenance(MaintenanceTarget::Plant);
+    assert!(wait(&mut sim, &mut pilot, &s, 300.0, |_, r| r.ready), "{:?}", pilot.report().maintenance.steps);
+    run(&mut sim, &mut pilot, &s, 30.0, 0.5, |_, _| {});
+    assert_core_left_alone(&sim);
+}
+
+/// La vanne ne coule pas (bloquée dans le jeu) : le pilote le dit au joueur.
+#[test]
+fn une_cuve_du_coeur_qui_ne_descend_pas_est_signalee() {
+    let (mut sim, mut pilot, s) = core_draining();
+    let held = sim.core_water;
+    let mut seen = false;
+    for _ in 0..300 {
+        run(&mut sim, &mut pilot, &s, 0.5, 0.5, |_, _| {});
+        sim.core_water = held;
+        seen |= asks(&pilot.report().maintenance, "RCV Valve");
+    }
+    assert!(seen, "{:?}", pilot.report().maintenance.steps);
 }

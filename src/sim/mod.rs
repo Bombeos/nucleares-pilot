@@ -1753,7 +1753,9 @@ impl Sim {
     /// Eau du cœur : vidange vers le CST tant qu'il a de la place, vidange du CST, remplissage.
     fn step_core_water(&mut self, dt: f64) {
         let ours = [&mut self.core_vent, &mut self.core_drain, &mut self.store_drain, &mut self.store_feed];
-        ours.into_iter().chain(&mut self.store_branches).for_each(|valve| valve.step(dt));
+        // Ces vannes bougent en temps réel, quelle que soit la vitesse du jeu (journal du 31/12/2026 : ≈ 6 s).
+        let wall = dt / self.speed.max(1.0);
+        ours.into_iter().chain(&mut self.store_branches).for_each(|valve| valve.step(wall));
         let flow = |valve: SimValve| valve.position / 100.0 * CORE_DRAIN_FLOW * dt;
         self.store_water = (self.store_water - flow(self.store_drain)).max(0.0);
         let out = flow(self.core_drain).min(self.core_water).min(STORE_MAX - self.store_water);

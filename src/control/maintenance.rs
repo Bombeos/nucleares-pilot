@@ -19,6 +19,9 @@
 //! Pendant ce temps, il remplit aussi la piscine du cœur depuis sa propre réserve : elle a été vidée pour ouvrir les
 //! trappes du combustible, par le joueur ou par le pilote (réglage `half_pool`, pour changer une cellule).
 //!
+//! Une fois les pompes primaires relancées, il ramène la cuve du cœur entre 2300 et 2350 sur le cadran du jeu
+//! ([`Maintenance::level_core`]) : en la réparant, le jeu la remplit à 2428, et le circuit vidé lui reprend de l'eau.
+//!
 //! Dans le jeu, une cellule descendue réagit dès que ses barres sont sorties, même en mode SHUTDOWN et pompes
 //! arrêtées. Les barres ne remontent donc pour être changées (réglage `lift_rods`) qu'une fois toutes les cellules
 //! hors du cœur, et au retour aucune ne redescend avant que toutes les barres soient lues enfoncées. Une fois en
@@ -38,6 +41,7 @@ use serde::{Deserialize, Serialize};
 
 use super::condition::{ConditionTracker, Grade, ServiceRow};
 use super::outbox::{RETRY_S, ValveAction};
+use super::phase::Upkeep;
 use super::plant::{BANKS, FUEL_BAYS, FuelBay, LOOP_STEAM_BAR, LOOPS, POOL_CAPACITY, Plant, PoolPump};
 use super::settings::{MaintenanceTarget, Mode, Settings, Subsystem};
 use super::{CoreProgram, Ctx, DriftWatch, Level, SLEEP_SPEED, condenser, grid, primary, reactor, secondary, turbine};
@@ -94,6 +98,20 @@ const CORE_RUN_ON: f64 = 2_400.0;
 const CORE_RUN_ON_FAST: f64 = 1_500.0;
 const FAST_SPEED: f64 = 4.0;
 const CORE_FILL_STEP: f64 = 400.0;
+/// Niveau voulu à la remise en service, sur ce cadran : 2 300 à 2 350.
+const CORE_GAUGE_HIGH: f64 = 2350.0;
+/// Litres pour une unité du cadran.
+const CORE_GAUGE_L: f64 = CORE_WATER_NORMAL / CORE_GAUGE_NORMAL;
+/// Au-dessus de ce volume (L), le pilote en vide un peu dans le CST, jusqu'au milieu. Il referme la vanne d'avance : elle
+/// met 6 s (réelles) à se fermer et laisse passer 100 L/s de jeu, soit 300 L par vitesse (journal du 31/12/2026).
+const CORE_WATER_HIGH: f64 = CORE_GAUGE_HIGH * CORE_GAUGE_L;
+const CORE_DRAIN_RUN_ON: f64 = 300.0;
+/// Le niveau est stable quand il n'a pas bougé de ce volume (L) en ce temps (s de jeu) : les pompes primaires remplissent
+/// leur circuit, et la pompe du cœur verse encore une fois coupée.
+const CORE_LEVEL_STEP: f64 = 100.0;
+const CORE_LEVEL_S: f64 = 10.0;
+/// Volume (L) au-delà duquel le CST déborde : le jeu n'y laisse alors plus couler l'eau du cœur.
+const STORE_MAX: f64 = 150_000.0;
 /// Ce qui reste dans une cuve quand une pompe de charge cesse d'y puiser (L).
 const SOURCE_EMPTY: f64 = 500.0;
 /// Ce qui doit rester dans la réserve du circuit primaire (L) une fois le cœur rempli, sinon le pilote la
@@ -218,6 +236,9 @@ pub struct Changes {
     /// Remplissage du cœur ou du condenseur commencé par le pilote : il doit arrêter la pompe.
     pub filling_core: bool,
     pub filling_condenser: bool,
+    /// Vidange du cœur ouverte par le pilote pour redescendre à son niveau normal, et celle du CST s'il était plein.
+    pub draining_core: bool,
+    pub draining_store: bool,
     /// Purge du condenseur ouverte par le pilote pour évacuer un trop-plein : il doit la refermer.
     pub draining_condenser: bool,
     /// Remplissage du CST en cours, vanne qu'il a ouverte et pompe externe qu'il a lancée pour cela.
@@ -511,6 +532,15 @@ pub struct Maintenance {
     store_stuck: bool,
     /// Pompes de charge du cœur et du condenseur allumées, mais qui ne tournent pas.
     fill_dead: [DriftWatch; 2],
+    /// Dernier volume du cœur (L) qui a bougé, et depuis quand il ne bouge plus ; volume au début d'un appoint.
+    core_mark: Option<f64>,
+    core_still: DriftWatch,
+    core_from: Option<f64>,
+    /// Niveau du cœur vu stable et bon ; sa vidange ouverte ne le fait pas descendre ; tableau des vannes reçu quand le
+    /// pilote l'a refermée.
+    core_checked: bool,
+    core_stuck: DriftWatch,
+    core_closing: Option<u64>,
     /// Réserve de la piscine (L) au début du remplissage ; la dernière fois qu'elle a bougé, avec l'horloge du jeu
     /// (min) ; depuis quand elle ne bouge plus, et depuis quand sa pompe demandée ne tourne pas.
     pool_start: Option<f64>,
@@ -543,6 +573,26 @@ impl Maintenance {
     pub fn holds(&self, sub: Subsystem) -> bool {
         MaintenanceTarget::Plant.elements().contains(&sub)
             && self.job.as_ref().is_some_and(|j| j.stops_plant() && j.stage != Stage::Stopping)
+    }
+
+    /// Ce que la phase affiche pendant que la centrale entière est tenue à l'arrêt. `None` si le cœur s'allume quand même :
+    /// la phase mesurée doit alors se voir.
+    pub fn upkeep(&self, plant: &Plant) -> Option<Upkeep> {
+        if !self.holds(Subsystem::Rods) || plant.service.core_lit == Some(true) {
+            return None;
+        }
+        let r = &self.report;
+        let restoring = self.job.as_ref().is_some_and(|j| j.stage == Stage::Restoring);
+        let gesture = r.steps.iter().find_map(|step| if let StepState::Player(gesture) = &step.state { Some(gesture.clone()) } else { None });
+        let asks = gesture.is_some();
+        let detail = match gesture {
+            Some(gesture) => text!("à toi : {}", gesture),
+            None if restoring => text!("les équipements repartent dans l'ordre"),
+            None if r.ready && r.rods_awaited => text!("attends que les barres soient en haut avant de les changer"),
+            None if r.ready => text!("prêt, tu peux réparer et remplacer"),
+            None => text!("les équipements s'arrêtent dans l'ordre"),
+        };
+        Some(Upkeep { restoring, detail, asks })
     }
 
     /// La maintenance de toute la centrale attend un cœur froid.
@@ -579,6 +629,13 @@ impl Maintenance {
         if changes.draining_condenser && ctx.settings.modes.get(Subsystem::Condenser) == Mode::Auto {
             valve(ctx, Subsystem::Condenser, condenser::PURGE_VALVE, ValveAction::Close);
         }
+        if ctx.settings.modes.get(Subsystem::Primary) == Mode::Auto {
+            for (mine, name) in [(changes.draining_core, CORE_DRAIN), (changes.draining_store, STORE_DRAIN)] {
+                if mine {
+                    shut_now(ctx, name);
+                }
+            }
+        }
         if (changes.filling_pool || changes.draining_pool) && ctx.settings.modes.get(Subsystem::Primary) == Mode::Auto {
             ctx.out.forget_key(POOL_PUMP);
             stop_pool(ctx, false);
@@ -590,6 +647,13 @@ impl Maintenance {
         let request = settings.maintenance.request;
         if self.last_request.replace(request.seq).is_some_and(|seq| seq != request.seq) {
             self.handle(request.target, plant, clock);
+        }
+        // Toute la centrale à l'arrêt : aucun circuit en service, donc rien à redire sur leurs pompes et leur eau.
+        if self.upkeep(plant).is_some() {
+            for l in &mut plant.loops {
+                l.in_service = false;
+                l.service_reason = None;
+            }
         }
         let Some(Job { target: MaintenanceTarget::Loop(i), stage, isolated, .. }) = self.job else { return };
         let relay = others_coupled(plant, i);
@@ -839,6 +903,19 @@ impl Maintenance {
             note(&mut job.changes.opened_valves, condenser::PURGE_VALVE.to_string());
         }
         drain_condenser(run, &mut job.changes, Drain::Stop);
+        // Et pour le niveau du cœur que la remise en service était en train de régler.
+        if options.empty_circuits {
+            let valves = [(&mut job.changes.draining_core, CORE_DRAIN), (&mut job.changes.draining_store, STORE_DRAIN)];
+            let open: Vec<&str> = valves.into_iter().filter_map(|(mine, name)| std::mem::take(mine).then_some(name)).collect();
+            open.into_iter().for_each(|name| note(&mut job.changes.opened_valves, name.to_string()));
+        } else if s.modes.get(Subsystem::Primary) != Mode::Manual {
+            self.stop_core_drain(run.ctx, &mut job.changes);
+        }
+        if s.modes.get(Subsystem::Primary) == Mode::Manual {
+            leave_core(run.ctx, &mut job.changes);
+        } else {
+            stop_core_fill(run.ctx, &mut job.changes);
+        }
 
         // 1. L'arrêt et le refroidissement sont le travail du programme du cœur.
         let coupled: Vec<Text> = (0..LOOPS).filter(|&i| p.loops[i].coupled).map(|i| Text::raw((i + 1).to_string())).collect();
@@ -1275,9 +1352,10 @@ impl Maintenance {
         let p = run.ctx.plant;
         let s = run.ctx.settings;
         drain_condenser(run, &mut job.changes, Drain::Finish);
-        self.refill_store(run, job);
         // Le joueur a déjà lancé le démarrage : il suit le bore et les GV sur leurs pages.
         let idle = p.rods_extraction.is_none_or(|x| x <= RODS_IN) && p.service.core_lit != Some(true);
+        let level_over = self.level_core(run, &mut job.changes, idle);
+        self.refill_store(run, job);
         let pool_over = self.refill_pool(run, &mut job.changes, idle);
         let auto = |sub: Subsystem| s.modes.get(sub) == Mode::Auto;
         if idle && auto(Subsystem::SteamGen) {
@@ -1297,7 +1375,121 @@ impl Maintenance {
             });
         }
         let done = !job.changes.filling_store && run.steps.iter().all(|step| step.state == StepState::Done);
-        (done || !idle && self.store_stuck) && pool_over && !job.changes.draining_condenser
+        (done || !idle && self.store_stuck) && level_over && pool_over && !job.changes.draining_condenser
+    }
+
+    /// Ramène la cuve du cœur entre 2300 et 2350 sur le cadran du jeu, une fois les pompes primaires relancées et son niveau
+    /// stable. Trop pleine, il n'y a plus de place pour l'acide borique : sa vidange (RCV) en renvoie dans le CST, même si
+    /// le joueur a déjà lancé le démarrage. Trop basse, sa pompe en rajoute, mais seulement cœur à l'arrêt (`idle`) : cette
+    /// eau n'a pas de bore. Elle en verse au moins 3 200 L : le surplus repart par la vidange. Vrai quand il n'y a plus rien à y faire.
+    fn level_core(&mut self, run: &mut Run, changes: &mut Changes, idle: bool) -> bool {
+        let p = run.ctx.plant;
+        let service = &p.service;
+        let clock = run.ctx.clock;
+        let Some(water) = service.core_water else { return true };
+        if run.ctx.settings.modes.get(Subsystem::Primary) == Mode::Manual {
+            leave_core(run.ctx, changes);
+            return true;
+        }
+        let moved = self.core_mark.is_none_or(|mark| (water - mark).abs() >= CORE_LEVEL_STEP);
+        if moved {
+            self.core_mark = Some(water);
+        }
+        let still = self.core_still.check(!moved, clock, CORE_LEVEL_S);
+        let asleep = run.ctx.asleep;
+        let ready = still && !asleep && !changes.filling_core && !changes.draining_core;
+        let pumping = service.core_fill_switch == Some(true);
+        let store = service.primary_store;
+        // La plus petite dose que la pompe peut verser, si c'est plus que ce qui manque.
+        let missing = (CORE_WATER_NORMAL - water).max(CORE_RUN_ON + 2.0 * CORE_FILL_STEP);
+        let short = water < CORE_WATER_NORMAL;
+        let supplied = can_draw(store, missing, pumping);
+
+        if ready && short && idle && supplied && closing(p, CORE_DRAIN) && closing(p, CORE_VENT) {
+            changes.filling_core = true;
+            self.core_from = Some(water);
+        }
+        if changes.filling_core {
+            let from = *self.core_from.get_or_insert(water);
+            // Presque pleine, une première dose suffit : la pompe en verse encore plusieurs une fois coupée.
+            let enough = water >= core_stop(p.sim_speed, true) && water - from >= CORE_FILL_STEP / 2.0;
+            if enough || asleep || !idle || !supplied {
+                stop_core_fill(run.ctx, changes);
+                self.core_mark = None;
+            } else {
+                run.ctx.out.switch(Subsystem::Primary, CORE_FILL, true, Some(pumping), clock);
+            }
+        }
+
+        let drained = core_drain_stop(p.sim_speed);
+        // CST plein : l'eau du cœur n'y coule que si sa propre vidange lui fait de la place. Pas pendant qu'il se remplit.
+        let full = store.is_some_and(|l| l + water - drained > STORE_MAX);
+        let outlets = valve_shut(p, CORE_DRAIN).is_some() && (!full || valve_shut(p, STORE_DRAIN).is_some());
+        // Cœur déjà chaud : ce n'est plus le moment.
+        let high = water > CORE_WATER_HIGH && outlets && core_cool(p);
+        if ready && high && !(full && changes.filling_store) {
+            (changes.draining_core, changes.draining_store) = (true, full);
+            self.core_mark = None;
+        }
+        let stuck = self.core_stuck.check(changes.draining_core && !moved, clock, FILL_STUCK_S);
+        if changes.draining_core || changes.draining_store {
+            if water <= drained || asleep || self.core_closing.is_some() {
+                self.stop_core_drain(run.ctx, changes);
+                self.core_mark = None;
+            } else {
+                valve(run.ctx, Subsystem::Primary, CORE_DRAIN, ValveAction::Open);
+                if changes.draining_store {
+                    valve(run.ctx, Subsystem::Primary, STORE_DRAIN, ValveAction::Open);
+                }
+            }
+        }
+
+        let acting = changes.filling_core || changes.draining_core || changes.draining_store;
+        self.core_checked = !acting && !high && !short && (still || self.core_checked);
+        let over = self.core_checked || !idle && !acting && !high;
+        let dead = self.fill_dead[0].check(pumping && service.core_fill_active == Some(false), clock, FILL_STUCK_S);
+        let gauge = water / CORE_GAUGE_L;
+        let (store, needed) = (store.unwrap_or(0.0), missing + SOURCE_EMPTY);
+        let label = text!("Cuve du cœur entre {CORE_GAUGE_NORMAL:.0} et {CORE_GAUGE_HIGH:.0} sur le cadran du jeu");
+        run.aside(label, Subsystem::Primary, over, |_| {
+            if asleep {
+                StepState::Doing(text!("attend que tu te réveilles : pendant ton sommeil, le niveau changerait trop vite pour s'arrêter à temps"))
+            } else if dead {
+                StepState::Player(text!(
+                    "sa pompe est allumée mais ne tourne pas : vérifie qu'elle a du courant et qu'elle n'est ni en travaux ni en panne"
+                ))
+            } else if stuck {
+                StepState::Player(text!("le niveau ne descend pas : vérifie la vanne « RCV Valve » et la place dans le CST"))
+            } else if changes.draining_core {
+                StepState::Doing(text!("{gauge:.0} sur le cadran, le trop-plein part dans le CST"))
+            } else if short && !supplied && !changes.filling_core {
+                StepState::Doing(text!("attend que le CST ait de quoi le remplir d'une traite : {store:.0} L, il en faut {needed:.0}"))
+            } else {
+                StepState::Doing(text!("{gauge:.0} sur le cadran"))
+            }
+        });
+        over
+    }
+
+    /// Referme ce que le pilote a ouvert pour redescendre le niveau du cœur, puis le rend au jeu.
+    fn stop_core_drain(&mut self, ctx: &mut Ctx, changes: &mut Changes) {
+        let reads = ctx.plant.valves_reads;
+        let sent = *self.core_closing.get_or_insert(reads);
+        for (mine, name) in [(&mut changes.draining_core, CORE_DRAIN), (&mut changes.draining_store, STORE_DRAIN)] {
+            if !*mine {
+                continue;
+            }
+            // Le premier tableau reçu ensuite date peut-être d'avant l'ordre.
+            if reads < sent + 2 {
+                shut_now(ctx, name);
+            } else {
+                release(ctx, Subsystem::Primary, name);
+                *mine = valve_shut(ctx.plant, name) == Some(false);
+            }
+        }
+        if !changes.draining_core && !changes.draining_store {
+            self.core_closing = None;
+        }
     }
 
     /// Remplit la piscine du cœur depuis sa réserve, pendant que le reste avance. Tant que cette réserve baisse, la
@@ -1744,12 +1936,51 @@ fn can_draw(source: Option<f64>, need: f64, pumping: bool) -> bool {
     source.is_none_or(|l| l > SOURCE_EMPTY + if pumping { 0.0 } else { need })
 }
 
-/// Volume (L) où couper la pompe du cœur pour qu'il finisse à [`CORE_WATER_NORMAL`], à une demi-dose près.
+/// Volume (L) où couper la pompe du cœur pour qu'il finisse à [`CORE_WATER_NORMAL`] ou une dose au-dessus.
 fn core_stop(speed: Option<f64>, pumping: bool) -> f64 {
     // Déjà coupée, elle verse peut-être encore : la plus grande avance, pour ne pas la rallumer.
     let fast = if pumping { (speed.unwrap_or(1.0) - 1.0) / (FAST_SPEED - 1.0) } else { 0.0 };
     let run_on = CORE_RUN_ON + (CORE_RUN_ON_FAST - CORE_RUN_ON) * fast.clamp(0.0, 1.0);
-    CORE_WATER_NORMAL - run_on - CORE_FILL_STEP / 2.0
+    CORE_WATER_NORMAL - run_on + CORE_FILL_STEP / 2.0
+}
+
+/// Volume (L) où refermer la vidange du cœur pour qu'il finisse au milieu des niveaux voulus.
+fn core_drain_stop(speed: Option<f64>) -> f64 {
+    let run_on = CORE_DRAIN_RUN_ON * speed.unwrap_or(1.0).clamp(1.0, FAST_SPEED);
+    (f64::midpoint(CORE_WATER_NORMAL, CORE_WATER_HIGH) + run_on).min(CORE_WATER_HIGH)
+}
+
+/// Arrête l'appoint du cœur commencé par le pilote.
+fn stop_core_fill(ctx: &mut Ctx, changes: &mut Changes) {
+    if changes.filling_core {
+        let (clock, on) = (ctx.clock, ctx.plant.service.core_fill_switch);
+        ctx.out.switch(Subsystem::Primary, CORE_FILL, false, on, clock);
+        changes.filling_core = on == Some(true);
+    }
+}
+
+/// Referme une vanne sans se fier au tableau des vannes, relu toutes les 5 s : elle vient peut-être de s'ouvrir.
+fn shut_now(ctx: &mut Ctx, name: &str) {
+    let clock = ctx.clock;
+    ctx.out.valve(Subsystem::Primary, name, ValveAction::Close, None, clock);
+}
+
+/// Cœur assez froid pour que le pilote touche à son niveau.
+fn core_cool(p: &Plant) -> bool {
+    p.core_temp.is_none_or(|t| t <= COLD_CORE_ADVANCED)
+}
+
+/// Circuit primaire rendu au joueur : la pompe et les vannes que le pilote y a lancées ne restent pas sans lui.
+fn leave_core(ctx: &mut Ctx, changes: &mut Changes) {
+    if std::mem::take(&mut changes.filling_core) {
+        let clock = ctx.clock;
+        ctx.out.switch(Subsystem::Primary, CORE_FILL, false, Some(true), clock);
+    }
+    for (mine, name) in [(&mut changes.draining_core, CORE_DRAIN), (&mut changes.draining_store, STORE_DRAIN)] {
+        if std::mem::take(mine) {
+            shut_now(ctx, name);
+        }
+    }
 }
 
 /// La pompe de la piscine ne la remplit pas : arrêtée, ou en train de la vider pour le joueur.

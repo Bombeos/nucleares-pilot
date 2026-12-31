@@ -254,6 +254,7 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
 /// Où en est l'arrêt du cœur, à la place de l'écart à la demande ; `None` hors arrêt.
 fn stop_status(k: &KeyValues) -> Option<(&'static str, Color32)> {
     k.stopping().then(|| match k.core_program {
+        _ if k.phase.upkeep.is_some() => (tr!("en maintenance"), theme::BLUE),
         Some(CoreProgram::Stop) => (tr!("mise à l'arrêt en cours"), theme::AMBER),
         Some(CoreProgram::Cooldown) => (tr!("refroidissement du cœur en cours"), theme::BLUE),
         _ => (tr!("à l'arrêt"), theme::BLUE),
@@ -263,7 +264,15 @@ fn stop_status(k: &KeyValues) -> Option<(&'static str, Color32)> {
 /// Phase écrite en haut de la fenêtre, sur toutes les pages : nom, précision, couleurs des deux. Pendant une
 /// mise à l'arrêt, ce qu'elle attend, et d'abord ce qu'elle attend du joueur : le cœur est encore chaud et la
 /// phase mesurée dirait « Puissance, stable » (partie du 28/12/2026 : disjoncteur attendu 95 s sans être vu).
+///
+/// Pendant la maintenance de toute la centrale, où elle en est : les barres que le joueur sort pour les changer ne sont
+/// pas un démarrage.
 pub fn phase_line(k: &KeyValues) -> (String, String, Color32, Color32) {
+    if let Some(upkeep) = &k.phase.upkeep {
+        let name = if upkeep.restoring { tr!("Remise en service") } else { tr!("Maintenance") };
+        let color = if upkeep.asks { theme::AMBER } else { theme::SOFT };
+        return (name.to_string(), upkeep.detail.shown().to_string(), theme::BLUE, color);
+    }
     if k.core_program == Some(CoreProgram::Stop) {
         let open: Vec<String> = (1..).zip(k.breakers_to_open).filter(|(_, open)| *open).map(|(n, _)| n.to_string()).collect();
         let (detail, color) = if !open.is_empty() {
@@ -384,6 +393,7 @@ fn instruments(ui: &mut egui::Ui, rect: Rect, settings: &Settings, report: Optio
         note: match k.core_program {
             _ if k.holds_temp() => tr!("visée {:.0} °C", k.core_temp_target),
             Some(CoreProgram::Stop | CoreProgram::Cooldown) => tr!("vers {:.0} °C", k.core_cold_temp),
+            _ if k.phase.upkeep.is_some() => tr!("en maintenance").to_string(),
             _ => tr!("à l'arrêt").to_string(),
         },
         range,
@@ -427,7 +437,10 @@ fn instruments(ui: &mut egui::Ui, rect: Rect, settings: &Settings, report: Optio
     };
     let service = k.pressurizer_operative.unwrap_or(settings.pressurizer.default_operative);
     let pressure_alert = settings.pressurizer.low_alert.max(settings.pressurizer.high_alert);
+    // Sans chaleur, le circuit n'a pas de pression à tenir : basse, elle ne se signale plus.
+    let slack = stopped && k.core_temp.is_some_and(|t| t <= 150.0) && k.pressurizer_pressure.is_some_and(|p| p < service);
     let pressure_color = match k.pressurizer_pressure.map(|p| (p - service).abs()) {
+        _ if slack => theme::GOLD,
         Some(gap) if gap > pressure_alert => theme::RED,
         Some(gap) if gap > 5.0 => theme::AMBER,
         _ => theme::GOLD,
@@ -876,7 +889,8 @@ pub fn metrics(sub: Subsystem, settings: &Settings, report: Option<&PilotReport>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::StillLit;
+    use crate::control::{StillLit, Upkeep};
+    use crate::lang::text;
 
     fn all_frames(f: &Frames) -> Vec<Rect> {
         f.hero.iter().copied().chain([f.alerts]).chain(f.cards.iter().copied()).collect()
@@ -980,6 +994,19 @@ mod tests {
         assert_eq!((k.shown_demand(), stop_status(&k).map(|s| s.0)), (None, Some("à l'arrêt")));
         k.phase.phase = Phase::Power;
         assert_eq!((k.shown_demand(), stop_status(&k)), (Some(50.8), None));
+    }
+
+    #[test]
+    fn la_maintenance_ne_s_affiche_pas_comme_un_demarrage() {
+        crate::lang::set(crate::lang::Lang::French);
+        let mut k = KeyValues { demand_mw: Some(107.0), power_mw: Some(0.0), rods_extraction: Some(100.0), ..KeyValues::default() };
+        k.phase.phase = Phase::Shutdown;
+        let upkeep = Upkeep { detail: text!("prêt, tu peux réparer et remplacer"), ..Upkeep::default() };
+        k.phase.upkeep = Some(upkeep.clone());
+        assert_eq!(phase_line(&k), ("Maintenance".into(), "prêt, tu peux réparer et remplacer".into(), theme::BLUE, theme::SOFT));
+        assert_eq!((k.shown_demand(), stop_status(&k)), (None, Some(("en maintenance", theme::BLUE))));
+        k.phase.upkeep = Some(Upkeep { restoring: true, asks: true, ..upkeep });
+        assert_eq!((phase_line(&k).0.as_str(), phase_line(&k).3), ("Remise en service", theme::AMBER));
     }
 
     #[test]

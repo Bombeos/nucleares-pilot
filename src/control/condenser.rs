@@ -524,8 +524,9 @@ impl CondenserLoop {
                  jeu : circulation à 33 %, SMSI à 100 % jusqu'à 45 % de rétention, puis pompe à vide en STARTUP"),
             );
         }
+        // Vidé pour la maintenance, ou en train de se remplir : la page Maintenance suit son niveau.
         if let Some(l) = level
-            && self.level_bad.check(l < s.level_low_alert || l > s.level_high_alert, ctx.clock, 10.0)
+            && self.level_bad.check((l < s.level_low_alert || l > s.level_high_alert) && phase.upkeep.is_none(), ctx.clock, 10.0)
         {
             ctx.alert(
                 Level::Warning,

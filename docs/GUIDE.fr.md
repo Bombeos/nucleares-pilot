@@ -237,6 +237,7 @@ Affichée en premier en haut de la fenêtre, déduite des mesures (même quand t
 | Démarrage | barres qui sortent, cœur pas encore à sa température (consigne − 20 °C) |
 | Puissance | cœur à sa température ; « stable » au bout d'1 min |
 | Baisse / mise à l'arrêt | on vient de la puissance et le cœur est retombé 30 °C sous la température qu'il devait avoir, barres pas encore à fond. Monter la température cible n'en est pas une : le cœur reste en puissance pendant qu'il chauffe, et les turbines gardent leur charge |
+| Maintenance, puis Remise en service | toute la centrale est en maintenance : l'étape en cours s'affiche à la place de la demande. Sortir les barres pour les changer ne compte pas comme un démarrage |
 
 Les seuils se règlent dans « Réglages avancés » de la carte du bore (partie « Phases »). Le bore,
 le cœur, les GV et le condenseur s'en servent ; les autres éléments suivront, chacun dans son propre bloc.
@@ -401,7 +402,12 @@ qui va se passer, et les éléments concernés passent en AUTO.
      enfoncées à fond, et aucune cellule ne descend avant** ;
   5. pompes des GV puis pompes primaires relancées ;
   6. **« Tu peux redémarrer le cœur »** (environ 25 minutes en vitesse ×1, 15 si le CST a été gardé) : les automatismes
-     remplissent les GV, remettent le bore parti avec l'eau du cœur, et le CST finit de se remplir.
+     remplissent les GV, remettent le bore parti avec l'eau du cœur, et le CST finit de se remplir ;
+  7. **cuve du cœur ramenée entre 2300 et 2350 sur le cadran du jeu**, que les circuits aient été vidés ou non. Trop haute
+     (le jeu la remplit à 2428 en la réparant), le pilote ouvre la vanne « RCV Valve » : le trop-plein part dans le CST, à
+     100 litres par seconde. Si le CST est plein, il ouvre aussi sa vidange. Trop basse (les pompes primaires remplissent
+     leur circuit), la pompe du cœur en rajoute, tant que tu n'as pas redémarré le cœur. Il attend chaque fois que le niveau
+     soit stable, et ne vide plus rien une fois le cœur au-dessus de 130 °C.
 
   Pendant ce temps, il **remplit la piscine du cœur**, si elle a été vidée pour ouvrir les trappes. Referme d'abord toutes ses
   trappes et ses portes : le jeu ne laisse pas tourner sa pompe sinon. Une piscine vide prend environ 6 minutes en vitesse
@@ -415,7 +421,7 @@ qui va se passer, et les éléments concernés passent en AUTO.
 
   **La pompe du cœur verse encore plusieurs secondes une fois coupée** (2 400 L en vitesse ×1, environ 1 500 L en ×4) : le
   pilote la coupe d'avance. Pendant que tu dors, le jeu va trop vite pour l'arrêter à temps : elle attend ton réveil. Si tu
-  t'endors alors qu'elle tourne déjà, le pilote la coupe, mais le cœur dépassera quand même 2300. La pompe
+  t'endors alors qu'elle tourne déjà, le pilote la coupe, le cœur dépasse 2350 et le trop-plein part à ton réveil. La pompe
   de la piscine attend aussi ton réveil : elle tournerait à vide, la piscine une fois pleine. Celle du condenseur attend
   30 s de plus, et si tu t'es endormi pendant qu'elle tournait, le pilote évacue le trop-plein par la purge.
 

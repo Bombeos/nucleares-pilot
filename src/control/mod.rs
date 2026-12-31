@@ -69,7 +69,7 @@ pub use grid::GridGauge;
 pub use handover::Handover;
 pub use maintenance::{MaintenanceReport, Stage, StepState};
 pub use outbox::{Command, CommandValue, Outbox, ValveAction};
-pub use phase::{Phase, PhaseInfo};
+pub use phase::{Phase, PhaseInfo, Upkeep};
 pub use plant::{Plant, ValvePanel, Values};
 pub use quench::{Care, StillLit};
 pub use pump_speed::PumpSpeeds;
@@ -691,7 +691,8 @@ impl Pilot {
             pump_speed: std::array::from_fn(|i| pumps_led.then(|| pump_speed::usual(i, &plant, settings, &past))),
         };
         let core_target = self.core_target.update(&plant, settings, &self.last_key.phase, situation, dt, self.clock);
-        let phase = self.phase.update(&plant, settings, core_target.now, self.clock, temp_rate);
+        let upkeep = self.maintenance.upkeep(&plant);
+        let phase = self.phase.update(&plant, settings, core_target.now, self.clock, temp_rate, upkeep);
 
         let mut alerts = Vec::new();
         // Composants améliorés : mesures et facteurs, avant les automatismes qui s'en servent.
