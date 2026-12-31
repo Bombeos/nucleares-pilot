@@ -320,6 +320,8 @@ pub struct MaintenanceReport {
     pub rows: Vec<ServiceRow>,
     /// Le rapport du jeu ne montre que ce qui se répare : filtre « seulement les dangers » de la tablette.
     pub filtered: bool,
+    /// Titres du rapport du jeu que le pilote ne connaît pas ([`super::wear::WearReport::unread`]).
+    pub unread: Vec<String>,
     /// De quand date l'usure, et si elle est trop vieille pour s'y fier.
     pub reading: Option<(Text, bool)>,
     /// Pourquoi la dernière demande est refusée.
@@ -792,6 +794,7 @@ impl Maintenance {
             rods_awaited,
             rows,
             filtered: p.valves.wear.as_ref().is_some_and(|w| w.filtered),
+            unread: p.valves.wear.as_ref().map(|w| w.unread.clone()).unwrap_or_default(),
             reading: self.conditions.reading(),
             notice: self.notice.as_ref().map(|(why, _)| why.clone()),
             loops: std::array::from_fn(|i| loop_refusal(p, i)),

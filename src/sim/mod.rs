@@ -2316,7 +2316,8 @@ impl Sim {
         100.0 * 100.0 / (1.04 * self.gc.onset)
     }
 
-    /// Réponse de MAINTENANCE_REPORT_HTML : les parties du rapport du jeu, comme dans la partie de l'auteur.
+    /// Réponse de MAINTENANCE_REPORT_HTML : les parties du rapport du jeu, comme dans la partie de l'auteur, aux
+    /// titres de la version 2.2.26.230.
     pub fn maintenance_report(&self) -> String {
         let integrity = |part: Part| match part {
             Part::Transformer(i) => self.transformers.integrity[i],
@@ -2359,10 +2360,10 @@ impl Sim {
         let mut sections = vec![
             ("CŒUR DU RÉACTEUR", format!("Intégrité: {:.0}%<br>Usure: {:03}% <br>", integrity(Part::Core), self.wear_of(Part::Core) as u32)),
             (
-                "BARRES DE COMMANDE",
+                "BARRES DE CONTRÔLE",
                 format!("{}<br>Capacité d'absorption :<br>Barres | 01 | 02 | 03 | 04 | 05 | 06 | 07 | 08<br>{rods}", vessel("", Part::Rods)),
             ),
-            ("CARTE DES BARRES DE COMMANDE", "Statut : ACTIVE<br>Endommagée : ---<br>".into()),
+            ("CARTE DES BARRES DE CONTRÔLE", "Statut : ACTIVE<br>Endommagée : ---<br>".into()),
             (
                 "POMPES DE CIRCULATION",
                 format!(
@@ -2409,7 +2410,7 @@ impl Sim {
             ),
             ("INTÉGRITÉ DES RÉSERVOIRS", format!("RÉSERVOIR EXTERNE {:.0}%<br><br>", integrity(Part::Tanks)).repeat(10)),
             (
-                "POMPES HYDRAULIQUES DES BARRES DE COMMANDE",
+                "POMPES HYDRAULIQUES DES BARRES DE CONTRÔLE",
                 (0..FUEL_BAYS).map(|i| whole(&format!("Banque {}", i + 1), Part::RodPump(i), true)).collect(),
             ),
             ("ÉTAT DES BARRES DE COMBUSTIBLE", "Baie | Intégrité : 100% | Fissile : 091%<br>".repeat(FUEL_BAYS)),

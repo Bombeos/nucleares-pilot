@@ -358,6 +358,28 @@ fn l_ordre_du_rapport_ne_change_rien() {
     }
 }
 
+/// Une mise à jour du jeu renomme une partie du rapport : le pilote ne dit pas « rien à réparer » de ce qu'il n'a
+/// pas lu.
+#[test]
+fn une_partie_non_reconnue_n_est_pas_dite_en_bon_etat() {
+    let (mut sim, mut pilot, s) = producing();
+    let whole = sim.maintenance_report();
+    sim.old_report = Some(whole.replace(">CONDENSEUR<", ">CONDENSEUR PRINCIPAL<"));
+    let rows = read(&mut sim, &mut pilot, &s);
+    let condenser = row(&rows, Part::Condenser);
+    assert_eq!((condenser.grade(), condenser.wear), (Grade::Unknown, None), "{condenser:?}");
+    assert!(condenser.advice.contains("n'a pas reconnu"), "{}", condenser.advice);
+    assert_eq!(row(&rows, Part::Core).grade(), Grade::Good);
+    let report = pilot.report().maintenance;
+    assert_eq!((report.unread, report.filtered), (vec!["CONDENSEUR PRINCIPAL".to_string()], false));
+    // Filtre de la tablette : là, ce qui manque n'a rien à réparer.
+    let start = whole.find("<b><span style=\"color: yellow;\">POMPE À VIDE").unwrap();
+    sim.old_report = Some(whole[start..].to_string());
+    let rows = read(&mut sim, &mut pilot, &s);
+    assert_eq!(row(&rows, Part::Condenser).advice, "rien à réparer");
+    assert!(pilot.report().maintenance.filtered);
+}
+
 #[test]
 fn les_remarques_du_jeu_et_les_vannes() {
     let (mut sim, mut pilot, s) = producing();

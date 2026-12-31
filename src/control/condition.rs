@@ -479,10 +479,14 @@ impl ConditionTracker {
         }
         let grade = row.grade();
         if grade == Grade::Unknown {
-            // Le filtre de la tablette ne laisse dans le rapport que ce qui se répare.
+            // Le filtre de la tablette ne laisse dans le rapport que ce qui se répare. Mais une partie que le
+            // pilote n'a pas reconnue peut être celle de ce composant : il n'en sait alors rien.
             (row.wear_grade, row.advice) = match report {
                 None => (Grade::Unknown, text!("usure pas encore lue")),
                 Some(r) if r.is_empty() => (Grade::Unknown, text!("usure pas encore lue")),
+                Some(r) if !r.unread.is_empty() && r.get(part).is_none() => {
+                    (Grade::Unknown, text!("état inconnu : le pilote n'a pas reconnu tout le rapport du jeu"))
+                }
                 Some(r) if r.filtered => (Grade::Good, text!("rien à réparer")),
                 Some(_) => (Grade::Unknown, text!("le rapport du jeu n'en parle pas")),
             };

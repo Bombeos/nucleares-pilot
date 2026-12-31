@@ -3,7 +3,9 @@
 //! Le rapport est un texte mis en page, dans la langue du jeu. L'ordre de ses parties change d'une partie à
 //! l'autre (le jeu les range dans l'ordre où leurs composants ont été ajoutés), et leur nombre aussi : chacune
 //! se reconnaît donc à son titre, dans les sept langues du jeu ([`TITLES`]). Une partie au titre inconnu est
-//! sautée : mieux vaut ne rien savoir d'un composant que lui donner l'usure d'un autre.
+//! sautée : mieux vaut ne rien savoir d'un composant que lui donner l'usure d'un autre. Son titre est retenu
+//! ([`WearReport::unread`]) : une mise à jour du jeu peut en renommer, et ce qui n'a pas été lu n'est pas en
+//! bon état pour autant.
 //!
 //! Le jeu ne le refait que quand le joueur demande une analyse de maintenance : entre deux, il ne bouge pas.
 //!
@@ -80,7 +82,7 @@ enum Section {
 }
 
 /// Titre de chaque partie, en français, anglais, espagnol, allemand, russe, ukrainien et chinois (fichiers de
-/// langue du jeu du 20/12/2026).
+/// langue du jeu du 20/12/2026). Le jeu en a renommé depuis : voir [`RENAMED`].
 const TITLES: [(Section, [&str; 7]); 22] = [
     (
         Section::Core,
@@ -310,12 +312,175 @@ const TITLES: [(Section, [&str; 7]); 22] = [
     ),
 ];
 
+/// Titres renommés par la version 2.2.26.230 du jeu (31/12/2026), par langue : son rang dans [`TITLES`], qui
+/// garde les anciens pour les joueurs qui n'ont pas encore mis le jeu à jour.
+const RENAMED: [(usize, &[(Section, &str)]); 6] = [
+    // Français.
+    (
+        0,
+        &[
+            (Section::Rods, "BARRES DE CONTRÔLE"),
+            (Section::RodPumps, "POMPES HYDRAULIQUES DES BARRES DE CONTRÔLE"),
+        ],
+    ),
+    // Anglais.
+    (1, &[(Section::RodPumps, "CONTROL ROD HYDRAULIC MOTORS")]),
+    // Espagnol.
+    (2, &[(Section::RodPumps, "MOTORES HIDRÁULICOS DE BARRAS DE CONTROL")]),
+    // Allemand.
+    (
+        3,
+        &[
+            (Section::Cables, "ELEKTROKABEL"),
+            (Section::DosingPump, "BOR-DOSIERPUMPE"),
+            (Section::Ejectors, "DAMPFSTRAHL-LUFTSAUGER"),
+            (Section::FreightPumps, "LADEPUMPEN"),
+            (Section::Heaters, "DRUCKHALTERHEIZUNG"),
+            (Section::RodPumps, "STEUERSTAB-HYDRAULIKMOTOREN"),
+            (Section::Tanks, "BEHÄLTERINTEGRITÄT"),
+        ],
+    ),
+    // Russe.
+    (
+        4,
+        &[
+            (Section::Cables, "ЭЛЕКТРИЧЕСКИЕ КАБЕЛИ"),
+            (Section::ChemicalPumps, "ХИМИЧЕСКИЕ ЦИРКУЛЯЦИОННЫЕ НАСОСЫ"),
+            (Section::DosingPump, "НАСОС-ДОЗАТОР БОРА"),
+            (Section::FreightPumps, "ПОДПИТОЧНЫЕ НАСОСЫ"),
+            (Section::Heaters, "ЭЛЕКТРОНАГРЕВАТЕЛИ КОМПЕНСАТОРА ДАВЛЕНИЯ"),
+            (Section::IonColumn, "ИОНООБМЕННЫЙ ФИЛЬТР"),
+            (Section::RodPumps, "ГИДРОДВИГАТЕЛИ РЕГУЛИРУЮЩИХ СТЕРЖНЕЙ"),
+            (Section::Tanks, "ЦЕЛОСТНОСТЬ БАКОВ"),
+        ],
+    ),
+    // Chinois.
+    (
+        6,
+        &[
+            (Section::Alternators, "汽轮发电机"),
+            (Section::Condenser, "凝汽器"),
+            (Section::DosingPump, "加硼计量泵"),
+            (Section::Ejectors, "射汽抽气器"),
+            (Section::FreightPumps, "充水泵"),
+            (Section::Heaters, "稳压器电加热器"),
+            (Section::IonColumn, "离子交换柱"),
+            (Section::RodPumps, "控制棒液压马达"),
+            (Section::Tanks, "容器完整性"),
+        ],
+    ),
+];
+
+/// Titres des parties qui ne parlent d'aucun composant suivi : carte des barres, zones et combinaisons contaminées,
+/// batteries de secours, tuyauteries, déchets, radiations, combustible, fragments de barres, grue. Dans les mêmes
+/// langues, d'après la version 2.2.26.230 du jeu.
+const SKIPPED: [&[&str]; 7] = [
+    &[
+        "CARTE DES BARRES DE CONTRÔLE",
+        "ZONES CONTAMINÉES",
+        "COMBINAISONS DE PROTECTION",
+        "BATTERIES DE SECOURS",
+        "TUYAUTERIES",
+        "DÉCHETS RADIOACTIFS",
+        "RAYONNEMENT ÉMIS",
+        "ÉTAT DES BARRES DE COMBUSTIBLE",
+        "FRAGMENTS DE BARRES DE CONTRÔLE",
+        "GRUE D'EXPLOITATION",
+    ],
+    &[
+        "CONTROL ROD CIRCUIT BOARD",
+        "CONTAMINATED AREAS",
+        "HAZMAT SUITS",
+        "EMERGENCY BATTERIES",
+        "PIPES",
+        "RADIOACTIVE WASTE",
+        "CHEMICAL WASTE",
+        "RADIATION EMITTED",
+        "FUEL CELL STATUS",
+        "CONTROL ROD FRAGMENTS",
+        "OPERATING CRANE",
+    ],
+    &[
+        "TABLERO DE CIRCUITO DE LA BARRA DE CONTROL",
+        "ÁREAS CONTAMINADAS",
+        "TRAJES HAZMAT",
+        "BATERÍAS DE EMERGENCIA",
+        "TUBERÍAS",
+        "RESIDUOS RADIACTIVOS",
+        "RESIDUOS QUÍMICOS",
+        "EMISIÓN DE RADIACIÓN",
+        "ESTADO DEL ELEMENTO COMBUSTIBLE",
+        "FRAGMENTOS DE BARRA DE CONTROL",
+        "GRÚA EN FUNCIONAMIENTO",
+    ],
+    &[
+        "STEUERSTAB-PLATINE",
+        "KONTAMINIERTE BEREICHE",
+        "SCHUTZANZÜGE",
+        "NOTSTROMBATTERIEN",
+        "ROHRLEITUNGEN",
+        "RADIOAKTIVER ABFALL",
+        "CHEMIEABFÄLLE",
+        "ABGEGEBENE STRAHLUNG",
+        "ZUSTAND DER BRENNELEMENTE",
+        "STEUERSTABFRAGMENTE",
+        "BETRIEBSKRAN",
+    ],
+    &[
+        "ПЛАТА УПРАВЛЕНИЯ РЕГУЛИРУЮЩИХ СТЕРЖНЕЙ",
+        "ЗАГРЯЗНЁННЫЕ ЗОНЫ",
+        "ЗАЩИТНЫЕ КОСТЮМЫ",
+        "АВАРИЙНЫЕ АККУМУЛЯТОРЫ",
+        "ТРУБОПРОВОДЫ",
+        "РАДИОАКТИВНЫЕ ОТХОДЫ",
+        "ХИМИЧЕСКИЕ ОТХОДЫ",
+        "ИСПУСКАЕМОЕ ИЗЛУЧЕНИЕ",
+        "СОСТОЯНИЕ ТОПЛИВНЫХ СБОРОК",
+        "ФРАГМЕНТЫ РЕГУЛИРУЮЩИХ СТЕРЖНЕЙ",
+        "РАБОЧИЙ КРАН",
+    ],
+    &[
+        "Внутрішній двигун",
+        "ЗАБРУДНЕНІ ОБЛАСТІ",
+        "ЗАХИСНІ КОСТЮМИ",
+        "АВАРІЙНІ БАТАРЕЇ",
+        "ТРУБОПРОВОДИ",
+        "РАДІОАКТИВНІ ВІДХОДИ",
+        "ВИПРОМІНЮВАННЯ",
+        "СТАТУС ПАЛИВНИХ БЛОКІВ",
+        "ФРАГМЕНТИ КЕРУЮЧОГО СТРИЖНЯ",
+        "РОБОЧИЙ КРАН",
+    ],
+    &[
+        "控制棒控制电路板",
+        "污染区域",
+        "防护服",
+        "应急蓄电池",
+        "管道",
+        "放射性废物",
+        "化学废物",
+        "辐射释放",
+        "燃料组件状态",
+        "控制棒碎片",
+        "作业吊车",
+    ],
+];
+
 /// Parties présentes dans tout rapport complet.
 const ALWAYS: [Section; 4] = [Section::Core, Section::Pressurizer, Section::Condenser, Section::CirculationPumps];
 
 impl Section {
     fn titled(title: &str) -> Option<Self> {
-        TITLES.iter().find(|(_, titles)| titles.contains(&title)).map(|(section, _)| *section)
+        let usual = TITLES.iter().find(|(_, titles)| titles.contains(&title)).map(|(section, _)| *section);
+        let renamed = || RENAMED.iter().flat_map(|(_, titles)| *titles).find(|(_, renamed)| *renamed == title);
+        usual.or_else(|| renamed().map(|(section, _)| *section))
+    }
+
+    /// Ce titre a été renommé : le jeu qui l'écrit n'a pas la version 2.2.26.230.
+    fn outdated(title: &str) -> bool {
+        RENAMED.iter().any(|(lang, renamed)| {
+            TITLES.iter().any(|(section, titles)| titles[*lang] == title && renamed.iter().any(|(other, _)| other == section))
+        })
     }
 
     /// Composant de la ligne `i` (parmi celles qui ont un pourcentage), pour les parties d'une ligne par
@@ -390,6 +555,8 @@ pub struct WearReport {
     /// Il manque une partie que le rapport complet donne toujours ([`ALWAYS`]) : le joueur a coché le filtre
     /// « seulement les dangers » de la tablette.
     pub filtered: bool,
+    /// Titres que le pilote ne connaît pas : il ignore de quels composants parlent ces parties.
+    pub unread: Vec<String>,
 }
 
 impl WearReport {
@@ -401,6 +568,10 @@ impl WearReport {
         // Lignes avec un pourcentage déjà lues dans cette partie, et le composant de la dernière.
         let (mut row, mut last) = (0, None);
         let mut rods_seen = false;
+        let mut outdated = false;
+        // Le jeu ne va pas à la ligne après « RAYONNEMENT ÉMIS » ni après les fragments de barres : le titre
+        // suivant s'y colle.
+        let html = html.replace("<b>", "<br><b>");
         for line in html.split("<br>") {
             let text = without_tags(line);
             let text = text.trim();
@@ -411,6 +582,12 @@ impl WearReport {
                     section = known;
                     (row, last) = (0, None);
                     seen.extend(known);
+                    outdated |= Section::outdated(text);
+                    // En ukrainien, l'état de la grue est sur la ligne de son titre.
+                    let title = text.split([':', '：']).next().unwrap_or_default().trim_end();
+                    if known.is_none() && !title.is_empty() && !SKIPPED.iter().any(|titles| titles.contains(&title)) {
+                        report.unread.push(title.to_string());
+                    }
                 } else if section.is_some_and(Section::notes_below) {
                     report.note(last, text);
                 } else if section == Some(Section::Valves) && row == 0 {
@@ -434,7 +611,14 @@ impl WearReport {
         {
             rods.integrity = rods.integrity.filter(|x| *x > 0.0);
         }
-        report.filtered = ALWAYS.iter().any(|section| !seen.contains(section));
+        // Tous les titres de composants des versions d'avant sont dans TITLES : le reste n'en est pas un.
+        if outdated {
+            report.unread.clear();
+        }
+        // Le filtre enlève toujours les barres de contrôle. Et une partie qui manque peut aussi être l'une de
+        // celles au titre inconnu.
+        let missing = ALWAYS.iter().filter(|section| !seen.contains(section)).count();
+        report.filtered = !seen.contains(&Section::Rods) && missing > report.unread.len();
         (!seen.is_empty()).then_some(report)
     }
 
@@ -659,6 +843,75 @@ mod tests {
                 assert!(!TITLES[..n].iter().any(|(_, others)| others.contains(title)), "« {title} » en double");
             }
         }
+    }
+
+    /// Titre de cette partie dans cette langue, selon la version du jeu.
+    fn title(section: Section, lang: usize, updated: bool) -> &'static str {
+        let renamed = RENAMED.iter().filter(|(l, _)| updated && *l == lang).flat_map(|(_, titles)| *titles).find(|(s, _)| *s == section);
+        renamed.map_or_else(|| TITLES.iter().find(|(s, _)| *s == section).unwrap().1[lang], |(_, title)| *title)
+    }
+
+    /// Un rapport complet, dont chaque partie a une ligne à 90 % d'intégrité et 20 % d'usure.
+    fn full(lang: usize, updated: bool, skipped: &[&str]) -> String {
+        let titles = TITLES.iter().map(|(section, _)| title(*section, lang, updated));
+        titles.chain(skipped.iter().copied()).map(|t| format!("<b><span>{t}</span></b><br><br>1: 90% | 20%<br><br>")).collect()
+    }
+
+    /// Toutes les langues du jeu, avant et après la mise à jour qui a renommé des titres.
+    #[test]
+    fn chaque_partie_se_lit_dans_toutes_les_versions_du_jeu() {
+        for lang in 0..7 {
+            for (updated, skipped) in [(true, SKIPPED[lang]), (false, &["UN TITRE D'AVANT"][..])] {
+                let report = WearReport::parse(&full(lang, updated, skipped)).unwrap();
+                let read = |part: Part| report.get(part).is_some_and(|w| w.present());
+                for (section, _) in &TITLES {
+                    let part = match section {
+                        Section::Core => Part::Core,
+                        Section::Rods => Part::Rods,
+                        Section::IonColumn => Part::IonColumn,
+                        Section::Tanks => Part::Tanks,
+                        Section::Valves => continue,
+                        _ => section.part(0).unwrap(),
+                    };
+                    assert!(part == Part::Rods && report.get(part).is_some() || read(part), "langue {lang}, à jour {updated} : {part:?}");
+                }
+                // L'ukrainien n'a pas changé : rien n'y dit que le jeu est d'avant.
+                let unknown = usize::from(!updated && lang == 5);
+                assert_eq!((report.unread.len(), report.filtered), (unknown, false), "langue {lang}, à jour {updated} : {:?}", report.unread);
+            }
+        }
+        // Aucun titre ne désigne deux parties.
+        let renamed: Vec<&str> = RENAMED.iter().flat_map(|(_, titles)| titles.iter().map(|(_, title)| *title)).collect();
+        for (n, title) in renamed.iter().chain(SKIPPED.iter().flat_map(|titles| *titles)).enumerate() {
+            assert!(!TITLES.iter().any(|(_, titles)| titles.contains(title)), "« {title} » en double");
+            assert!(!renamed[..n.min(renamed.len())].contains(title), "« {title} » en double");
+        }
+    }
+
+    /// La prochaine mise à jour qui renommera une partie : le pilote dit ce qu'il n'a pas su lire, et ne croit pas
+    /// le rapport filtré.
+    #[test]
+    fn un_titre_inconnu_est_signale() {
+        let html = full(6, true, SKIPPED[6]).replace("凝汽器", "新标题");
+        let report = WearReport::parse(&html).unwrap();
+        assert_eq!((report.unread.as_slice(), report.filtered, report.get(Part::Condenser)), (&["新标题".to_string()][..], false, None));
+        // Filtré, avec un titre inconnu : les deux se voient.
+        let start = html.find("<b><span>汽轮机").unwrap();
+        let report = WearReport::parse(&html[start..]).unwrap();
+        assert_eq!((report.unread.len(), report.filtered), (0, true));
+        let report = WearReport::parse(&html[html.find("<b><span>新标题").unwrap()..]).unwrap();
+        assert_eq!((report.unread.len(), report.filtered), (1, true));
+    }
+
+    /// Le jeu ne va pas à la ligne après ce titre-là : la partie suivante s'y colle.
+    #[test]
+    fn une_partie_collee_au_titre_d_avant_se_lit() {
+        let glued = "<b><span style=\"color: red;\">RAYONNEMENT ÉMIS</span></b><b><span style=\"color: yellow;\">POMPE À VIDE";
+        let html = LIVE.replace("<b><span style=\"color: yellow;\">POMPE À VIDE", glued);
+        assert_ne!(html, LIVE);
+        assert_eq!(WearReport::parse(&html), WearReport::parse(LIVE));
+        let counted = html.replace("RAYONNEMENT ÉMIS</span></b>", "FRAGMENTS DE BARRES DE CONTRÔLE</span></b><br><br>Quantité : 3");
+        assert_eq!(WearReport::parse(&counted), WearReport::parse(LIVE));
     }
 
     /// Filtre « seulement les dangers » de la tablette : le rapport ne garde que ce qui se répare.

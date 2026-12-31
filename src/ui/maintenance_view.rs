@@ -34,9 +34,11 @@ pub fn menu_alert(report: Option<&PilotReport>) -> Option<Level> {
 /// Pastille du menu : la couleur du composant le plus mal en point, et ce qu'elle veut dire. Rien tant que
 /// l'usure n'est pas lue.
 pub fn menu_state(report: Option<&PilotReport>) -> Option<(Color32, String)> {
-    let rows = &report?.maintenance.rows;
-    let grade = worst(rows);
-    (grade > Grade::Unknown).then(|| (grade_color(grade), verdict(rows).into_iter().map(|(text, _)| text).collect::<Vec<_>>().join("\n")))
+    let m = &report?.maintenance;
+    let grade = worst(&m.rows);
+    // Pas de vert tant que le pilote n'a pas reconnu tout le rapport.
+    let color = if grade < Grade::Plan && !m.unread.is_empty() { theme::MUTED } else { grade_color(grade) };
+    (grade > Grade::Unknown).then(|| (color, verdict(m).into_iter().map(|(text, _)| text).collect::<Vec<_>>().join("\n")))
 }
 
 fn worst(rows: &[ServiceRow]) -> Grade {
@@ -54,7 +56,8 @@ fn grade_color(grade: Grade) -> Color32 {
 }
 
 /// L'état de tous les composants en une ou deux phrases : ceux qui demandent quelque chose, par leur nom.
-fn verdict(rows: &[ServiceRow]) -> Vec<(String, Color32)> {
+fn verdict(m: &MaintenanceReport) -> Vec<(String, Color32)> {
+    let rows = &m.rows;
     let named = |grade: Grade| {
         let names: Vec<Text> = rows.iter().filter(|r| r.grade() == grade).map(|r| r.name.clone()).collect();
         (!names.is_empty()).then(|| names.joined(", ").shown().to_string())
@@ -65,6 +68,9 @@ fn verdict(rows: &[ServiceRow]) -> Vec<(String, Color32)> {
     if lines.is_empty() {
         lines.push(match worst(rows) {
             Grade::Unknown => (tr!("L'usure des composants n'est pas encore lue").into(), theme::MUTED),
+            _ if !m.unread.is_empty() => {
+                (tr!("Les composants lus sont en bon état, mais le pilote n'a pas reconnu tout le rapport du jeu").into(), theme::SOFT)
+            }
             _ => (tr!("Tous les composants sont en bon état").into(), theme::GREEN),
         });
     }
@@ -141,7 +147,7 @@ fn state_card(ui: &mut egui::Ui, settings: &mut Settings, report: Option<&PilotR
     };
     let m = &report.maintenance;
     ui.label(theme::title(tr!("Maintenance"), 20.0));
-    for (text, color) in verdict(&m.rows) {
+    for (text, color) in verdict(m) {
         paragraph(ui, text, 14.0, color);
     }
     ui.add_space(6.0);
@@ -527,6 +533,16 @@ fn components_card(ui: &mut egui::Ui, m: Option<&MaintenanceReport>) {
             theme::AMBER,
         );
     }
+    if !m.unread.is_empty() {
+        let titles = m.unread.join(", ");
+        paragraph(
+            ui,
+            tr!("Le pilote ne reconnaît pas ces parties du rapport d'entretien du jeu : {titles}. Regarde l'état de leurs composants sur la \
+                 tablette du jeu."),
+            12.5,
+            theme::AMBER,
+        );
+    }
     ui.add_space(4.0);
     let width = ui.available_width();
     let widths = columns(width);
@@ -630,21 +646,31 @@ mod tests {
     use crate::lang::{self, Lang};
     use crate::sim::Sim;
 
+    fn drive(sim: &mut Sim, pilot: &mut Pilot, settings: &Settings, cycles: usize) -> PilotReport {
+        for _ in 0..cycles {
+            let values = sim.values();
+            pilot.set_valves(sim.panel());
+            for command in pilot.step(&values, settings, 0.5) {
+                let text = command.value.format(&settings.commands);
+                sim.post(&command.variable, &text).unwrap();
+            }
+            sim.step(0.5);
+        }
+        pilot.report()
+    }
+
+    /// Un rapport du jeu dont une mise à jour a renommé deux parties.
+    fn half_read() -> PilotReport {
+        let mut sim = Sim::cold_shutdown();
+        let renamed = sim.maintenance_report().replace(">CONDENSEUR<", ">ЭЛЕКТРОНАГРЕВАТЕЛИ КОМПЕНСАТОРА ДАВЛЕНИЯ<");
+        sim.old_report = Some(renamed.replace(">POMPES DE CIRCULATION<", ">POMPES HYDRAULIQUES DES CIRCUITS<"));
+        drive(&mut sim, &mut Pilot::new(), &Settings::default(), 4)
+    }
+
     /// Rapports du faux jeu à chaque moment : avant, à l'arrêt, prêt, remise en service, demande refusée.
     fn reports(settings: &mut Settings) -> Vec<PilotReport> {
         let (mut sim, mut pilot) = (Sim::cold_shutdown(), Pilot::new());
-        let mut run = |settings: &Settings, cycles: usize| {
-            for _ in 0..cycles {
-                let values = sim.values();
-                pilot.set_valves(sim.panel());
-                for command in pilot.step(&values, settings, 0.5) {
-                    let text = command.value.format(&settings.commands);
-                    sim.post(&command.variable, &text).unwrap();
-                }
-                sim.step(0.5);
-            }
-            pilot.report()
-        };
+        let mut run = |settings: &Settings, cycles: usize| drive(&mut sim, &mut pilot, settings, cycles);
         (settings.maintenance.depressurize, settings.maintenance.half_pool, settings.maintenance.lift_rods) = (true, true, true);
         let mut all = vec![run(settings, 4)];
         settings.enter_maintenance(MaintenanceTarget::Plant);
@@ -655,7 +681,19 @@ mod tests {
         assert_eq!(all[0].maintenance.job, None);
         assert!(all[1].maintenance.job.is_some() && !all[2].maintenance.rows.is_empty());
         assert_eq!(all[3].maintenance.job.as_ref().map(|j| j.stage), Some(Stage::Restoring));
+        all.push(half_read());
         all
+    }
+
+    /// Tant que le pilote n'a pas reconnu tout le rapport du jeu, il ne dit pas que tout va bien.
+    #[test]
+    fn pas_de_vert_sur_un_rapport_mal_reconnu() {
+        let shown = |report: &PilotReport| (verdict(&report.maintenance), menu_state(Some(report)).unwrap().0);
+        let whole = shown(&drive(&mut Sim::cold_shutdown(), &mut Pilot::new(), &Settings::default(), 4));
+        let renamed = shown(&half_read());
+        assert_eq!((whole.0[0].0.as_str(), whole.1), ("Tous les composants sont en bon état", theme::GREEN));
+        assert!(renamed.0[0].0.contains("n'a pas reconnu"), "{:?}", renamed.0);
+        assert_eq!(renamed.1, theme::MUTED);
     }
 
     #[test]

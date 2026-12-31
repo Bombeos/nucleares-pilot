@@ -368,6 +368,9 @@ que le jeu accepte sa réparation. Le chiffre change de couleur aux seuils marqu
   des nouvelles à la sauvegarde suivante (la tienne, ou l'automatique de minuit).
 - **Filtre de la tablette** : si « seulement les dangers » est coché dans le rapport de maintenance du jeu, le pilote ne
   reçoit que les composants à réparer. La page le dit.
+- **Titres du rapport** : le pilote reconnaît chaque partie du rapport du jeu à son titre, dans les sept langues du jeu,
+  avant et après sa version 2.2.26.230 qui en a renommé. Si une mise à jour en renomme d'autres, la page donne les titres
+  inconnus et marque leurs composants « état inconnu », jamais « rien à réparer ».
 - Le jeu accepte l'entretien au-dessus de 10 % d'usure.
 
 ### Mode maintenance

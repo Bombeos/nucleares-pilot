@@ -350,6 +350,9 @@ its repair. The figure changes color at the limits marked on its bar:
   at the next save (yours, or the automatic one at midnight).
 - **Tablet filter**: when the maintenance report of the game is set to show dangers only, the pilot only receives the
   components to repair. The page says so.
+- **Titles of the report**: the pilot recognizes each part of the game's report by its title, in the seven languages of the
+  game, before and after its version 2.2.26.230, which renamed some. If an update renames others, the page lists the
+  titles it does not know and marks their components "condition unknown", never "nothing to repair".
 - The game accepts maintenance above 10% wear.
 
 ### Maintenance mode
