@@ -140,8 +140,7 @@ vides) pour essayer la mise en service du condenseur et le remplissage des GV.
 Pour voir le pilote s'adapter à des **composants améliorés**, ajoute `--ameliore 2` : au bout de
 5 minutes de jeu, tous les composants du faux jeu donnent deux fois plus d'effet (pompes, turbines,
 condenseur, bore), et la capacité annoncée des pompes double. La carte « Composants améliorés » de
-la page Réglages montre alors les facteurs mesurés passer à ×2 (la circulation du condenseur, réglée
-à la main, reste à ×1).
+la page Réglages montre alors les facteurs mesurés passer à ×2.
 
 Pour voir un cœur à **plusieurs cellules**, ajoute `--cellules 95,88,80` : le combustible restant (%) de chaque
 cellule, de 1 à 9 cellules.
@@ -252,7 +251,7 @@ ensuite la procédure. La carte du cœur affiche le programme en cours et un bou
 | Arrêt | Rien : les barres restent enfoncées. Bouton **« ▶ Démarrer le réacteur »**. |
 | Démarrage et production | 1. **Vérifications** (ordre du jeu) : au moins une pompe primaire en marche ; pour chaque circuit en service, pompe secondaire allumée et GV rempli à 60 % ; pompe de circulation du condenseur en marche ; dose de bore prête si le bore est en AUTO. 2. **Approche de la criticité** : sortie **rapide** jusqu'un peu avant la position d'allumage prévue par le modèle (0,8 % avant, le double tant que le modèle n'a rien appris), puis approche **fine** (0,05 % par seconde) en surveillant `CORE_FACTOR` ; sans `CORE_FACTOR`, paliers de 1 % avec 20 s d'observation comme avant ; si les barres arrivent au maximum sans que le cœur chauffe, le bore (en AUTO) dilue. 3. **Montée en température** : dès que le cœur s'allume, les barres tiennent une **vitesse de chauffe** (0,25 °C/s ≈ 120 °C par heure de jeu, réglable), en ralentissant à l'approche de la cible. 4. **Maintien** (dès la phase « puissance », cible − 20 °C, pour suivre les turbines qui prennent la vapeur) : PID sur la température ; la puissance suit ce que les turbines prélèvent ; à faible puissance (cœur chaud sans turbines), le cœur reste allumé au minimum tant qu'il ne dépasse pas sa cible de 4 °C. Bouton **« ⏹ Mettre à l'arrêt »**. |
 | Mise à l'arrêt | 1. **Découplage** : les barres tiennent la température pendant que les turbines baissent leur charge, et la carte te dit ce que toi seul peux faire (demander l'arrêt de maintenance à la ville, vérifier l'alimentation externe, ouvrir les disjoncteurs). 2. **Insertion de toutes les barres**, d'un coup, dès que la dernière turbine est découplée. Bouton **« ▶ Annuler et reprendre la production »** ; sur la page du cœur, **« Enfoncer les barres sans attendre »** passe l'étape 1. |
-| Refroidissement | Barres enfoncées : pompes primaires, circulation du condenseur et contournement **à 100 %**, GV gardés à leur niveau, jusqu'à ce que le jeu dise le cœur froid (`CORE_TEMP_RESIDUAL`, 55 °C). Si le cœur reste allumé barres à fond, le bore finit l'arrêt (voir plus bas). Tout revient ensuite à sa vitesse normale et le programme repasse à « Arrêt ». Le bore remet la dose d'arrêt. Bouton **« ▶ Démarrer le réacteur »** pour repartir avant la fin ; sur la page du cœur, **« Arrêter de refroidir »** garde le cœur chaud. |
+| Refroidissement | Barres enfoncées : pompes primaires, circulation du condenseur et contournement **à 100 %** (une pompe plus forte que sa tuyauterie : à la vitesse qui la remplit), GV gardés à leur niveau, jusqu'à ce que le jeu dise le cœur froid (`CORE_TEMP_RESIDUAL`, 55 °C). Si le cœur reste allumé barres à fond, le bore finit l'arrêt (voir plus bas). Tout revient ensuite à sa vitesse normale et le programme repasse à « Arrêt ». Le bore remet la dose d'arrêt. Bouton **« ▶ Démarrer le réacteur »** pour repartir avant la fin ; sur la page du cœur, **« Arrêter de refroidir »** garde le cœur chaud. |
 
 **Pourquoi cet ordre.** Il suit l'arrêt automatique du jeu lui-même :
 
@@ -780,6 +779,23 @@ Dans l'ordre de la procédure de démarrage du jeu (lue dans son code) :
    65 %, jusqu'à 100 % : la purge évacue le trop-plein dès le réveil (de 85 à 62 % en 5 minutes environ, en vitesse ×1).
 2. **Circulation** (eau de refroidissement) : mise en marche dès qu'un circuit est en service, à
    **33 % au moins** comme le jeu ; au-dessus, sa vitesse suit la température (40 °C visés).
+   Le pilote lit la **capacité de la pompe** dans le jeu, améliorations comprises. La tuyauterie ne passe que
+   60 000 L/min, le débit d'une pompe de classe A à fond : une pompe plus forte qui tourne plus vite s'use et consomme
+   sans rien refroidir de plus. Donc, une fois le cœur en puissance et le vide fait :
+
+   | Pompe | Débit à fond (L/min) | Vitesse min en production | Vitesse max |
+   |---|---|---|---|
+   | Classe A | 60 000 | 33 % | 100 % |
+   | Classe A améliorée à fond | 90 000 | 22 % | 67 % |
+   | Classe B | 90 000 | 22 % | 67 % |
+   | Classe B améliorée à fond | 135 000 | 15 % | 45 % |
+   | Classe C | 180 000 | 11 % | 34 % |
+   | Classe C améliorée à fond | 270 000 | 10 % | 23 % |
+
+   La vitesse min garde le débit d'une classe A à 33 % ; le pilote accélère si le condenseur chauffe. La vitesse max
+   sert aussi à refroidir le cœur à l'arrêt. Une pompe abîmée tourne moins vite qu'on ne le lui demande : le pilote lui
+   en demande plus. Les améliorations du refroidissement et de la condensation ne demandent aucun réglage : à ce débit,
+   le condenseur est loin de leurs limites.
 3. **Vide**. Dans le jeu, la pompe à vide **tire son eau du réservoir de rétention** (2 000 L) et ne
    fait le vide qu'en le vidant ; seuls les éjecteurs le remplissent, avec de la vapeur. C'est ce qui
    vidait ta rétention (alarme « réservoir de rétention faible » sous 25 %). Donc :
@@ -811,7 +827,7 @@ Dans l'ordre de la procédure de démarrage du jeu (lue dans son code) :
 | Phase | Condenseur |
 |---|---|
 | Arrêt à froid, aucun circuit en service | Le pilote ne touche à rien (tu prépares la centrale). |
-| Circuit en service, pas encore de vapeur | Circulation à 33 %, appoint ; pompe à vide arrêtée, SMSI fermée. |
+| Circuit en service, pas encore de vapeur | Circulation à 33 % quelle que soit la pompe, appoint ; pompe à vide arrêtée, SMSI fermée. |
 | Vapeur dans les GV | SMSI à 100 % (contournement ouvert pour elle) → rétention à 45 % → pompe à vide `STARTUP` → 0,1 bar → `OPERATIONAL`. |
 | Puissance | Vide tenu, rétention à 50 % par l'OMSI d'abord. Si le vide n'est pas encore fait, la carte le dit (« vide PAS ENCORE FAIT ») : la phase affichée est celle du cœur. |
 
@@ -1016,7 +1032,7 @@ de débit à la même vitesse, une turbine améliorée plus de MW pour la même 
 du pilote ont été faits pour un certain effet : s'il double, la régulation réagit deux fois trop
 fort et se met à osciller. L'API du jeu ne donne pas les niveaux d'amélioration, sauf la
 **capacité des pompes** (`COOLANT_SEC_CIRCULATION_PUMP_x_CAPACITY` et
-`COOLANT_CORE_CIRCULATION_PUMP_x_CAPACITY`). Le pilote **mesure donc lui-même**, en marche, ce que
+`COOLANT_CORE_CIRCULATION_PUMP_x_CAPACITY`, et `VALVE_PANEL_JSON` pour celle du condenseur). Le pilote **mesure donc lui-même**, en marche, ce que
 donne chaque actionneur, et le compare à un effet de **référence** : la première mesure sûre (une
 minute de mesure), enregistrée dans `data/composants.json`. Il en tire un **facteur** (×2 =
 composant deux fois plus fort, borné entre ×0,2 et ×5) :
@@ -1028,7 +1044,7 @@ composant deux fois plus fort, borné entre ×0,2 et ×5) :
 | Pompes primaires | capacité annoncée par le jeu | vitesse des pompes (voir « Vitesse automatique des pompes primaires ») ; option pour garder le débit d'origine |
 | Dosage du bore | ppm gagnés par g/min injecté, sur chaque injection | à-coups d'injection raccourcis d'autant |
 | Filtration du bore | part du bore retirée par % de filtre, sur chaque dilution | à-coups de dilution raccourcis d'autant |
-| Circulation du condenseur | pas de mesure fiable | facteur réglé à la main |
+| Circulation du condenseur | capacité annoncée par le jeu, comparée à une pompe de classe A | vitesse de la pompe (voir « Condenseur ») et gains du PID de température divisés par le facteur |
 | Barres | effet appris par le modèle du cœur | chaleur demandée traduite en position des barres |
 
 Quand la capacité d'une pompe change, le pilote adapte **tout de suite**, sans attendre la mesure,
@@ -1040,7 +1056,8 @@ facteur, d'où il vient (mesuré, capacité du jeu, à la main…) et ce qu'il a
 **« Réglages des composants (secours) »** permet, par groupe, de choisir « mesuré » (conseillé),
 « à la main » (tu donnes le facteur, si la mesure se trompe dans ton jeu) ou « ignoré » (réglages
 d'origine). Le bouton **« Prendre l'état actuel comme référence »** sert après avoir réglé des gains
-à la main pour tes composants actuels : tous les facteurs repartent de ×1.
+à la main pour tes composants actuels : tous les facteurs repartent de ×1, sauf celui de la circulation du condenseur,
+toujours comparée à une pompe de classe A.
 
 Sur le faux jeu, des turbines deux fois plus efficaces font battre les vannes d'admission en
 permanence sans compensation (4 800 % de mouvements cumulés en 40 minutes) ; avec, elles bougent
@@ -1312,6 +1329,7 @@ src/
     pump_speed.rs      vitesse automatique des pompes primaires
     secondary.rs       générateurs de vapeur (par phase, trois éléments, évents)
     turbine.rs         turbines et production (lancement, synchro, charge, baisse, survitesse)
+    circulation.rs     vitesses utiles de la pompe de circulation du condenseur
     condenser.rs       condenseur (par phase : appoint, circulation, vide, éjecteurs, rétention)
     handover.rs        passage de relais au pilote relancé par une mise à jour (modes, ordre au cœur)
     grid.rs            transformateur et bancs de résistances (réarmement, capacité, charge estimée)

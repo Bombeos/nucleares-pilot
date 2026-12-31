@@ -131,7 +131,7 @@ the condenser into service and filling the SGs.
 To see the pilot adapt to **upgraded components**, add `--ameliore 2`: after 5 minutes of game time, every
 component of the mock game has twice the effect (pumps, turbines, condenser, boron), and the rated capacity
 of the pumps doubles. The "Upgraded components" card on the Settings page then shows the measured factors
-rising to ×2 (condenser circulation, which is set by hand, stays at ×1).
+rising to ×2.
 
 To see a core with **several cells**, add `--cellules 95,88,80`: the fuel left (%) in each cell, from 1 to 9 cells.
 
@@ -234,7 +234,7 @@ shows the current program and a button.
 | Shutdown | Nothing: the rods stay in. **"▶ Start the reactor"** button. |
 | Start-up and production | 1. **Checks** (in the game's order): at least one primary pump running; for each loop in service, secondary pump on and SG filled to 60%; condenser circulation pump running; boron dose ready if boron is in AUTO. 2. **Approach to criticality**: **fast** withdrawal until just before the ignition position predicted by the model (0.8% before, twice that until the model has learned something), then a **fine** approach (0.05% per second) while watching `CORE_FACTOR`; without `CORE_FACTOR`, 1% steps with 20 s of observation as before; if the rods reach their maximum without the core heating, boron (in AUTO) dilutes. 3. **Heat-up**: as soon as the core ignites, the rods hold a **heating rate** (0.25 °C/s ≈ 120 °C per game hour, adjustable), slowing down close to the target. 4. **Hold** (from the "power" phase, target − 20 °C, to follow the turbines as they take steam): PID on temperature; power follows what the turbines draw; at low power (hot core without turbines), the core stays lit at the minimum as long as it is no more than 4 °C above its target. **"⏹ Shut down"** button. |
 | Shutdown in progress | 1. **Off the grid**: the rods hold the temperature while the turbines reduce their load, and the card tells you what only you can do (ask the city for the maintenance shutdown, check the external supply, open the breakers). 2. **Insertion of all the rods** at once, as soon as the last turbine is off the grid. **"▶ Cancel and resume production"** button; on the core page, **"Insert the rods without waiting"** skips step 1. |
-| Cooldown | Rods inserted: primary pumps, condenser circulation and bypass **at 100%**, SGs kept at their level, until the game says the core is cold (`CORE_TEMP_RESIDUAL`, 55 °C). If the core stays lit with the rods fully in, boron finishes the shutdown (see below). Everything then goes back to its normal speed and the program returns to "Shutdown". Boron restores the shutdown dose. **"▶ Start the reactor"** button to start again before the end; on the core page, **"Stop cooling"** keeps the core hot. |
+| Cooldown | Rods inserted: primary pumps, condenser circulation and bypass **at 100%** (a pump stronger than its piping: at the speed that fills it), SGs kept at their level, until the game says the core is cold (`CORE_TEMP_RESIDUAL`, 55 °C). If the core stays lit with the rods fully in, boron finishes the shutdown (see below). Everything then goes back to its normal speed and the program returns to "Shutdown". Boron restores the shutdown dose. **"▶ Start the reactor"** button to start again before the end; on the core page, **"Stop cooling"** keeps the core hot. |
 
 **Why this order.** It follows the game's own automatic shutdown:
 
@@ -743,6 +743,22 @@ In the order of the game's start-up procedure (read from its code):
    to 62% in about 5 minutes at ×1 speed).
 2. **Circulation** (cooling water): started as soon as a loop is in service, at **33% at least** like the game;
    above that, its speed follows the temperature (40 °C target).
+   The pilot reads the **capacity of the pump** in the game, upgrades included. The piping lets only 60,000 L/min
+   through, the flow of a class A pump at full speed: a stronger pump that runs faster wears and draws power without
+   cooling any better. So, once the core is at power and the vacuum is made:
+
+   | Pump | Flow at full speed (L/min) | Min speed in production | Max speed |
+   |---|---|---|---|
+   | Class A | 60,000 | 33% | 100% |
+   | Class A, fully upgraded | 90,000 | 22% | 67% |
+   | Class B | 90,000 | 22% | 67% |
+   | Class B, fully upgraded | 135,000 | 15% | 45% |
+   | Class C | 180,000 | 11% | 34% |
+   | Class C, fully upgraded | 270,000 | 10% | 23% |
+
+   The min speed keeps the flow of a class A at 33%; the pilot speeds up if the condenser heats up. The max speed is
+   also the one used to cool the core at shutdown. A damaged pump runs slower than asked: the pilot asks it for more.
+   The cooling and condensation upgrades need no setting: at this flow, the condenser is far from their limits.
 3. **Vacuum**. In the game, the vacuum pump **draws its water from the retention tank** (2,000 L) and only
    makes vacuum by emptying it; only the ejectors fill it, with steam. That is what used to empty the retention
    tank ("low retention tank" alarm below 25%). So:
@@ -772,7 +788,7 @@ In the order of the game's start-up procedure (read from its code):
 | Phase | Condenser |
 |---|---|
 | Cold shutdown, no loop in service | The pilot touches nothing (you are preparing the plant). |
-| Loop in service, no steam yet | Circulation at 33%, make-up; vacuum pump off, SMSI closed. |
+| Loop in service, no steam yet | Circulation at 33% whatever the pump, make-up; vacuum pump off, SMSI closed. |
 | Steam in the SGs | SMSI at 100% (bypass opened for it) → retention tank at 45% → vacuum pump `STARTUP` → 0.1 bar → `OPERATIONAL`. |
 | Power | Vacuum held, retention tank at 50%, by the OMSI first. If the vacuum is not made yet, the card says so ("vacuum NOT MADE YET"): the phase shown is that of the core. |
 
@@ -955,7 +971,7 @@ In the game, upgrading a component changes its effect: a fully upgraded pump giv
 speed, an upgraded turbine more MW for the same opening… The pilot's settings were made for a certain effect: if it
 doubles, the control reacts twice too strongly and starts to oscillate. The game's API does not give the upgrade
 levels, except for the **pump capacity** (`COOLANT_SEC_CIRCULATION_PUMP_x_CAPACITY` and
-`COOLANT_CORE_CIRCULATION_PUMP_x_CAPACITY`). So the pilot **measures for itself**, while running, what each actuator
+`COOLANT_CORE_CIRCULATION_PUMP_x_CAPACITY`, and `VALVE_PANEL_JSON` for the condenser one). So the pilot **measures for itself**, while running, what each actuator
 delivers, and compares it with a **reference** effect: the first reliable measurement (one minute of measuring),
 saved in `data/composants.json`. From that it gets a **factor** (×2 = a component twice as strong, limited to
 between ×0.2 and ×5):
@@ -967,7 +983,7 @@ between ×0.2 and ×5):
 | Primary pumps | capacity reported by the game | speed of the pumps (see "Automatic speed of the primary pumps"); option to keep the original flow |
 | Boron dosing | ppm gained per g/min injected, on each injection | injection pulses shortened accordingly |
 | Boron filtration | share of the boron removed per % of filter, on each dilution | dilution pulses shortened accordingly |
-| Condenser circulation | no reliable measurement | factor set by hand |
+| Condenser circulation | capacity reported by the game, compared with a class A pump | speed of the pump (see "Condenser") and gains of the temperature PID divided by the factor |
 | Rods | effect learned by the core model | requested heat translated into rod position |
 
 When the capacity of a pump changes, the pilot adapts **right away**, without waiting for the measurement, then
@@ -977,7 +993,8 @@ On the Settings page, the **"Upgraded components"** card shows, for each compone
 (measured, game capacity, by hand…) and what it adapts. Below it, **"Component settings (fallback)"** lets you
 choose, for each group, "measured" (recommended), "by hand" (you give the factor, if the measurement is wrong in
 your game) or "ignored" (original settings). The **"Use the current state as the reference"** button is for after
-you have tuned gains by hand for your current components: all the factors start again from ×1.
+you have tuned gains by hand for your current components: all the factors start again from ×1, except the condenser
+circulation one, always compared with a class A pump.
 
 On the mock game, turbines that are twice as effective make the MSCV valves flap constantly without compensation
 (4,800% of cumulative movement in 40 minutes); with it, they move as they do with the original turbines (less than
@@ -1229,6 +1246,7 @@ src/
     pump_speed.rs      automatic speed of the primary pumps
     secondary.rs       steam generators (by phase, three-element control, vents)
     turbine.rs         turbines and production (start, synchronization, load, reduction, overspeed)
+    circulation.rs     useful speeds of the condenser circulation pump
     condenser.rs       condenser (by phase: make-up, circulation, vacuum, ejectors, retention tank)
     handover.rs        handover to the pilot restarted by an update (modes, core order)
     grid.rs            transformer and resistor banks (re-arming, capacity, estimated load)

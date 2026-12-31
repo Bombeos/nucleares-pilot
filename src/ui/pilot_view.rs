@@ -299,7 +299,7 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
         Subsystem::Condenser => {
             let x = &mut s.condenser;
             row(ui, tr!("Température visée"), &mut x.temp_target, 10.0..=90.0, 0.5, " °C", tr!("Plus froid = meilleur vide ; la circulation ralentit si le condenseur est froid"));
-            row(ui, tr!("Vitesse min de la pompe de circulation"), &mut x.circ_min_speed, 0.0..=100.0, 0.5, tr!(" %"), tr!("Dès qu'un circuit est en service : 33 % dans la procédure du jeu (étape P6)"));
+            row(ui, tr!("Vitesse min de la pompe de circulation"), &mut x.circ_min_speed, 0.0..=100.0, 0.5, tr!(" %"), tr!("33 % dans la procédure de démarrage du jeu (étape P6). En production, une pompe plus forte ou améliorée tourne moins vite, pour le même débit : elle s'use moins"));
             row(ui, tr!("Vide établi à"), &mut x.vacuum_ready_pressure, 0.01..=1.0, 0.005, " bar", tr!("Vide opérationnel du jeu (0,1 bar) : pompe en OPERATIONAL, turbines autorisées"));
             ui.label(tr!("Éjecteurs de vapeur"));
             ui.checkbox(&mut x.ejectors, tr!("conduits par le pilote (SMSI et OMSI)")).on_hover_text(
@@ -992,14 +992,11 @@ pub fn components_card(ui: &mut egui::Ui, settings: &mut Settings, report: Optio
             ui.end_row();
             adaptation_row(ui, tr!("Dosage du bore"), &mut k.dosing, tr!("À-coups d'injection raccourcis d'autant"));
             adaptation_row(ui, tr!("Filtration du bore"), &mut k.filter, tr!("À-coups de dilution raccourcis d'autant"));
-            row(
+            adaptation_row(
                 ui,
                 tr!("Circulation du condenseur"),
-                &mut k.condenser,
-                0.2..=5.0,
-                0.01,
-                "",
-                tr!("Pas de mesure fiable : facteur à la main (1 = d'origine, 2 = deux fois plus de refroidissement à la même vitesse)"),
+                &mut k.circulation,
+                tr!("Facteur d'après la capacité annoncée par le jeu : vitesse de la pompe et PID de la température"),
             );
         });
         ui.add_space(4.0);

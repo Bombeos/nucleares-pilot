@@ -10,7 +10,8 @@
 //!    le réveil, et la purge évacue alors ce qu'il a versé en trop.
 //! 2. **Circulation** (étape P6 du jeu) : la pompe de circulation (eau de refroidissement) est mise
 //!    en marche dès qu'un circuit est en service, à 33 % au moins ; au-dessus, sa vitesse suit un PID
-//!    sur la température (effet inverse).
+//!    sur la température (effet inverse). En production, une pompe plus forte tourne moins vite, pour le même
+//!    débit, et jamais au-delà de ce que passe sa tuyauterie ([`super::circulation`]).
 //! 3. **Vide**, comme le jeu. La pompe à vide tire son eau du réservoir de rétention (2 000 L) et ne
 //!    fait le vide qu'en le vidant ; seuls les éjecteurs le remplissent, avec de la vapeur. Donc :
 //!    - tant qu'il n'y a pas de vapeur, la pompe à vide reste **arrêtée** (sinon elle vide la
@@ -42,6 +43,7 @@
 //! centrale) ; il referme seulement ce qu'il a lui-même ouvert.
 
 use crate::lang::{Joined, Text, text};
+use super::circulation::{self, Range};
 use super::outbox::ValveAction;
 use super::phase::{Phase, PhaseInfo};
 use super::plant::{CondenserState, Plant};
@@ -458,9 +460,10 @@ impl CondenserLoop {
         rep.line(text!("Pour la vapeur"), readiness);
         rep.line(text!("Vide"), text!("{} (pression {})", show(c.vacuum, 2, "%"), show(c.pressure, 3, "bar")));
         rep.line(text!("Température"), text!("{} (cible {:.0} °C)", show(c.temperature, 1, "°C"), s.temp_target));
+        let flow = c.circ_speed.and_then(|speed| p.circulation_flow(speed)).map_or(Text::default(), |lpm| text!(" · {lpm:.0} L/min"));
         rep.line(
             text!("Pompe de circulation"),
-            text!("{} (ordre {}, {})", show(c.circ_speed, 0, "%"), show(c.circ_ordered, 0, "%"), on_off(circ_running)),
+            text!("{} (ordre {}, {}){flow}", show(c.circ_speed, 0, "%"), show(c.circ_ordered, 0, "%"), on_off(circ_running)),
         );
         rep.line(
             text!("Pompe à vide"),
@@ -590,25 +593,28 @@ impl CondenserLoop {
         }
         let mut waiting = Vec::new();
 
-        // --- 1. Circulation (P6) : en marche dès que le condenseur est en service, 33 % au moins,
-        // vitesse par PID à effet inverse sur la température.
+        // --- 1. Circulation (P6) : en marche dès que le condenseur est en service, 33 % au moins (moins pour une
+        // pompe plus forte, en production), vitesse par PID à effet inverse sur la température.
         if in_service {
             ctx.out.switch(Subsystem::Condenser, CIRC_SWITCH, true, c.circ_switch, ctx.clock);
+            let producing = vacuum_ok && matches!(ph, Phase::Power | Phase::Lowering);
+            let Range { min, max } = circulation::range(p, s, ctx.factors.circulation, producing);
+            // Pompe plus forte : PID adouci d'autant.
+            self.circ.configure(s.circ_gains.compensated(ctx.factors.circulation), min, max, Some(5.0), Some(5.0));
             match (c.temperature, c.circ_ordered) {
                 // Cœur à refroidir : à fond. Le PID reprendra de là, au réglage de température habituel.
                 (temp, _) if ctx.cooling => {
-                    self.circ.configure(s.circ_gains.compensated(ctx.factors.condenser), s.circ_min_speed, 100.0, Some(5.0), Some(5.0));
-                    self.circ.reset(100.0);
+                    let useful = circulation::useful_speed(p, ctx.factors.circulation);
+                    self.circ.reset(useful);
                     self.sp_eff = temp;
                     self.circ_ready = temp.is_some();
-                    ctx.out.number(Subsystem::Condenser, CIRC_SPEED, 100.0, 0.5, ctx.clock);
-                    rep.line(text!("Ordre circulation"), text!("en marche, 100 % pour refroidir le cœur"));
+                    ctx.out.number(Subsystem::Condenser, CIRC_SPEED, useful, 0.5, ctx.clock);
+                    let why = if useful < 100.0 { text!(" (au-delà, la tuyauterie ne passe pas plus)") } else { Text::default() };
+                    rep.line(text!("Ordre circulation"), text!("en marche, {useful:.0} % pour refroidir le cœur{why}"));
                 }
                 (Some(temp), Some(ordered)) => {
-                    // Pompe améliorée (facteur à la main) : PID adouci d'autant.
-                    self.circ.configure(s.circ_gains.compensated(ctx.factors.condenser), s.circ_min_speed, 100.0, Some(5.0), Some(5.0));
                     if !self.circ_ready {
-                        self.circ.reset(ordered.max(s.circ_min_speed));
+                        self.circ.reset(ordered.clamp_safe(min, max));
                         self.sp_eff = Some(temp);
                         self.circ_ready = true;
                     }
@@ -618,7 +624,7 @@ impl CondenserLoop {
                     ctx.out.number(Subsystem::Condenser, CIRC_SPEED, out, 0.5, ctx.clock);
                     rep.line(
                         text!("Ordre circulation"),
-                        text!("en marche, {out:.0} % (au moins {:.0} %, consigne effective {sp:.1} °C)", s.circ_min_speed),
+                        text!("en marche, {out:.0} % (de {min:.0} à {max:.0} %, consigne effective {sp:.1} °C)"),
                     );
                 }
                 _ => waiting.push(text!("température du condenseur illisible")),

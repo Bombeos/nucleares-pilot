@@ -66,6 +66,7 @@ use std::collections::VecDeque;
 
 use crate::lang::{Joined, Text, text};
 use super::cells;
+use super::circulation;
 use super::core_model::{Chemistry, CoreView, READING_LAG_S};
 use super::lowest_heat::{self, LowestHeat};
 use super::phase::{Phase, PhaseInfo, SHUTDOWN_EXTRACTION};
@@ -748,11 +749,12 @@ impl RodsLoop {
             rep.line(text!("Refroidissement"), text!("{temp:.0} °C → {goal:.0} °C ({done:.0} %), {}", show(ctx.temp_rate, 2, "°C/s")));
         }
         // Les éléments laissés sur OFF ne suivent pas : le joueur les règle lui-même.
+        let circulation = circulation::useful_speed(p, ctx.factors.circulation);
         let by_hand: Vec<Text> = [
             (Subsystem::Primary, text!("pompes primaires à 100 %")),
             (Subsystem::SteamGen, text!("eau des GV")),
             (Subsystem::Turbine, text!("contournement à 100 %")),
-            (Subsystem::Condenser, text!("circulation du condenseur à 100 %")),
+            (Subsystem::Condenser, text!("circulation du condenseur à {circulation:.0} %")),
         ]
         .into_iter()
         .filter(|(sub, _)| !ctx.settings.modes.is_active(*sub))

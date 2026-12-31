@@ -104,6 +104,8 @@ pub struct PumpPanelState {
     pub construction: Option<bool>,
     pub destroyed: Option<bool>,
     pub flooded: Option<bool>,
+    /// Débit à fond (L/min), améliorations comprises : deuxième valeur de `Flow`, après la vitesse.
+    pub capacity: Option<f64>,
 }
 
 impl PumpPanelState {
@@ -170,6 +172,8 @@ pub fn primary_pump_id(i: usize) -> String {
 pub fn secondary_pump_id(i: usize) -> String {
     format!("PumpCon_{}", i + 1)
 }
+/// ID de la pompe de circulation du condenseur dans le tableau des pompes.
+pub const CIRCULATION_PUMP_ID: &str = "PumpRef_1";
 
 #[derive(Debug, Clone, Default)]
 pub struct PrimaryPump {
@@ -353,6 +357,8 @@ pub struct ValvePanel {
     pub vessels: VesselVolumes,
     /// Débit que passe la tuyauterie primaire de chaque circuit (partie `pipes`, L/min).
     pub primary_pipes: [Option<f64>; LOOPS],
+    /// Débit que passe la tuyauterie de circulation du condenseur (L/min).
+    pub condenser_pipe: Option<f64>,
     /// Usure des composants (MAINTENANCE_REPORT_HTML, relu avec le tableau des vannes).
     pub wear: Option<WearReport>,
     /// Puissance des équipements électriques (INVENTORY_HTML, relu en même temps que l'usure).
@@ -500,6 +506,8 @@ impl FromIterator<(String, ValveState)> for ValvePanel {
 pub const PRIMARY_PIPE_LPM: f64 = 1000.0;
 /// Pompe primaire dont le jeu ne dit pas la capacité : la plus petite (L/min).
 const PRIMARY_PUMP_LPM: f64 = 1000.0;
+/// Débit que la tuyauterie de circulation du condenseur laisse passer (L/min) : aucune amélioration ne l'augmente.
+const CONDENSER_PIPE_LPM: f64 = 60_000.0;
 
 /// Débit que passe le plus étroit des tuyaux dont le nom convient (L/min) : c'est lui qui limite une pompe. Partie `pipes` :
 /// nom du tuyau, puis son volume et sa capacité.
@@ -550,6 +558,7 @@ pub fn parse_valve_panel(body: &str) -> Option<ValvePanel> {
                         construction: state("UnderConstruction"),
                         destroyed: state("Destroyed"),
                         flooded: state("Flooded"),
+                        capacity: v.get("Flow").and_then(|flow| flow.get(1)?.as_f64()).filter(|lpm| lpm.is_finite() && *lpm > 0.0),
                     };
                     (id, panel)
                 })
@@ -557,8 +566,10 @@ pub fn parse_valve_panel(body: &str) -> Option<ValvePanel> {
         })
         .unwrap_or_default();
     let vessels = root.get("vessels").and_then(Json::as_object).map(VesselVolumes::parse).unwrap_or_default();
-    let primary_pipes = root.get("pipes").and_then(Json::as_object).map(parse_primary_pipes).unwrap_or_default();
-    Some(ValvePanel { valves, pumps, vessels, primary_pipes, ..ValvePanel::default() })
+    let pipes = root.get("pipes").and_then(Json::as_object);
+    let primary_pipes = pipes.map(parse_primary_pipes).unwrap_or_default();
+    let condenser_pipe = pipes.and_then(|pipes| narrowest_pipe(pipes, |name| name.starts_with("FTR_CONDENSADOR_")));
+    Some(ValvePanel { valves, pumps, vessels, primary_pipes, condenser_pipe, ..ValvePanel::default() })
 }
 
 /// Un circuit reste « en service » ce temps (s de jeu) après que plus rien ne le montre (pompe
@@ -1104,16 +1115,42 @@ impl Plant {
         self.primary[i].capacity.filter(|lpm| *lpm > 0.0).unwrap_or(PRIMARY_PUMP_LPM)
     }
 
-    /// Part de la vitesse demandée que tient la pompe primaire `i` : le jeu la multiplie par son intégrité. Rapport
-    /// d'entretien illisible : toute.
-    pub fn primary_health(&self, i: usize) -> f64 {
-        let integrity = self.valves.wear.as_ref().and_then(|report| report.get(Part::PrimaryPump(i))?.integrity);
+    /// Part de la vitesse demandée que tient une pompe : le jeu la multiplie par son intégrité. Rapport d'entretien
+    /// illisible : toute.
+    fn pump_health(&self, pump: Part) -> f64 {
+        let integrity = self.valves.wear.as_ref().and_then(|report| report.get(pump)?.integrity);
         integrity.map_or(1.0, |pct| pct.clamp(10.0, 100.0) / 100.0)
+    }
+
+    /// Celle de la pompe primaire `i`.
+    pub fn primary_health(&self, i: usize) -> f64 {
+        self.pump_health(Part::PrimaryPump(i))
     }
 
     /// Débit dans le circuit primaire `i`, sa pompe tournant à `speed` % (L/min).
     pub fn primary_flow(&self, i: usize, speed: f64) -> f64 {
         (speed / 100.0 * self.primary_capacity(i)).min(self.primary_pipe(i))
+    }
+
+    /// Débit de la pompe de circulation du condenseur à fond, si aucun tuyau ne la limitait (L/min), améliorations
+    /// comprises.
+    pub fn circulation_capacity(&self) -> Option<f64> {
+        self.valves.pumps.get(CIRCULATION_PUMP_ID)?.capacity
+    }
+
+    /// Débit que passe la tuyauterie de circulation du condenseur (L/min).
+    pub fn circulation_pipe(&self) -> f64 {
+        self.valves.condenser_pipe.unwrap_or(CONDENSER_PIPE_LPM)
+    }
+
+    /// Part de la vitesse demandée que tient la pompe de circulation du condenseur.
+    pub fn circulation_health(&self) -> f64 {
+        self.pump_health(Part::CirculationPump)
+    }
+
+    /// Débit de circulation du condenseur, sa pompe tournant à `speed` % (L/min).
+    pub fn circulation_flow(&self, speed: f64) -> Option<f64> {
+        Some((speed / 100.0 * self.circulation_capacity()?).min(self.circulation_pipe()))
     }
 
     /// Difficulté avancée, ou inconnue : les limites les plus strictes du jeu.

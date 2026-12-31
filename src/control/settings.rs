@@ -1037,7 +1037,8 @@ pub struct CondenserSettings {
     pub temp_target: f64,
     pub circ_gains: PidGains,
     /// Vitesse minimale de la pompe de circulation dès qu'un circuit est en service (%) : 33 % dans
-    /// la procédure du jeu (étape P6).
+    /// la procédure du jeu (étape P6). En production, vaut pour une pompe d'origine : une plus forte tourne moins
+    /// vite, pour le même débit ([`super::circulation`]).
     pub circ_min_speed: f64,
     /// Vide établi (« vide opérationnel » du jeu) quand la pression du condenseur descend à cette
     /// valeur (bar) : pompe à vide en OPERATIONAL, condenseur prêt pour la vapeur. 0,1 bar dans le jeu.
@@ -1228,8 +1229,9 @@ pub struct ComponentSettings {
     pub dosing: Adaptation,
     /// Filtration du bore : durée des dilutions divisée par le facteur.
     pub filter: Adaptation,
-    /// Pompe de circulation du condenseur : facteur à la main (pas de mesure fiable), 1 = d'origine.
-    pub condenser: f64,
+    /// Pompe de circulation du condenseur : facteur d'après la capacité annoncée par le jeu, pour sa vitesse et le PID
+    /// de la température. (`condenser`, un nombre réglé à la main, jusqu'à la 0.1.22.)
+    pub circulation: Adaptation,
     /// « Prendre l'état actuel comme référence », numéroté (jamais enregistré).
     #[serde(skip)]
     pub recalibrate_seq: u64,
@@ -1244,7 +1246,7 @@ impl Default for ComponentSettings {
             keep_primary_flow: false,
             dosing: Adaptation::default(),
             filter: Adaptation::default(),
-            condenser: 1.0,
+            circulation: Adaptation::default(),
             recalibrate_seq: 0,
         }
     }
@@ -1551,10 +1553,9 @@ impl Settings {
             if g.transformer_fallback_mw.is_finite() { g.transformer_fallback_mw.clamp(1.0, 10_000.0) } else { 150.0 };
         g.transformer_alert_pct = if g.transformer_alert_pct.is_finite() { g.transformer_alert_pct.clamp(10.0, 200.0) } else { 100.0 };
         let k = &mut self.components;
-        for a in [&mut k.sg_pumps, &mut k.turbines, &mut k.primary_pumps, &mut k.dosing, &mut k.filter] {
+        for a in [&mut k.sg_pumps, &mut k.turbines, &mut k.primary_pumps, &mut k.dosing, &mut k.filter, &mut k.circulation] {
             a.factor = clamp_factor(a.factor);
         }
-        k.condenser = clamp_factor(k.condenser);
         let j = &mut self.journal;
         j.interval_s = if j.interval_s.is_finite() { j.interval_s.clamp(0.0, 60.0) } else { 0.5 };
         j.max_file_mb = if j.max_file_mb.is_finite() { j.max_file_mb.clamp(1.0, 2000.0) } else { 25.0 };
@@ -1744,13 +1745,17 @@ mod tests {
         assert_eq!(old.components.sg_pumps, Adaptation::default());
         assert_eq!(old.components.sg_pumps.mode, Adapt::Measured);
         assert!(!old.components.keep_primary_flow);
+        // Facteur du condenseur réglé à la main jusqu'à la 0.1.22 : la capacité lue dans le jeu le remplace.
+        let old: Settings = serde_json::from_str(r#"{"components":{"condenser":1.5,"keep_primary_flow":true}}"#).unwrap();
+        assert_eq!(old.components.circulation, Adaptation::default());
+        assert!(old.components.keep_primary_flow, "les autres réglages sont gardés");
         // Valeurs absurdes ramenées dans les bornes.
         let mut bad = Settings::default();
         bad.components.filter.factor = 50.0;
-        bad.components.condenser = f64::NAN;
+        bad.components.circulation.factor = f64::NAN;
         bad.sanitize();
         assert_eq!(bad.components.filter.factor, 5.0);
-        assert_eq!(bad.components.condenser, 1.0);
+        assert_eq!(bad.components.circulation.factor, 1.0);
     }
 
     #[test]

@@ -29,6 +29,7 @@
 
 pub mod capacity;
 pub mod cells;
+pub mod circulation;
 pub mod city;
 pub mod components;
 pub mod condenser;

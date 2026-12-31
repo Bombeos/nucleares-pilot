@@ -1053,7 +1053,7 @@ fn flatten_pilot(p: &PilotState, out: &mut BTreeMap<String, Json>) {
     }
     out.insert("facteur.dosage".into(), num(f.dosing));
     out.insert("facteur.filtration".into(), num(f.filter));
-    out.insert("facteur.condenseur".into(), num(f.condenser));
+    out.insert("facteur.condenseur".into(), num(f.circulation));
     let (onset, slope, onset_samples, slope_samples) = p.model;
     out.insert("modele.allumage_extraction".into(), num(onset));
     out.insert("modele.pente_sans_chimie".into(), num(slope));

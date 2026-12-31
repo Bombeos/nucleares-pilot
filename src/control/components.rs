@@ -20,10 +20,11 @@
 //! | Pompe primaire | capacité annoncée par le jeu | sa vitesse automatique ([`super::pump_speed`]) ; au choix, garder le débit d'origine |
 //! | Dosage du bore | ppm gagnés par g/min injecté et par seconde, sur chaque injection | durée des à-coups d'injection |
 //! | Filtration du bore | part du bore retirée par % de filtre et par seconde, sur chaque dilution | durée des à-coups de dilution |
-//! | Circulation du condenseur, barres | pas de mesure fiable | facteur réglé à la main |
+//! | Circulation du condenseur | capacité annoncée par le jeu, comparée à une pompe d'origine | sa vitesse ([`super::circulation`]) et le PID de la température |
+//! | Barres | pas de mesure fiable | rien : le modèle du cœur apprend leur effet |
 //!
 //! Pour les pompes, le jeu annonce leur capacité (COOLANT_SEC_CIRCULATION_PUMP_x_CAPACITY,
-//! COOLANT_CORE_CIRCULATION_PUMP_x_CAPACITY) : quand elle change, le pilote adapte tout de suite,
+//! COOLANT_CORE_CIRCULATION_PUMP_x_CAPACITY, VALVE_PANEL_JSON pour celle du condenseur) : quand elle change, le pilote adapte tout de suite,
 //! sans attendre la mesure, puis l'affine. Pour chaque groupe, le joueur peut aussi imposer un
 //! facteur à la main, ou ignorer les améliorations ([`super::settings::ComponentSettings`]).
 
@@ -32,6 +33,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::lang::{Joined, Text, text, tr};
+use super::circulation;
 use super::plant::{LOOPS, PUMP_MIN_ORDER, Plant, pump_running};
 use super::settings::{Adapt, Adaptation, Settings};
 use super::{Alert, Level, Subsystem};
@@ -167,6 +169,8 @@ pub struct ComponentBook {
     pub dosing: Learned,
     /// Filtration du bore : part du bore retirée par (% × s).
     pub filter: Learned,
+    /// Pompe de circulation du condenseur : capacité seulement, comparée à celle d'une pompe d'origine.
+    pub circulation: Learned,
 }
 
 impl ComponentBook {
@@ -203,7 +207,8 @@ pub struct Factors {
     pub primary_pumps: [f64; LOOPS],
     pub dosing: f64,
     pub filter: f64,
-    pub condenser: f64,
+    /// Pompe de circulation du condenseur (1 = pompe d'origine, [`circulation::ORIGINAL_LPM`]).
+    pub circulation: f64,
 }
 
 impl Default for Factors {
@@ -215,7 +220,7 @@ impl Default for Factors {
             primary_pumps: [1.0; LOOPS],
             dosing: 1.0,
             filter: 1.0,
-            condenser: 1.0,
+            circulation: 1.0,
         }
     }
 }
@@ -428,6 +433,23 @@ impl ComponentTracker {
             }
         }
 
+        // --- Circulation du condenseur : capacité annoncée seulement. Sa référence est connue, elle ne dépend pas de la
+        // première pompe vue.
+        self.book.circulation.capacity_ref = Some(circulation::ORIGINAL_LPM);
+        if let Some((old, new)) = self.book.circulation.capacity_seen(plant.circulation_capacity()) {
+            self.urgent = true;
+            let what = if cs.circulation.mode == Adapt::Measured {
+                text!("le pilote en tient compte pour la vitesse de la pompe")
+            } else {
+                text!("le pilote garde ton réglage (carte « Composants améliorés »)")
+            };
+            self.note(
+                clock,
+                Subsystem::Condenser,
+                text!("Pompe de circulation du condenseur : capacité {old:.0} → {new:.0} L/min : {what}"),
+            );
+        }
+
         // --- Bore : effet d'une injection (filtre arrêté) ou d'une dilution (injection arrêtée).
         let before = std::mem::replace(&mut self.last_ppm, plant.boron_ppm);
         if let Some(ppm) = plant.boron_ppm
@@ -473,7 +495,7 @@ impl ComponentTracker {
             primary_pumps: std::array::from_fn(|i| resolve(&cs.primary_pumps, b.primary_pumps[i].factor())),
             dosing: resolve(&cs.dosing, b.dosing.factor()),
             filter: resolve(&cs.filter, b.filter.factor()),
-            condenser: cs.condenser.clamp(MIN_FACTOR, MAX_FACTOR),
+            circulation: resolve(&cs.circulation, b.circulation.factor()),
         };
 
         // --- Annonces : un facteur mesuré qui s'écarte nettement de ce qui a été annoncé.
@@ -606,10 +628,10 @@ impl ComponentTracker {
         });
         rows.push(ComponentRow {
             name: text!("Circulation du condenseur"),
-            detail: text!("pas de mesure fiable : facteur à régler à la main"),
-            factor: f.condenser,
-            source: if f.condenser == 1.0 { text!("d'origine") } else { text!("à la main") },
-            adapts: text!("PID de la température du condenseur"),
+            detail: capacity(&b.circulation),
+            factor: f.circulation,
+            source: source(&cs.circulation, &b.circulation),
+            adapts: text!("vitesse de la pompe et PID de la température du condenseur"),
         });
         rows.push(ComponentRow {
             name: text!("Barres de contrôle"),

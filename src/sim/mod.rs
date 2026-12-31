@@ -210,6 +210,9 @@ pub const SEC_PUMP_CAPACITY: f64 = 90.0;
 pub const PRIMARY_PUMP_CAPACITY: f64 = 1000.0;
 /// Débit au plus dans un circuit primaire (L/min) : une pompe plus forte n'y passe pas davantage.
 pub const PRIMARY_PIPE: f64 = 1000.0;
+/// Pompe de circulation du condenseur de classe A, et débit au plus dans sa tuyauterie (L/min).
+pub const CIRC_PUMP_CAPACITY: f64 = 60_000.0;
+const CIRC_PIPE: f64 = 60_000.0;
 
 /// Composants améliorés : chaque facteur multiplie l'effet du composant (1 = d'origine).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -222,7 +225,7 @@ pub struct Upgrades {
     pub primary_pipes: [f64; LOOPS],
     /// Turbines : MW produits pour la même vapeur admise.
     pub turbines: [f64; LOOPS],
-    /// Pompe de circulation du condenseur : refroidissement à vitesse égale.
+    /// Pompe de circulation du condenseur : débit à vitesse égale, et capacité annoncée.
     pub circulation_pump: f64,
     /// Pompe de dosage du bore : bore injecté pour le même débit commandé.
     pub dosing_pump: f64,
@@ -1508,7 +1511,8 @@ impl Sim {
             approach(&mut self.mscv[i], self.mscv_ordered[i], mscv_rate);
             approach(&mut self.bypass[i], self.bypass_ordered[i], self.bypass_rate);
         }
-        let circ_target = if self.circ_switch { self.circ_ordered } else { 0.0 };
+        let integrity = self.wear.get(&Part::CirculationPump).map_or(1.0, |(integrity, _)| integrity / 100.0);
+        let circ_target = if self.circ_switch { self.circ_ordered * integrity } else { 0.0 };
         approach(&mut self.circ_speed, circ_target, circ_rate);
         if !blackout && (0..LOOPS).all(|i| !self.prim_switch[i] || (self.prim_speed[i] - self.prim_ordered[i]).abs() < 0.5) {
             self.pumps_recovering = false;
@@ -1733,7 +1737,8 @@ impl Sim {
         if self.auto_couple {
             self.simulated_player(dt);
         }
-        let cooling = 2.0 * self.circ_speed / 100.0 * up.circulation_pump * (self.cond_temp - 15.0);
+        let water = (self.circ_speed / 100.0 * CIRC_PUMP_CAPACITY * up.circulation_pump).min(CIRC_PIPE);
+        let cooling = 2.0 * water / CIRC_PUMP_CAPACITY * (self.cond_temp - 15.0);
         self.cond_temp += (0.0184 * steam_in - cooling - 0.02 * (self.cond_temp - 20.0)) / 50.0 * dt;
         // Air dans le condenseur : entrées par les fuites (et le casse-vide), sorties par la pompe à
         // vide et les éjecteurs, à travers l'aspiration du condenseur.
@@ -2203,12 +2208,15 @@ impl Sim {
         let filter = ("BC_0_QUIMICA_CIRCULACION_QUIMICA".to_string(), "BOMBA_Q2_FILTRADO".to_string(), self.filter_on());
         let mut pumps = Map::new();
         let dosing = ("BC_0_QUIMICA_DOSIFICADORA".to_string(), "BOMBA_Q1_DOSIFICADORA".to_string(), self.dosing_runs());
-        for (key, id, on) in loops.chain([filter, dosing]) {
+        let circulation = ("BC_0_CONDENSADOR_CIRCULACION".to_string(), "PumpRef_1".to_string(), self.circ_switch);
+        for (key, id, on) in loops.chain([filter, dosing, circulation]) {
             // Comme le jeu : « EnergySufficent » est faux dès que la pompe ne tourne pas.
             let state = json!({ "Active": on, "Dry": false, "Overload": false, "SetSpeedReached": true,
                 "EnergySufficent": on, "MaintenanceRequired": false, "UnderConstruction": false,
                 "Destroyed": false, "Flooded": false });
-            pumps.insert(key, json!({ "Type": "Bomba", "ID": id, "Sector": "", "Flow": [0.0, 0.0], "State": state }));
+            // Le débit des autres pompes est dans les variables du jeu.
+            let flow = if id == "PumpRef_1" { [self.circ_speed, CIRC_PUMP_CAPACITY * self.upgrades.circulation_pump] } else { [0.0; 2] };
+            pumps.insert(key, json!({ "Type": "Bomba", "ID": id, "Sector": "", "Flow": flow, "State": state }));
         }
         // Cuves, avec les noms du jeu en français : le pilote y lit leur volume maximal.
         let mut vessels = Map::new();
@@ -2230,6 +2238,9 @@ impl Sim {
             for name in [format!("SUC_BC{n:02}_01_LOOP_{n:02}"), format!("PRO_BC{n:02}_06_LOOP_{n:02}")] {
                 pipes.insert(name, json!([540.0, PRIMARY_PIPE * factor]));
             }
+        }
+        for name in ["FTR_CONDENSADOR_EXTRAE_01", "FTR_CONDENSADOR_INTERCAMBIO", "FTR_CONDENSADOR_PROPULSA_01"] {
+            pipes.insert(name.into(), json!([0.0, CIRC_PIPE]));
         }
         json!({ "pipes": pipes, "pumps": pumps, "valves": valves, "vessels": vessels }).to_string()
     }
@@ -2715,3 +2726,5 @@ mod core_target_tests;
 mod pump_speed_tests;
 #[cfg(test)]
 mod city_tests;
+#[cfg(test)]
+mod circulation_tests;

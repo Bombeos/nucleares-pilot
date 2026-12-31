@@ -4536,7 +4536,7 @@ fn le_faux_jeu_refroidit_comme_la_partie_de_l_auteur() {
 
 /// Centrale en production, cœur et GV qui refroidissent comme dans le jeu, alternateurs découplés par le
 /// « joueur » quand le pilote les a déchargés.
-fn producing_with_game_cooling() -> (Sim, Settings, Pilot) {
+pub(super) fn producing_with_game_cooling() -> (Sim, Settings, Pilot) {
     let mut sim = Sim::new().with_game_cooling();
     sim.demand_profile = vec![(0.0, 800.0)];
     sim.auto_couple = true;
