@@ -147,7 +147,8 @@ do by hand in the real game.
   triangle means it has an alert. The dot of Maintenance follows the wear: green, all is well; orange, maintenance is to
   be planned; red, it cannot wait any longer. In a narrow window (under 1,120 px), the menu only keeps its icons and the
   name appears on hover.
-- **Overview**: output and demand with their curve over the last 10 minutes (values on hover), four dials
+- **Overview**: output and demand (0 as long as the city expects no power) with their curve over the last
+  10 minutes (values on hover), four dials
   (core, rods, pressurizer, condenser vacuum), the alerts, and one card per system with its three most useful
   readings. Clicking a card or an alert opens the page of that system.
 - **System page**: its alerts, its detailed readings, what the pilot is doing, and its settings; "Advanced
@@ -267,8 +268,20 @@ may not be enough: the alert says so.
 what it is waiting for. When only you are missing, "your turn: open the breaker, turbine n" shows there in orange, and
 the same request moves to the top of the alerts. It is the **turbine breaker** that has to be opened: cutting the line
 to the city or a transformer shows "Disconnected from the grid" in the game, but the turbine stays coupled and the
-rods wait. The city's demand is hidden until the next start-up: the game's API keeps the usual demand, even when the
-game's own screen shows 0.
+rods wait. As long as the city still expects power, the screen says "Demand not followed"; after that, its demand goes
+to 0.
+
+**Demand at 0 as long as the city expects nothing.** The game always announces the usual demand (`POWER_DEMAND_MW`), even
+when you have not asked the city for the start-up yet, after a granted shutdown, or during an outage of its grid. The pilot
+knows whether it expects power from the diversion threshold of the resistor banks (`RES_DIVERT_SURPLUS_FROM_MW`): 0 when
+it expects nothing, the demand otherwise. The screen then shows "Demand 0 MW", and the real demand comes back at the time
+announced by the city, even if no turbine is on the grid yet.
+
+- **Turbine ready too early**: the card tells you to ask the city for the start-up first. If you synchronize it anyway, it
+  stays at its minimum load, because everything it produces goes to the resistor banks. It ramps up as soon as the city
+  expects power.
+- **Diversion to the banks set by hand**: this threshold no longer says anything about the city, and the game's demand is
+  still shown and followed.
 
 The forced cooldown can be unticked in "Advanced settings" (a core that is still hot restarts faster). The same
 button exists after a SCRAM: **"Cool the core"** on the core page. The pilot never does it by itself. At the end, the
@@ -770,8 +783,8 @@ stages, shown on the card:
 |---|---|
 | Stopped | MSCV closed (`MSCV_x_OPENING_ORDERED` at 0). The **bypass** (`STEAM_TURBINE_x_BYPASS_ORDERED`) sends the steam to the condenser to keep the SGs below 65 bar. |
 | Run-up | Only **at power**, for the loops **in service**, with the condenser **ready** (circulation + vacuum at 0.1 bar) and the SG at 50 bar at least. A PID sets the MSCV (20% at most) to follow a ramp of 10 rpm per second up to 3,060 rpm, slowing down at the end so as not to overshoot. The **torque** (`STEAM_TURBINE_x_TORQUE`) sets limits on the MSCV: never closed below 4% torque (in the game, below ≈ 2% a turbine slows down abruptly), reopened if the torque goes below 3%, and no more than **15% torque** ("Max torque" setting of the run-up), because a generator that is off the grid already produces ≈ 400 MW × torque × speed / 3,060, which can only go into the **resistor banks**. This torque is also **limited by the capacity of the banks** (see below): with small banks, the turbine runs up more slowly but without exceeding them. The speed setpoint is never more than 100 rpm ahead of the turbine. The run-up takes about 5 to 6 minutes at ×1 with large banks, longer with small ones. |
-| Ready to synchronize | The turbine is held at 3,060 rpm ± 10. The card tells you **"your turn: synchronize turbine n"**: bring the synchroscope needle to the top, then close its breaker. The pilot cannot do it: `GENERATOR_x_BREAKER` is read-only. If the turbine levels off lower (max speed = 3,060 + the synchroscope setting), the card asks you to adjust its speed at the synchroscope. |
-| On the grid | The pilot knows it from the **breaker** (`GENERATOR_x_BREAKER`: `True` = open), never from the kW: in the game, a spinning generator that is off the grid already shows some kW. The load rises in a ramp (0.5% of the generator per second, 2 MW/s for 400 MW) up to the **city demand + 2% + the plant's own consumption** (`POWER_FROM_TURBINE_KW` + `POWER_FROM_EXTERNAL_KW`, ≈ 0.3 MW), shared between the turbines on the grid, and never goes below **4% torque** (≈ 16 MW for a 400 MW generator): below ≈ 2%, the game makes the generator drop out. If demand is lower, the card says so; the excess goes to the resistor banks. The game's MSCV only moves **in 1% notches** (≈ 6.4 MW per notch at 73 bar in the reference game: 3% → 19.2 MW, 4% → 25.6 MW, 5% → 31.9 MW). Close to the setpoint, the pilot **picks the notch itself**: the closest to demand + margin among those that keep output **above demand plus the plant's own consumption** (20 MW requested → 4% = 25.6 MW, because 3% = 19.2 MW would leave the city short; the surplus goes to the resistor banks). It only changes notch once output is stable (8 s after the previous change), only goes down if the notch below stays 0.2 MW above demand, goes up one notch if output spends 2 s below demand, and for 10 minutes does not go back to a notch that fell below (no going back and forth). See the "To the notch" line on the card. Before December 18, output was held up to a third of a notch below the target: 19.2 MW for 20 MW requested. The MSCV stops opening if its SG goes below 45 bar. If the core briefly falls below its power temperature, the load is held (no extra load). |
+| Ready to synchronize | The turbine is held at 3,060 rpm ± 10. The card tells you **"your turn: synchronize turbine n"**: bring the synchroscope needle to the top, then close its breaker. The pilot cannot do it: `GENERATOR_x_BREAKER` is read-only. If the turbine levels off lower (max speed = 3,060 + the synchroscope setting), the card asks you to adjust its speed at the synchroscope. If the city does not expect power yet, the card tells you to ask it for the start-up first. |
+| On the grid | The pilot knows it from the **breaker** (`GENERATOR_x_BREAKER`: `True` = open), never from the kW: in the game, a spinning generator that is off the grid already shows some kW. The load rises in a ramp (0.5% of the generator per second, 2 MW/s for 400 MW) up to the **city demand + 2% + the plant's own consumption** (`POWER_FROM_TURBINE_KW` + `POWER_FROM_EXTERNAL_KW`, ≈ 0.3 MW), shared between the turbines on the grid, and never goes below **4% torque** (≈ 16 MW for a 400 MW generator): below ≈ 2%, the game makes the generator drop out. If demand is lower, or if the city expects nothing, the card says so; the excess goes to the resistor banks. The game's MSCV only moves **in 1% notches** (≈ 6.4 MW per notch at 73 bar in the reference game: 3% → 19.2 MW, 4% → 25.6 MW, 5% → 31.9 MW). Close to the setpoint, the pilot **picks the notch itself**: the closest to demand + margin among those that keep output **above demand plus the plant's own consumption** (20 MW requested → 4% = 25.6 MW, because 3% = 19.2 MW would leave the city short; the surplus goes to the resistor banks). It only changes notch once output is stable (8 s after the previous change), only goes down if the notch below stays 0.2 MW above demand, goes up one notch if output spends 2 s below demand, and for 10 minutes does not go back to a notch that fell below (no going back and forth). See the "To the notch" line on the card. Before December 18, output was held up to a third of a notch below the target: 19.2 MW for 20 MW requested. The MSCV stops opening if its SG goes below 45 bar. If the core briefly falls below its power temperature, the load is held (no extra load). |
 | Load reduction | On "Shut down" (or during a power reduction), or if the condenser loses its vacuum (5 times faster): the load goes down to the minimum load (4% torque), then the card tells you **to open its breaker**. Once off the grid, the MSCV closes; during a shutdown, the last one keeps its speed to power the pumps. |
 
 - **Bypass and vacuum**: as long as the SMSI is open, the bypass stays open at least in proportion to the SMSI
@@ -1184,9 +1197,10 @@ src/
     settings.rs        OFF / TEST / AUTO modes, setpoints and settings
     plant.rs           typed view of the plant built from the game's variables
     phase.rs           operating phase (shutdown, start-up, power, reduction)
+    city.rs            does the city expect power? If not, its demand counts as 0
     capacity.rs        plant capacity worked out from the game (generators, transformers, loops, banks)
     inventory.rs       capacity of each transformer, bank and generator, read in the inventory of the game
-    savegame.rs        "Total demand" event, rod wear and date of the report, read in the save of the game
+    savegame.rs        "Total demand" event, rod wear, date of the report and bank diversion, read in the save of the game
     outbox.rs          commands to send (without flooding the game, with read-back)
     safety.rs          anti-SCRAM safety
     reactor.rs         core (start-up, production, shutdown) and boron (by phase)

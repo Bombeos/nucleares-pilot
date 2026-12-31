@@ -81,6 +81,8 @@ pub struct SaveNote {
     /// `None` : aucune barre dans le cœur.
     pub rods: Option<SavedRods>,
     pub report: Option<SavedReport>,
+    /// Bancs de résistances : dérivation réglée à la main (voir [`super::city`]).
+    pub manual_divert: bool,
 }
 
 impl SaveNote {
@@ -106,7 +108,9 @@ impl SaveNote {
             .filter_map(rod_in_core)
             .reduce(|a, b| SavedRods { state: a.state.min(b.state), integrity: a.integrity.min(b.integrity) });
         let report = element(&xml, "MANTENIMIENTO").and_then(saved_report);
-        Some(Self { saved_at, modified, event, rods, report })
+        let manual_divert =
+            element(&xml, "TRANSFORMACION").and_then(|e| field(e, "IsDerivarAutomaticamente")) == Some("false");
+        Some(Self { saved_at, modified, event, rods, report, manual_divert })
     }
 }
 
@@ -194,7 +198,7 @@ pub mod tests {
     }
 
     pub fn note(saved_at: f64, age: u64, event: Option<EventWindow>) -> SaveNote {
-        SaveNote { saved_at, modified: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 - age), event, rods: None, report: None }
+        SaveNote { saved_at, modified: SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 - age), event, rods: None, report: None, manual_divert: false }
     }
 
     pub const EVENT: EventWindow = EventWindow { start: 10_680.0, end: 12_120.0 };
@@ -209,7 +213,8 @@ pub mod tests {
              &lt;InicioDias&gt;7&lt;/InicioDias&gt;\n  &lt;InicioHora&gt;10&lt;/InicioHora&gt;\n  &lt;InicioMinuto&gt;0&lt;/InicioMinuto&gt;\n  \
              &lt;FinDias&gt;8&lt;/FinDias&gt;\n  &lt;FinHora&gt;10&lt;/FinHora&gt;\n  &lt;FinMinuto&gt;0&lt;/FinMinuto&gt;\n\
              &lt;/CSaveClass&gt;</EVENTO_DEMANDA_TOTAL>\n  <objetos>\n{}{}{}  </objetos>\n  \
-             <MANTENIMIENTO>&lt;CSaveClass&gt;\n  &lt;Elementos&gt;\n    &lt;CElemento&gt;\n      &lt;Desgaste&gt;25.56&lt;/Desgaste&gt;\n    \
+             <TRANSFORMACION>&lt;CSave&gt;\n  &lt;IsDerivarAutomaticamente&gt;true&lt;/IsDerivarAutomaticamente&gt;\n\
+             &lt;/CSave&gt;</TRANSFORMACION>\n  <MANTENIMIENTO>&lt;CSaveClass&gt;\n  &lt;Elementos&gt;\n    &lt;CElemento&gt;\n      &lt;Desgaste&gt;25.56&lt;/Desgaste&gt;\n    \
              &lt;/CElemento&gt;\n    &lt;CElemento&gt;\n      &lt;Desgaste&gt;0&lt;/Desgaste&gt;\n    &lt;/CElemento&gt;\n  &lt;/Elementos&gt;\n  \
              &lt;Fecha&gt;\n    &lt;Hora&gt;17&lt;/Hora&gt;\n    &lt;Minuto&gt;14&lt;/Minuto&gt;\n    &lt;Dias&gt;6&lt;/Dias&gt;\n  &lt;/Fecha&gt;\n\
              &lt;/CSaveClass&gt;</MANTENIMIENTO>\n</nucleares>",
@@ -254,6 +259,9 @@ pub mod tests {
         // Barres sorties du cœur : toutes en réserve.
         let without = xml(true).replace("_datosPos_IdBanco&gt;0", "_datosPos_IdBanco&gt;-1");
         assert_eq!(SaveNote::parse(without.as_bytes(), when).unwrap().rods, None);
+        // Dérivation des bancs de résistances réglée à la main.
+        let by_hand = xml(true).replace("Automaticamente&gt;true", "Automaticamente&gt;false");
+        assert_eq!([xml(true), by_hand].map(|x| SaveNote::parse(x.as_bytes(), when).unwrap().manual_divert), [false, true]);
         // Aucun rapport de maintenance dans le jeu.
         let cleared = xml(true).replace("&lt;Fecha&gt;", "");
         assert_eq!(SaveNote::parse(cleared.as_bytes(), when).unwrap().report, None);

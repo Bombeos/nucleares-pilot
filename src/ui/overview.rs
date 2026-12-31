@@ -184,6 +184,7 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
     let k = report.map(|r| &r.key);
     let (power, demand) = (k.and_then(|k| k.power_mw), k.and_then(|k| k.shown_demand()));
     let stop = k.and_then(stop_status);
+    let idle = k.is_some_and(|k| k.city_idle);
     widgets::fixed(ui, "production", rect, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.label(theme::overline(tr!("Production")));
@@ -201,6 +202,7 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
                     let check = k.and_then(|k| k.total_demand_check);
                     let (text, color) = match (power, demand) {
                         _ if stop.is_some() => stop.map_or((String::new(), theme::MUTED), |(text, color)| (text.to_string(), color)),
+                        _ if idle => (tr!("la ville n'attend rien").to_string(), theme::SOFT),
                         (Some(p), _) if event.is_some() => total_demand(p, event),
                         (Some(_), _) if check.is_some() => (total_demand_check(check), theme::GOLD),
                         (Some(p), Some(d)) => gap(p, d, k.and_then(|k| k.grid.absorbed_mw)),
@@ -210,10 +212,10 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            if stop.is_some() {
+                            if stop.is_some() && !idle {
                                 ui.label(RichText::new(tr!("Demande non suivie")).size(13.0).color(theme::SOFT)).on_hover_text(tr!(
-                                    "Pendant un arrêt, le pilote ne suit plus la demande de la ville. Le jeu continue de lui donner la \
-                                     demande habituelle, même quand son propre écran affiche 0 : elle n'est donc pas montrée ici."
+                                    "Pendant un arrêt, le pilote ne suit plus la demande de la ville. Elle passera à 0 à l'heure où la \
+                                     ville n'attendra plus de courant."
                                 ));
                                 return;
                             }
@@ -221,7 +223,15 @@ fn production(ui: &mut egui::Ui, rect: Rect, report: Option<&PilotReport>, trend
                             let (mark, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                             ui.painter().hline(mark.x_range(), mark.center().y, Stroke::new(1.4, theme::SOFT));
                             let demand = if event.is_some() { tr!("Demande MAX").to_string() } else { tr!("Demande {} MW", number(demand, 0)) };
-                            ui.label(RichText::new(demand).size(13.0).color(theme::SOFT));
+                            let label = ui.label(RichText::new(demand).size(13.0).color(theme::SOFT));
+                            if idle {
+                                label.on_hover_text(tr!(
+                                    "La ville n'attend pas de courant en ce moment : démarrage pas encore demandé, arrêt accordé ou \
+                                     coupure de son réseau. Le jeu annonce quand même sa demande habituelle ({} MW). Elle s'affichera \
+                                     ici à l'heure où la ville attendra du courant.",
+                                    number(k.and_then(|k| k.demand_mw), 0)
+                                ));
+                            }
                         });
                         let line = ui.label(RichText::new(text).size(13.0).family(theme::medium()).color(color));
                         if stop.is_some() {

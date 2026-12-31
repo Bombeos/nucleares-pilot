@@ -857,7 +857,6 @@
 "{} (arrêt : la demande de la ville n'est plus suivie)": "{} (зупинка: попит міста більше не відстежується)",
 "{temp:.1} °C ({rate})": "{temp:.1} °C ({rate})",
 "Demande non suivie": "Попит не відстежується",
-"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Le jeu continue de lui donner la demande habituelle, même quand son propre écran affiche 0 : elle n'est donc pas montrée ici.": "Під час зупинки пілот більше не слідує за попитом міста. Гра й далі передає звичайний попит, навіть коли її власний екран показує 0, тому тут він не показаний.",
 "à toi : ouvre le disjoncteur, turbine {}": "за вами: розімкніть вимикач, турбіна {}",
 "les turbines baissent leur charge avant le découplage": "турбіни знижують навантаження перед відключенням від мережі",
 "les barres s'enfoncent": "стрижні вводяться",
@@ -1883,5 +1882,12 @@
 "{speed:.0} % gardés : la pompe du GV n'apporte pas assez d'eau pour plus de vapeur": "лишається {speed:.0} %: насос ПГ не дає достатньо води, щоб пари стало більше",
 "{speed:.0} %, le maximum utile : au-delà, le débit n'augmente plus": "{speed:.0} %, корисний максимум: вище витрата вже не зростає",
 "{speed:.0} %, le minimum : il y a assez de vapeur pour la turbine": "{speed:.0} %, мінімум: пари для турбіни достатньо",
-"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0} %, потім {wanted:.0} %, якщо зайва пара лишиться ще {left:.0} с"
+"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0} %, потім {wanted:.0} %, якщо зайва пара лишиться ще {left:.0} с",
+"la ville n'attend pas de courant": "місто не чекає електроенергії",
+"demander le démarrage à la ville avant de coupler la turbine {n}": "запросити в міста пуск, перш ніж синхронізувати турбіну {n}",
+"Turbine {n} à {rpm:.0} tr/min, prête à coupler, mais la ville n'attend pas de courant : demande-lui le démarrage si ce n'est pas fait, et couple à l'heure qu'elle annonce": "Турбіна {n} на {rpm:.0} об/хв, готова до синхронізації, але місто не чекає електроенергії: запросіть у нього пуск, якщо ще не зробили цього, і синхронізуйте в оголошену ним годину",
+"La ville n'attend pas de courant : les turbines couplées restent à leur charge minimale, et ce qu'elles produisent part aux bancs de résistances": "Місто не чекає електроенергії: синхронізовані турбіни залишаються на мінімальному навантаженні, а їхній виробіток іде в блоки резисторів",
+"la ville n'attend rien": "місто нічого не чекає",
+"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Elle passera à 0 à l'heure où la ville n'attendra plus de courant.": "Під час зупинки пілот більше не слідує попиту міста. Попит стане рівним 0 у годину, коли місто перестане чекати електроенергію.",
+"La ville n'attend pas de courant en ce moment : démarrage pas encore demandé, arrêt accordé ou coupure de son réseau. Le jeu annonce quand même sa demande habituelle ({} MW). Elle s'affichera ici à l'heure où la ville attendra du courant.": "Місто зараз не чекає електроенергії: пуск ще не запитано, зупинку дозволено або його мережу вимкнено. Гра все одно повідомляє звичайний попит ({} MW). Він з'явиться тут у годину, коли місто чекатиме електроенергію."
 }

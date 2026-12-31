@@ -761,6 +761,10 @@ pub struct Sim {
     pub pump_suction: SimValve,
     pub vacuum_breaker: SimValve,
     pub demand_mw: f64,
+    /// La ville attend du courant. Sinon l'API donne quand même la demande habituelle, et tout part aux bancs.
+    pub city_waits: bool,
+    /// Dérivation vers les bancs réglée à la main (% de la production).
+    pub manual_divert: Option<f64>,
     /// Événement « Demande totale » en cours : comme le jeu (dérivation automatique), le surplus au-delà
     /// de la demande ne part plus aux bancs de résistances, seul le courant des alternateurs découplés y va.
     pub total_demand_event: bool,
@@ -990,6 +994,8 @@ impl Sim {
             pump_suction: SimValve::opened(),
             vacuum_breaker: SimValve::closed(),
             demand_mw: 800.0,
+            city_waits: true,
+            manual_divert: None,
             total_demand_event: false,
             banks_past: VecDeque::new(),
             banks_refresh_at: 0.0,
@@ -1303,11 +1309,24 @@ impl Sim {
         (0..LOOPS).filter(|&i| self.breaker_closed[i]).map(|i| self.gen_kw[i]).sum::<f64>() / 1000.0
     }
 
+    /// RES_DIVERT_SURPLUS_FROM_MW : ce que la ville prend au plus d'une production (MW), le reste part aux bancs.
+    fn divert_from(&self, grid_mw: f64) -> f64 {
+        match self.manual_divert {
+            Some(pct) => grid_mw * (1.0 - pct / 100.0),
+            None if self.city_waits => self.demand_mw.max(0.0),
+            None => 0.0,
+        }
+    }
+
     /// Part d'une production (MW) qui passe par les transformateurs : la centrale se sert avant, et le
     /// surplus au-delà de la demande part aux bancs, sauf pendant la Demande totale.
     fn through_transformers(&self, grid_mw: f64) -> f64 {
         let sent = (grid_mw - self.consumption_kw / 1000.0).max(0.0);
-        if self.total_demand_event { sent } else { sent.min(self.demand_mw.max(0.0)) }
+        match (self.city_waits, self.total_demand_event) {
+            (false, _) => 0.0,
+            (true, true) => sent,
+            (true, false) => sent.min(self.divert_from(grid_mw)),
+        }
     }
 
     /// Charge des transformateurs en ce moment (% de la capacité branchée).
@@ -1380,7 +1399,7 @@ impl Sim {
         }
         // Bancs de résistances : courant des alternateurs découplés et surplus au-delà de la demande.
         let decoupled: f64 = (0..LOOPS).filter(|&i| !self.breaker_closed[i]).map(|i| self.gen_kw[i].max(0.0)).sum::<f64>() / 1000.0;
-        let surplus = if self.total_demand_event { 0.0 } else { (self.grid_mw() - self.demand_mw).max(0.0) };
+        let surplus = if self.total_demand_event { 0.0 } else { (self.grid_mw() - self.divert_from(self.grid_mw())).max(0.0) };
         if let Some(banks) = &mut self.banks {
             banks.step(decoupled + surplus, dt);
         }
@@ -1408,7 +1427,7 @@ impl Sim {
         self.banks_refresh_at = self.time + BANKS_REFRESH_S;
         let Some(&(_, grid, decoupled)) = self.banks_past.front() else { return };
         self.transformers.shown_load_pct = self.transformers.load_pct(self.through_transformers(grid));
-        let surplus = if self.total_demand_event { 0.0 } else { (grid - self.demand_mw).max(0.0) };
+        let surplus = if self.total_demand_event { 0.0 } else { (grid - self.divert_from(grid)).max(0.0) };
         if let Some(banks) = &mut self.banks {
             banks.shown_mw = (decoupled + surplus).clamp(0.0, banks.capacity());
         }
@@ -1829,7 +1848,7 @@ impl Sim {
     /// Le « joueur » du faux jeu : couple un alternateur tenu à la vitesse de synchro, et découple
     /// celui que le pilote a déchargé.
     fn simulated_player(&mut self, dt: f64) {
-        let short_of_demand = self.grid_mw() < self.demand_mw - 2.0;
+        let short_of_demand = self.city_waits && self.grid_mw() < self.demand_mw - 2.0;
         for i in 0..LOOPS {
             if self.rpm[i] < RECOUPLE_RPM || self.let_go[i].is_some_and(|at| self.time - at > RECOUPLE_S) {
                 self.let_go[i] = None;
@@ -1877,7 +1896,7 @@ impl Sim {
         if let Some(banks) = &self.banks {
             n("RES_ABSORPTION_CAPACITY_MW", self.resistor_capacity_mw.unwrap_or_else(|| banks.capacity()));
             n("RES_EFFECTIVELY_DERIVED_ENERGY_MW", banks.shown_mw);
-            n("RES_DIVERT_SURPLUS_FROM_MW", self.demand_mw);
+            n("RES_DIVERT_SURPLUS_FROM_MW", self.divert_from(self.grid_mw()));
         } else if let Some(c) = self.resistor_capacity_mw {
             n("RES_ABSORPTION_CAPACITY_MW", c);
         }
@@ -2257,6 +2276,7 @@ impl Sim {
                 integrity: self.wear.get(&Part::Rods).map_or(100.0, |(integrity, _)| *integrity),
             }),
             report: Some(SavedReport { at: report_at, wears }),
+            manual_divert: self.manual_divert.is_some(),
         });
     }
 
@@ -2678,3 +2698,5 @@ mod boron_tests;
 mod core_target_tests;
 #[cfg(test)]
 mod pump_speed_tests;
+#[cfg(test)]
+mod city_tests;

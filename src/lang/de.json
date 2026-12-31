@@ -857,7 +857,6 @@
 "{} (arrêt : la demande de la ville n'est plus suivie)": "{} (Abschaltung: der Nachfrage der Stadt wird nicht mehr gefolgt)",
 "{temp:.1} °C ({rate})": "{temp:.1} °C ({rate})",
 "Demande non suivie": "Nachfrage nicht verfolgt",
-"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Le jeu continue de lui donner la demande habituelle, même quand son propre écran affiche 0 : elle n'est donc pas montrée ici.": "Während einer Abschaltung folgt der Pilot der Nachfrage der Stadt nicht mehr. Das Spiel gibt ihm weiter die übliche Nachfrage, auch wenn sein eigener Bildschirm 0 zeigt; deshalb steht sie hier nicht.",
 "à toi : ouvre le disjoncteur, turbine {}": "du bist dran: öffne den Leistungsschalter, Turbine {}",
 "les turbines baissent leur charge avant le découplage": "die Turbinen senken ihre Last vor der Trennung vom Netz",
 "les barres s'enfoncent": "die Stäbe fahren ein",
@@ -1883,5 +1882,12 @@
 "{speed:.0} % gardés : la pompe du GV n'apporte pas assez d'eau pour plus de vapeur": "{speed:.0} % gehalten: die Pumpe des DE bringt nicht genug Wasser für mehr Dampf",
 "{speed:.0} %, le maximum utile : au-delà, le débit n'augmente plus": "{speed:.0} %, das nützliche Maximum: darüber steigt der Durchfluss nicht mehr",
 "{speed:.0} %, le minimum : il y a assez de vapeur pour la turbine": "{speed:.0} %, das Minimum: es gibt genug Dampf für die Turbine",
-"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0} %, dann {wanted:.0} %, wenn noch {left:.0} s lang zu viel Dampf da ist"
+"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0} %, dann {wanted:.0} %, wenn noch {left:.0} s lang zu viel Dampf da ist",
+"la ville n'attend pas de courant": "die Stadt erwartet keinen Strom",
+"demander le démarrage à la ville avant de coupler la turbine {n}": "vor dem Synchronisieren von Turbine {n} bei der Stadt den Start beantragen",
+"Turbine {n} à {rpm:.0} tr/min, prête à coupler, mais la ville n'attend pas de courant : demande-lui le démarrage si ce n'est pas fait, et couple à l'heure qu'elle annonce": "Turbine {n} bei {rpm:.0} U/min, bereit zum Synchronisieren, aber die Stadt erwartet keinen Strom: beantrage bei ihr den Start, falls noch nicht geschehen, und synchronisiere zur angekündigten Uhrzeit",
+"La ville n'attend pas de courant : les turbines couplées restent à leur charge minimale, et ce qu'elles produisent part aux bancs de résistances": "Die Stadt erwartet keinen Strom: die synchronisierten Turbinen bleiben auf ihrer Mindestlast, und was sie erzeugen, geht in die Widerstandsbänke",
+"la ville n'attend rien": "die Stadt erwartet nichts",
+"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Elle passera à 0 à l'heure où la ville n'attendra plus de courant.": "Während einer Abschaltung folgt der Pilot der Nachfrage der Stadt nicht mehr. Sie geht auf 0, sobald die Stadt keinen Strom mehr erwartet.",
+"La ville n'attend pas de courant en ce moment : démarrage pas encore demandé, arrêt accordé ou coupure de son réseau. Le jeu annonce quand même sa demande habituelle ({} MW). Elle s'affichera ici à l'heure où la ville attendra du courant.": "Die Stadt erwartet gerade keinen Strom: Start noch nicht beantragt, Abschaltung genehmigt oder Ausfall ihres Netzes. Das Spiel meldet trotzdem ihre übliche Nachfrage ({} MW). Sie erscheint hier, sobald die Stadt Strom erwartet."
 }

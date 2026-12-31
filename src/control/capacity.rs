@@ -279,7 +279,7 @@ impl CapacityTracker {
             coupled,
             in_service_mw: sum(&turbine_in_service),
             coupled_mw: sum(&coupled),
-            demand_mw: p.demand_mw.filter(|d| d.is_finite()),
+            demand_mw: p.awaited_mw().filter(|d| d.is_finite()),
             banks_built,
             banks_connected,
             bank_mw,

@@ -857,7 +857,6 @@
 "{} (arrêt : la demande de la ville n'est plus suivie)": "{}（停堆：不再跟随城市需求）",
 "{temp:.1} °C ({rate})": "{temp:.1} °C（{rate}）",
 "Demande non suivie": "不跟随需求",
-"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Le jeu continue de lui donner la demande habituelle, même quand son propre écran affiche 0 : elle n'est donc pas montrée ici.": "停堆期间，自动驾驶不再跟随城市需求。即使游戏自己的屏幕显示 0，游戏仍会给出平时的需求，因此这里不显示。",
 "à toi : ouvre le disjoncteur, turbine {}": "由您操作：断开断路器，汽轮机 {}",
 "les turbines baissent leur charge avant le découplage": "汽轮机在脱网前降低负荷",
 "les barres s'enfoncent": "控制棒正在插入",
@@ -1883,5 +1882,12 @@
 "{speed:.0} % gardés : la pompe du GV n'apporte pas assez d'eau pour plus de vapeur": "保持 {speed:.0}%：SG 泵供水不足，无法产生更多蒸汽",
 "{speed:.0} %, le maximum utile : au-delà, le débit n'augmente plus": "{speed:.0}%，有效最大值：再高流量也不会增加",
 "{speed:.0} %, le minimum : il y a assez de vapeur pour la turbine": "{speed:.0}%，最低值：蒸汽足够汽轮机使用",
-"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0}%，若蒸汽再过剩 {left:.0} 秒则降至 {wanted:.0}%"
+"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0}%，若蒸汽再过剩 {left:.0} 秒则降至 {wanted:.0}%",
+"la ville n'attend pas de courant": "城市现在不需要供电",
+"demander le démarrage à la ville avant de coupler la turbine {n}": "在汽轮机 {n} 并网之前，先向城市申请启动",
+"Turbine {n} à {rpm:.0} tr/min, prête à coupler, mais la ville n'attend pas de courant : demande-lui le démarrage si ce n'est pas fait, et couple à l'heure qu'elle annonce": "汽轮机 {n} 达到 {rpm:.0} rpm，可以并网，但城市现在不需要供电：如果还没申请，请先向城市申请启动，并在它宣布的时间并网",
+"La ville n'attend pas de courant : les turbines couplées restent à leur charge minimale, et ce qu'elles produisent part aux bancs de résistances": "城市现在不需要供电：已并网的汽轮机保持最低负荷，发出的电送往电阻组",
+"la ville n'attend rien": "城市不需要供电",
+"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Elle passera à 0 à l'heure où la ville n'attendra plus de courant.": "停堆期间，自动驾驶不再跟随城市需求。到城市不再需要供电的时间，需求会变为 0。",
+"La ville n'attend pas de courant en ce moment : démarrage pas encore demandé, arrêt accordé ou coupure de son réseau. Le jeu annonce quand même sa demande habituelle ({} MW). Elle s'affichera ici à l'heure où la ville attendra du courant.": "城市现在不需要供电：尚未申请启动、停机已获批准，或城市电网中断。游戏仍会给出平时的需求（{} MW）。到城市需要供电的时间，它会显示在这里。"
 }

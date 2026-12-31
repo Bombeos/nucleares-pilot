@@ -111,6 +111,7 @@
 use std::collections::VecDeque;
 
 use crate::lang::{Joined, Text, text};
+use super::city::follows_demand;
 use super::grid::{TRANSFORMER_DAMAGE_PCT, is_transformer_overload_alarm};
 use super::phase::{Phase, PhaseInfo};
 use super::plant::{LOOPS, Plant};
@@ -420,6 +421,9 @@ impl EventSample {
     /// puissance dérivée annoncée par le jeu.
     fn read(p: &Plant, consumption: f64, clock: f64) -> Result<(Self, f64), Text> {
         let r = &p.resistors;
+        if p.city_idle {
+            return Err(text!("la ville n'attend pas de courant"));
+        }
         let Some(demand) = p.demand_mw.filter(|d| d.is_finite()) else { return Err(text!("demande du réseau illisible")) };
         let Some(derived) = r.absorbed_mw.filter(|d| d.is_finite()) else {
             return Err(text!("puissance absorbée par les bancs illisible"));
@@ -435,10 +439,10 @@ impl EventSample {
         if coupled <= 0.0 {
             return Err(text!("aucun alternateur couplé ne produit"));
         }
-        // Dérivation automatique : le jeu cale le seuil sur la demande (0 tant que l'exploitation n'a pas
-        // commencé). Seuil réglé à la main : le jeu ne coupe pas la dérivation pendant l'événement.
+        // Dérivation automatique : le jeu cale le seuil sur la demande. Seuil réglé à la main : le jeu ne coupe
+        // pas la dérivation pendant l'événement.
         match r.divert_from_mw.filter(|f| f.is_finite()) {
-            Some(from) if (from - demand).abs() <= 0.5_f64.max(0.01 * demand.abs()) => {}
+            Some(from) if follows_demand(from, demand) => {}
             Some(_) => return Err(text!("seuil de dérivation des bancs différent de la demande (dérivation réglée à la main ?)")),
             None => return Err(text!("seuil de dérivation illisible")),
         }
@@ -1419,7 +1423,7 @@ impl TurbineLoop {
         let consumption_max = CONSUMPTION_MAX_MW.max(CONSUMPTION_MAX_SHARE * cap.installed_mw.unwrap_or(0.0));
         let consumption = p.plant_consumption_mw.filter(|c| c.is_finite()).unwrap_or(0.0).clamp_safe(0.0, consumption_max);
         let target_total = if s.follow_demand {
-            p.demand_mw.map(|d| d * (1.0 + s.demand_margin_pct / 100.0) + consumption)
+            p.awaited_mw().map(|d| d * (1.0 + s.demand_margin_pct / 100.0) + consumption)
         } else {
             Some(s.target_mw)
         }
@@ -1444,7 +1448,8 @@ impl TurbineLoop {
             TotalDemandMode::Auto => self.total.seen,
             TotalDemandMode::Forced => true,
         };
-        let td_on = td_wanted && active && wants_power;
+        // Ville qui ne prend rien : même pendant l'événement, tout ce courant userait les alternateurs.
+        let td_on = td_wanted && active && wants_power && !p.city_idle;
         let installed = p.max_output_mw.filter(|m| m.is_finite() && *m > 0.0);
         // Chaque alternateur au plus à ce couple (%) : jamais moins que sa puissance nominale.
         let td_torque_cap = s.total_demand_limit_pct.max(100.0);
@@ -1483,7 +1488,7 @@ impl TurbineLoop {
         // Les deux limites, à part : les turbines couplées (au réglage près) et les transformateurs.
         let turbines_mw = achievable.min(installed_limit.unwrap_or(f64::INFINITY));
         let by_transformers = transfo_cap.is_some_and(|mw| mw < turbines_mw);
-        self.total.gauge = self.total.seen.then(|| {
+        self.total.gauge = (self.total.seen && !p.city_idle).then(|| {
             let max = turbines_mw.min(transfo_cap.unwrap_or(f64::INFINITY)).max(base_total.unwrap_or(0.0));
             let max_mw = (td_on && !loaded_now.is_empty()).then_some(max);
             TotalDemandGauge { max_mw, turbines_mw, transformers_mw: transfo_cap }
@@ -1595,14 +1600,13 @@ impl TurbineLoop {
         };
         rep.line(text!("Programme"), program);
         let stop_program = matches!(core, Some(CoreProgram::Stop | CoreProgram::Cooldown | CoreProgram::Shutdown));
-        // Le jeu garde la demande habituelle dans POWER_DEMAND_MW même quand la ville n'attend plus rien.
         let production = if stop_program {
             text!("{} (arrêt : la demande de la ville n'est plus suivie)", show(power, 1, "MW"))
         } else {
             text!(
                 "{} (demande du réseau {}{})",
                 show(power, 1, "MW"),
-                show(p.demand_mw, 1, "MW"),
+                show(p.awaited_mw(), 1, "MW"),
                 match target_total {
                     Some(t) if td_on => text!(", visée {t:.0} MW : Demande totale"),
                     Some(t) if td_kept.is_some() => text!(", gardée à {t:.0} MW : Demande totale peut-être en cours"),
@@ -2018,7 +2022,7 @@ impl TurbineLoop {
         // Plancher de la production : la demande plus la consommation de la centrale (la ville reçoit
         // au moins sa demande). Sélecteur de cran : chaque turbine en charge vise ce qui reste à
         // produire une fois comptées les autres.
-        let floor_total = if s.follow_demand { p.demand_mw.map(|d| (d + consumption).clamp_safe(0.0, max_mw)) } else { None };
+        let floor_total = if s.follow_demand { p.awaited_mw().map(|d| (d + consumption).clamp_safe(0.0, max_mw)) } else { None };
         let loaded_mw: f64 = (0..LOOPS)
             .filter(|&i| p.loops[i].turbine_installed && self.units[i].step == TurbineStep::Loaded)
             .map(|i| p.loops[i].grid_kw() / 1000.0)
@@ -2497,14 +2501,19 @@ impl TurbineLoop {
 
             // Au joueur de coupler.
             if step == TurbineStep::Synchronizing && (rpm - s.sync_rpm).abs() <= s.sync_band && house != Some(i) {
-                actions.push(text!("coupler la turbine {n}"));
-                ctx.alerts.push(super::Alert {
-                    level: Level::Info,
-                    subsystem: Subsystem::Turbine,
-                    message: text!(
+                let message = if p.city_idle {
+                    actions.push(text!("demander le démarrage à la ville avant de coupler la turbine {n}"));
+                    text!(
+                        "Turbine {n} à {rpm:.0} tr/min, prête à coupler, mais la ville n'attend pas de courant : demande-lui le \
+                         démarrage si ce n'est pas fait, et couple à l'heure qu'elle annonce"
+                    )
+                } else {
+                    actions.push(text!("coupler la turbine {n}"));
+                    text!(
                         "Turbine {n} à {rpm:.0} tr/min, prête à coupler : amène le synchroscope en haut, puis ferme son disjoncteur"
-                    ),
-                });
+                    )
+                };
+                ctx.alerts.push(super::Alert { level: Level::Info, subsystem: Subsystem::Turbine, message });
             }
             if let Some((text, until)) = &u.note {
                 if clock <= *until {
@@ -2722,7 +2731,7 @@ impl TurbineLoop {
             .filter(|&i| p.loops[i].turbine_installed && matches!(self.units[i].step, TurbineStep::Loaded | TurbineStep::Unloading))
             .collect();
         let coupled_max: f64 = coupled_units.iter().map(|&i| self.units[i].k() * 100.0).sum();
-        let need = if s.follow_demand { p.demand_mw.map(|d| d + consumption) } else { Some(s.target_mw) };
+        let need = if s.follow_demand { p.awaited_mw().map(|d| d + consumption) } else { Some(s.target_mw) };
         let mut capacity_text = cap.summary();
         if coupled_max > 0.0 {
             capacity_text.push(text!(" · les turbines couplées donnent au plus ≈ {coupled_max:.0} MW (100 % de couple)"));
@@ -2788,6 +2797,16 @@ impl TurbineLoop {
         }
 
         // --- Alertes de production.
+        if p.city_idle && s.follow_demand && n_loaded > 0 {
+            ctx.alerts.push(super::Alert {
+                level: Level::Info,
+                subsystem: Subsystem::Turbine,
+                message: text!(
+                    "La ville n'attend pas de courant : les turbines couplées restent à leur charge minimale, et ce qu'elles \
+                     produisent part aux bancs de résistances"
+                ),
+            });
+        }
         if n_coupled > 0
             && let Some(power) = power
         {

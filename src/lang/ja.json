@@ -857,7 +857,6 @@
 "{} (arrêt : la demande de la ville n'est plus suivie)": "{}（停止：都市の需要には追従していません）",
 "{temp:.1} °C ({rate})": "{temp:.1} °C（{rate}）",
 "Demande non suivie": "需要に追従していません",
-"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Le jeu continue de lui donner la demande habituelle, même quand son propre écran affiche 0 : elle n'est donc pas montrée ici.": "停止中、パイロットは都市の需要に追従しません。ゲームは自身の画面が 0 を示していても通常の需要を渡し続けるため、ここには表示しません。",
 "à toi : ouvre le disjoncteur, turbine {}": "ご自身の操作：遮断器を開いてください、タービン {}",
 "les turbines baissent leur charge avant le découplage": "解列の前にタービンが負荷を下げています",
 "les barres s'enfoncent": "制御棒が入っています",
@@ -1883,5 +1882,12 @@
 "{speed:.0} % gardés : la pompe du GV n'apporte pas assez d'eau pour plus de vapeur": "{speed:.0}% を維持：SG のポンプの給水が足りず、これ以上蒸気を増やせません",
 "{speed:.0} %, le maximum utile : au-delà, le débit n'augmente plus": "{speed:.0}%、有効な最大値：これ以上は流量が増えません",
 "{speed:.0} %, le minimum : il y a assez de vapeur pour la turbine": "{speed:.0}%、最低値：タービンに十分な蒸気があります",
-"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0}%、あと {left:.0} 秒蒸気が余り続ければ {wanted:.0}% へ"
+"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0}%、あと {left:.0} 秒蒸気が余り続ければ {wanted:.0}% へ",
+"la ville n'attend pas de courant": "都市は電力を待っていません",
+"demander le démarrage à la ville avant de coupler la turbine {n}": "タービン {n} を併入する前に、都市に起動を申請してください",
+"Turbine {n} à {rpm:.0} tr/min, prête à coupler, mais la ville n'attend pas de courant : demande-lui le démarrage si ce n'est pas fait, et couple à l'heure qu'elle annonce": "タービン {n} が {rpm:.0} rpm、併入可能ですが、都市は電力を待っていません：まだなら都市に起動を申請し、告げられた時刻に併入してください",
+"La ville n'attend pas de courant : les turbines couplées restent à leur charge minimale, et ce qu'elles produisent part aux bancs de résistances": "都市は電力を待っていません：併入済みのタービンは最低負荷のままで、発電した分は抵抗バンクへ送られます",
+"la ville n'attend rien": "都市は電力を待っていません",
+"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Elle passera à 0 à l'heure où la ville n'attendra plus de courant.": "停止中、パイロットは都市の需要に追従しません。都市が電力を待たなくなる時刻に 0 になります。",
+"La ville n'attend pas de courant en ce moment : démarrage pas encore demandé, arrêt accordé ou coupure de son réseau. Le jeu annonce quand même sa demande habituelle ({} MW). Elle s'affichera ici à l'heure où la ville attendra du courant.": "都市は今、電力を待っていません：起動が未申請、停止が承認済み、または都市の送電網が停電中です。それでもゲームは通常の需要（{} MW）を伝えます。都市が電力を待つ時刻になると、ここに表示されます。"
 }

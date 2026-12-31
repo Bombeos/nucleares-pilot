@@ -803,7 +803,10 @@ pub struct Plant {
     pub pressurizer_level: Option<f64>,
     pub primary: [PrimaryPump; LOOPS],
     pub loops: [SteamLoop; LOOPS],
+    /// Demande habituelle de la ville, même quand elle n'attend rien ; à suivre : [`Plant::awaited_mw`].
     pub demand_mw: Option<f64>,
+    /// La ville n'attend pas de courant en ce moment (voir [`super::city`]).
+    pub city_idle: bool,
     /// POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW : puissance installée (somme des alternateurs des turbines installées).
     pub max_output_mw: Option<f64>,
     /// POWER_MAX_THEORETICAL_FINAL_PLANT_OUTPUT_MW : puissance de la centrale complète.
@@ -952,6 +955,7 @@ impl Plant {
             primary,
             loops,
             demand_mw: num(values, "POWER_DEMAND_MW"),
+            city_idle: false,
             max_output_mw: num(values, "POWER_MAX_THEORETICAL_PLANT_OUTPUT_MW").filter(|m| *m > 0.0),
             final_output_mw: num(values, "POWER_MAX_THEORETICAL_FINAL_PLANT_OUTPUT_MW").filter(|m| *m > 0.0),
             resistor_capacity_mw: num(values, "RES_ABSORPTION_CAPACITY_MW"),
@@ -1048,6 +1052,11 @@ impl Plant {
     /// Convertit une extraction (%) en position à envoyer au jeu.
     pub fn extraction_to_game(extraction: f64, rods_100_is_inserted: bool) -> f64 {
         if rods_100_is_inserted { 100.0 - extraction } else { extraction }
+    }
+
+    /// Demande de la ville à suivre (MW) : nulle tant qu'elle n'attend rien.
+    pub fn awaited_mw(&self) -> Option<f64> {
+        if self.city_idle { Some(0.0) } else { self.demand_mw }
     }
 
     /// Puissance électrique envoyée au réseau (MW) : alternateurs couplés seulement (un alternateur

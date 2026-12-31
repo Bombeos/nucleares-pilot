@@ -29,6 +29,7 @@
 
 pub mod capacity;
 pub mod cells;
+pub mod city;
 pub mod components;
 pub mod condenser;
 pub mod condition;
@@ -165,6 +166,8 @@ pub struct JournalEntry {
 pub struct KeyValues {
     pub power_mw: Option<f64>,
     pub demand_mw: Option<f64>,
+    /// La ville n'attend pas de courant en ce moment ([`city`]).
+    pub city_idle: bool,
     /// Événement « Demande totale » en cours, et le maximum visé.
     pub total_demand: Option<TotalDemandGauge>,
     /// Événement peut-être déjà en cours, pas encore vérifié (démarrage du pilote, partie rechargée).
@@ -230,11 +233,10 @@ impl KeyValues {
         }
     }
 
-    /// Demande de la ville à montrer au joueur ; `None` pendant un arrêt. Le jeu garde alors la demande
-    /// habituelle dans son API, réseau déconnecté et arrêt accordé compris (28/12/2026 : 45,8 MW lus, 0 MWh
-    /// sur l'écran du jeu), et rien d'autre dans l'API ne dit que la ville n'attend plus rien.
+    /// Demande de la ville à montrer au joueur : 0 quand elle n'attend rien, comme sur le panneau du jeu ;
+    /// `None` pendant un arrêt, quand elle attend encore du courant que le pilote ne donne plus.
     pub fn shown_demand(&self) -> Option<f64> {
-        self.demand_mw.filter(|_| !self.stopping())
+        if self.city_idle { Some(0.0) } else { self.demand_mw.filter(|_| !self.stopping()) }
     }
 
     /// Le pilote tient le cœur à sa température visée ; faux dès que les barres s'enfoncent.
@@ -470,6 +472,7 @@ pub struct Pilot {
     sleep: SleepWatch,
     game_clock: GameClock,
     loops: plant::LoopTracker,
+    city: city::CityWatch,
     rod_banks: cells::BankTracker,
     phase: phase::PhaseTracker,
     safety: safety::SafetyLoop,
@@ -518,6 +521,7 @@ impl Pilot {
             sleep: SleepWatch::default(),
             game_clock: GameClock::default(),
             loops: plant::LoopTracker::default(),
+            city: city::CityWatch::default(),
             rod_banks: cells::BankTracker::default(),
             phase: phase::PhaseTracker::default(),
             safety: safety::SafetyLoop::default(),
@@ -670,6 +674,7 @@ impl Pilot {
         self.rod_banks.update(&mut plant, self.clock);
         // Un circuit en maintenance n'est plus conduit par les automatismes.
         self.maintenance.prepare(&mut plant, settings, self.clock);
+        plant.city_idle = self.city.update(&plant, self.clock);
         let plant = plant;
         // Capacité de la centrale (puissance installée, alternateurs, circuits, bancs) : les réglages en
         // MW des automatismes y sont rapportés.
@@ -846,6 +851,7 @@ impl Pilot {
         self.last_key = KeyValues {
             power_mw: plant.power_mw(),
             demand_mw: plant.demand_mw,
+            city_idle: plant.city_idle,
             total_demand: self.turbine.total_demand_gauge(),
             total_demand_check: self.turbine.total_demand_check(),
             core_temp: plant.core_temp,

@@ -857,7 +857,6 @@
 "{} (arrêt : la demande de la ville n'est plus suivie)": "{} (odstavování: poptávka města se už nesleduje)",
 "{temp:.1} °C ({rate})": "{temp:.1} °C ({rate})",
 "Demande non suivie": "Poptávka se nesleduje",
-"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Le jeu continue de lui donner la demande habituelle, même quand son propre écran affiche 0 : elle n'est donc pas montrée ici.": "Během odstavování pilot už nesleduje poptávku města. Hra mu dál předává obvyklou poptávku, i když její vlastní obrazovka ukazuje 0, proto se tu nezobrazuje.",
 "à toi : ouvre le disjoncteur, turbine {}": "je na vás: otevřete vypínač, turbína {}",
 "les turbines baissent leur charge avant le découplage": "turbíny snižují zatížení před odpojením od sítě",
 "les barres s'enfoncent": "tyče se zasouvají",
@@ -1883,5 +1882,12 @@
 "{speed:.0} % gardés : la pompe du GV n'apporte pas assez d'eau pour plus de vapeur": "zůstává na {speed:.0} %: čerpadlo PG nepřivádí dost vody pro více páry",
 "{speed:.0} %, le maximum utile : au-delà, le débit n'augmente plus": "{speed:.0} %, užitečné maximum: nad ním už průtok neroste",
 "{speed:.0} %, le minimum : il y a assez de vapeur pour la turbine": "{speed:.0} %, minimum: páry je pro turbínu dost",
-"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0} %, pak {wanted:.0} %, pokud bude páry moc ještě {left:.0} s"
+"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0} %, pak {wanted:.0} %, pokud bude páry moc ještě {left:.0} s",
+"la ville n'attend pas de courant": "město neočekává proud",
+"demander le démarrage à la ville avant de coupler la turbine {n}": "požádat město o spuštění před přifázováním turbíny {n}",
+"Turbine {n} à {rpm:.0} tr/min, prête à coupler, mais la ville n'attend pas de courant : demande-lui le démarrage si ce n'est pas fait, et couple à l'heure qu'elle annonce": "Turbína {n} na {rpm:.0} ot/min, připravena k přifázování, ale město neočekává proud: požádejte ho o spuštění, pokud se tak ještě nestalo, a přifázujte ji v ohlášenou hodinu",
+"La ville n'attend pas de courant : les turbines couplées restent à leur charge minimale, et ce qu'elles produisent part aux bancs de résistances": "Město neočekává proud: přifázované turbíny zůstávají na minimálním zatížení a co vyrobí, jde do odporových bank",
+"la ville n'attend rien": "město nic neočekává",
+"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Elle passera à 0 à l'heure où la ville n'attendra plus de courant.": "Během odstavení pilot už nesleduje poptávku města. Klesne na 0 v hodinu, od které město nebude očekávat proud.",
+"La ville n'attend pas de courant en ce moment : démarrage pas encore demandé, arrêt accordé ou coupure de son réseau. Le jeu annonce quand même sa demande habituelle ({} MW). Elle s'affichera ici à l'heure où la ville attendra du courant.": "Město teď neočekává proud: spuštění ještě nevyžádáno, odstavení povoleno nebo výpadek jeho sítě. Hra přesto hlásí obvyklou poptávku ({} MW). Zobrazí se tady v hodinu, od které bude město očekávat proud."
 }

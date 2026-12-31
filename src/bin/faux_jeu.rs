@@ -13,6 +13,8 @@ use nucleares_pilot::sim::{Sim, Upgrades, server};
 
 /// Moment (s de jeu) où `--ameliore` améliore les composants : le pilote a eu le temps de les mesurer.
 const UPGRADE_AT_S: f64 = 300.0;
+/// Centrale à l'arrêt : moment (s de jeu) où la ville attend du courant. Avant, sa demande compte pour 0.
+const CITY_AT_S: f64 = 900.0;
 
 const HELP: &str = "\
 Faux jeu Nucleares : un modèle simplifié de centrale qui répond comme l'API du jeu.
@@ -89,6 +91,12 @@ fn main() -> ExitCode {
         sim = sim.with_cells(&cells);
     }
     sim.speed = speed;
+    // Centrale à l'arrêt : rien demandé à la ville, elle n'attend du courant que plus tard. Comme le jeu, l'API
+    // annonce quand même sa demande habituelle.
+    if cold || unprepared {
+        sim.city_waits = false;
+        sim.demand_profile = vec![(0.0, 300.0)];
+    }
     // Le « joueur » simulé s'occupe des disjoncteurs (en lecture seule dans l'API du jeu).
     sim.auto_couple = true;
     let sim = Arc::new(Mutex::new(sim));
@@ -106,6 +114,9 @@ fn main() -> ExitCode {
     } else {
         println!("Centrale chaude à ~800 MW ; la demande du réseau change toutes les 10-15 minutes de jeu.");
     }
+    if cold || unprepared {
+        println!("La ville n'attend du courant qu'au bout de {CITY_AT_S:.0} s de jeu : d'ici là, sa demande compte pour 0.");
+    }
     if let Some(x) = upgrade {
         println!("Les composants seront améliorés (×{x}) au bout de {UPGRADE_AT_S:.0} s de jeu.");
     }
@@ -121,6 +132,10 @@ fn main() -> ExitCode {
         last = now;
         let mut sim = sim.lock().unwrap_or_else(|e| e.into_inner());
         sim.step(dt);
+        if !sim.city_waits && sim.time >= CITY_AT_S {
+            sim.city_waits = true;
+            println!("[t = {:>7.1} s] La ville attend du courant.", sim.time);
+        }
         if let Some(x) = upgrade
             && sim.time >= UPGRADE_AT_S
         {

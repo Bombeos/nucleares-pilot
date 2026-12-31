@@ -857,7 +857,6 @@
 "{} (arrêt : la demande de la ville n'est plus suivie)": "{} (uitschakeling: de vraag van de stad wordt niet meer gevolgd)",
 "{temp:.1} °C ({rate})": "{temp:.1} °C ({rate})",
 "Demande non suivie": "Vraag niet gevolgd",
-"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Le jeu continue de lui donner la demande habituelle, même quand son propre écran affiche 0 : elle n'est donc pas montrée ici.": "Tijdens een uitschakeling volgt de piloot de vraag van de stad niet meer. Het spel blijft de gewone vraag doorgeven, ook als zijn eigen scherm 0 toont; daarom staat die hier niet.",
 "à toi : ouvre le disjoncteur, turbine {}": "aan jou: open de stroomonderbreker, turbine {}",
 "les turbines baissent leur charge avant le découplage": "de turbines verlagen hun belasting voordat ze van het net gaan",
 "les barres s'enfoncent": "de staven gaan erin",
@@ -1883,5 +1882,12 @@
 "{speed:.0} % gardés : la pompe du GV n'apporte pas assez d'eau pour plus de vapeur": "{speed:.0}% aangehouden: de pomp van de SG brengt niet genoeg water voor meer stoom",
 "{speed:.0} %, le maximum utile : au-delà, le débit n'augmente plus": "{speed:.0}%, het nuttige maximum: daarboven stijgt het debiet niet meer",
 "{speed:.0} %, le minimum : il y a assez de vapeur pour la turbine": "{speed:.0}%, het minimum: er is genoeg stoom voor de turbine",
-"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0}%, daarna {wanted:.0}% als er nog {left:.0} s te veel stoom blijft"
+"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0}%, daarna {wanted:.0}% als er nog {left:.0} s te veel stoom blijft",
+"la ville n'attend pas de courant": "de stad verwacht geen stroom",
+"demander le démarrage à la ville avant de coupler la turbine {n}": "bij de stad de start aanvragen voordat je turbine {n} synchroniseert",
+"Turbine {n} à {rpm:.0} tr/min, prête à coupler, mais la ville n'attend pas de courant : demande-lui le démarrage si ce n'est pas fait, et couple à l'heure qu'elle annonce": "Turbine {n} op {rpm:.0} tpm, klaar om te synchroniseren, maar de stad verwacht geen stroom: vraag de start aan als je dat nog niet hebt gedaan, en synchroniseer op het tijdstip dat ze aankondigt",
+"La ville n'attend pas de courant : les turbines couplées restent à leur charge minimale, et ce qu'elles produisent part aux bancs de résistances": "De stad verwacht geen stroom: de gesynchroniseerde turbines blijven op hun minimale belasting, en wat ze opwekken gaat naar de weerstandsbanken",
+"la ville n'attend rien": "de stad verwacht niets",
+"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Elle passera à 0 à l'heure où la ville n'attendra plus de courant.": "Tijdens een stop volgt de piloot de vraag van de stad niet meer. Die gaat naar 0 zodra de stad geen stroom meer verwacht.",
+"La ville n'attend pas de courant en ce moment : démarrage pas encore demandé, arrêt accordé ou coupure de son réseau. Le jeu annonce quand même sa demande habituelle ({} MW). Elle s'affichera ici à l'heure où la ville attendra du courant.": "De stad verwacht nu geen stroom: start nog niet aangevraagd, stop toegestaan of storing van haar net. Het spel meldt toch haar gewone vraag ({} MW). Die verschijnt hier zodra de stad stroom verwacht."
 }

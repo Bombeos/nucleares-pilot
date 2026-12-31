@@ -857,7 +857,6 @@
 "{} (arrêt : la demande de la ville n'est plus suivie)": "{} (kapatma: şehrin talebi artık izlenmiyor)",
 "{temp:.1} °C ({rate})": "{temp:.1} °C ({rate})",
 "Demande non suivie": "Talep izlenmiyor",
-"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Le jeu continue de lui donner la demande habituelle, même quand son propre écran affiche 0 : elle n'est donc pas montrée ici.": "Kapatma sırasında pilot şehrin talebini artık izlemez. Oyun, kendi ekranı 0 gösterse bile olağan talebi vermeyi sürdürür; bu yüzden burada gösterilmez.",
 "à toi : ouvre le disjoncteur, turbine {}": "size düşen: kesiciyi açın, türbin {}",
 "les turbines baissent leur charge avant le découplage": "türbinler şebekeden ayrılmadan önce yükünü azaltıyor",
 "les barres s'enfoncent": "çubuklar giriyor",
@@ -1883,5 +1882,12 @@
 "{speed:.0} % gardés : la pompe du GV n'apporte pas assez d'eau pour plus de vapeur": "%{speed:.0} korunuyor: BÜ pompası daha fazla buhar için yeterli su getirmiyor",
 "{speed:.0} %, le maximum utile : au-delà, le débit n'augmente plus": "%{speed:.0}, işe yarar en yüksek değer: üstünde debi artık artmıyor",
 "{speed:.0} %, le minimum : il y a assez de vapeur pour la turbine": "%{speed:.0}, en düşük değer: türbine yetecek buhar var",
-"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "%{speed:.0}, buhar {left:.0} s daha fazla kalırsa sonra %{wanted:.0}"
+"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "%{speed:.0}, buhar {left:.0} s daha fazla kalırsa sonra %{wanted:.0}",
+"la ville n'attend pas de courant": "şehir elektrik beklemiyor",
+"demander le démarrage à la ville avant de coupler la turbine {n}": "türbin {n} senkronlanmadan önce şehirden çalıştırma isteyin",
+"Turbine {n} à {rpm:.0} tr/min, prête à coupler, mais la ville n'attend pas de courant : demande-lui le démarrage si ce n'est pas fait, et couple à l'heure qu'elle annonce": "Türbin {n} {rpm:.0} dev/dk'da, senkronlamaya hazır, ama şehir elektrik beklemiyor: henüz yapmadıysanız şehirden çalıştırma isteyin ve bildirdiği saatte senkronlayın",
+"La ville n'attend pas de courant : les turbines couplées restent à leur charge minimale, et ce qu'elles produisent part aux bancs de résistances": "Şehir elektrik beklemiyor: şebekeye bağlı türbinler asgari yükte kalıyor, ürettikleri direnç bankalarına gidiyor",
+"la ville n'attend rien": "şehir bir şey beklemiyor",
+"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Elle passera à 0 à l'heure où la ville n'attendra plus de courant.": "Durdurma sırasında pilot artık şehrin talebini izlemez. Şehrin elektrik beklemeyi bıraktığı saatte talep 0 olur.",
+"La ville n'attend pas de courant en ce moment : démarrage pas encore demandé, arrêt accordé ou coupure de son réseau. Le jeu annonce quand même sa demande habituelle ({} MW). Elle s'affichera ici à l'heure où la ville attendra du courant.": "Şehir şu anda elektrik beklemiyor: çalıştırma henüz istenmedi, durdurma onaylandı veya şebekesi kesildi. Oyun yine de olağan talebi bildiriyor ({} MW). Şehir elektrik beklediği saatte burada görünecek."
 }

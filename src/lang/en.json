@@ -893,7 +893,6 @@
 "{} (arrêt : la demande de la ville n'est plus suivie)": "{} (shutdown: the city's demand is no longer followed)",
 "{temp:.1} °C ({rate})": "{temp:.1} °C ({rate})",
 "Demande non suivie": "Demand not followed",
-"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Le jeu continue de lui donner la demande habituelle, même quand son propre écran affiche 0 : elle n'est donc pas montrée ici.": "During a shutdown, the pilot no longer follows the city's demand. The game keeps giving it the usual demand, even when its own screen shows 0, so it is not shown here.",
 "à toi : ouvre le disjoncteur, turbine {}": "your turn: open the breaker, turbine {}",
 "les turbines baissent leur charge avant le découplage": "the turbines reduce their load before you open the breakers",
 "les barres s'enfoncent": "the rods are going in",
@@ -1948,5 +1947,12 @@
 "{speed:.0} % gardés : la pompe du GV n'apporte pas assez d'eau pour plus de vapeur": "kept at {speed:.0}%: the SG pump does not bring enough water for more steam",
 "{speed:.0} %, le maximum utile : au-delà, le débit n'augmente plus": "{speed:.0}%, the useful maximum: beyond it, the flow no longer goes up",
 "{speed:.0} %, le minimum : il y a assez de vapeur pour la turbine": "{speed:.0}%, the minimum: there is enough steam for the turbine",
-"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0}%, then {wanted:.0}% if there is still too much steam for another {left:.0} s"
+"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0}%, then {wanted:.0}% if there is still too much steam for another {left:.0} s",
+"la ville n'attend pas de courant": "the city is not expecting power",
+"demander le démarrage à la ville avant de coupler la turbine {n}": "ask the city for the start-up before synchronizing turbine {n}",
+"Turbine {n} à {rpm:.0} tr/min, prête à coupler, mais la ville n'attend pas de courant : demande-lui le démarrage si ce n'est pas fait, et couple à l'heure qu'elle annonce": "Turbine {n} at {rpm:.0} rpm, ready to synchronize, but the city is not expecting power: ask it for the start-up if you haven't, and synchronize at the time it announces",
+"La ville n'attend pas de courant : les turbines couplées restent à leur charge minimale, et ce qu'elles produisent part aux bancs de résistances": "The city is not expecting power: the synchronized turbines stay at their minimum load, and what they produce goes to the resistor banks",
+"la ville n'attend rien": "the city expects nothing",
+"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Elle passera à 0 à l'heure où la ville n'attendra plus de courant.": "During a shutdown, the pilot no longer follows the city's demand. It will go to 0 at the time the city stops expecting power.",
+"La ville n'attend pas de courant en ce moment : démarrage pas encore demandé, arrêt accordé ou coupure de son réseau. Le jeu annonce quand même sa demande habituelle ({} MW). Elle s'affichera ici à l'heure où la ville attendra du courant.": "The city is not expecting power right now: start-up not requested yet, shutdown granted, or outage of its grid. The game still announces its usual demand ({} MW). It will show here at the time the city expects power."
 }

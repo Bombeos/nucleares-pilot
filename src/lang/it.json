@@ -857,7 +857,6 @@
 "{} (arrêt : la demande de la ville n'est plus suivie)": "{} (arresto: la domanda della città non è più seguita)",
 "{temp:.1} °C ({rate})": "{temp:.1} °C ({rate})",
 "Demande non suivie": "Domanda non seguita",
-"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Le jeu continue de lui donner la demande habituelle, même quand son propre écran affiche 0 : elle n'est donc pas montrée ici.": "Durante un arresto il pilota non segue più la domanda della città. Il gioco continua a dargli la domanda abituale, anche quando il suo schermo mostra 0: per questo qui non compare.",
 "à toi : ouvre le disjoncteur, turbine {}": "tocca a te: apri l'interruttore, turbina {}",
 "les turbines baissent leur charge avant le découplage": "le turbine riducono il carico prima del distacco dalla rete",
 "les barres s'enfoncent": "le barre si stanno inserendo",
@@ -1883,5 +1882,12 @@
 "{speed:.0} % gardés : la pompe du GV n'apporte pas assez d'eau pour plus de vapeur": "tenuta al {speed:.0}%: la pompa del GV non porta abbastanza acqua per più vapore",
 "{speed:.0} %, le maximum utile : au-delà, le débit n'augmente plus": "{speed:.0}%, il massimo utile: oltre, la portata non aumenta più",
 "{speed:.0} %, le minimum : il y a assez de vapeur pour la turbine": "{speed:.0}%, il minimo: c'è abbastanza vapore per la turbina",
-"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0}%, poi {wanted:.0}% se il vapore è ancora troppo per altri {left:.0} s"
+"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0}%, poi {wanted:.0}% se il vapore è ancora troppo per altri {left:.0} s",
+"la ville n'attend pas de courant": "la città non aspetta corrente",
+"demander le démarrage à la ville avant de coupler la turbine {n}": "chiedere l'avvio alla città prima di collegare la turbina {n} alla rete",
+"Turbine {n} à {rpm:.0} tr/min, prête à coupler, mais la ville n'attend pas de courant : demande-lui le démarrage si ce n'est pas fait, et couple à l'heure qu'elle annonce": "Turbina {n} a {rpm:.0} giri/min, pronta per la rete, ma la città non aspetta corrente: chiedile l'avvio se non l'hai già fatto e collegala all'ora che annuncia",
+"La ville n'attend pas de courant : les turbines couplées restent à leur charge minimale, et ce qu'elles produisent part aux bancs de résistances": "La città non aspetta corrente: le turbine in rete restano al carico minimo e ciò che producono va ai banchi di resistenze",
+"la ville n'attend rien": "la città non aspetta nulla",
+"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Elle passera à 0 à l'heure où la ville n'attendra plus de courant.": "Durante un arresto, il pilota non segue più la domanda della città. Passerà a 0 all'ora in cui la città non aspetterà più corrente.",
+"La ville n'attend pas de courant en ce moment : démarrage pas encore demandé, arrêt accordé ou coupure de son réseau. Le jeu annonce quand même sa demande habituelle ({} MW). Elle s'affichera ici à l'heure où la ville attendra du courant.": "La città non aspetta corrente in questo momento: avvio non ancora chiesto, arresto concesso o interruzione della sua rete. Il gioco annuncia comunque la sua domanda abituale ({} MW). Comparirà qui all'ora in cui la città aspetterà corrente."
 }

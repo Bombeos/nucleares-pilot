@@ -158,8 +158,8 @@ main dans le vrai jeu.
   d'un nom : l'élément est en AUTO ou en ESSAI ; un triangle : il a une alerte. Le point de la Maintenance
   suit l'usure : vert, tout va bien ; orange, un entretien est à prévoir ; rouge, il ne peut plus attendre. Fenêtre étroite
   (moins de 1 120 px) : le menu ne garde que ses pictogrammes, le nom s'affiche au survol.
-- **Vue d'ensemble** : production et demande avec leur courbe des 10 dernières minutes (valeurs au
-  survol), quatre cadrans (cœur, barres, pressuriseur, vide du condenseur), les alertes, et une carte
+- **Vue d'ensemble** : production et demande (0 tant que la ville n'attend pas de courant) avec leur courbe
+  des 10 dernières minutes (valeurs au survol), quatre cadrans (cœur, barres, pressuriseur, vide du condenseur), les alertes, et une carte
   par élément avec ses trois mesures les plus utiles. Un clic sur une carte ou une alerte ouvre la
   page de l'élément.
 - **Page d'un élément** : ses alertes, ses mesures détaillées, ce que fait le pilote, et ses réglages ;
@@ -287,8 +287,20 @@ ne perd presque rien tout seul, le bore peut ne pas suffire : l'alerte le dit.
 qu'elle attend. Quand il ne manque plus que toi, « à toi : ouvre le disjoncteur, turbine n » s'y affiche en orange, et
 la même demande passe en tête des alertes. C'est bien le **disjoncteur de la turbine** qu'il faut ouvrir : couper la
 ligne vers la ville ou un transformateur affiche « Déconnecté du réseau » dans le jeu, mais la turbine reste couplée et
-les barres attendent. La demande de la ville n'est plus affichée jusqu'au redémarrage : l'API du jeu garde la demande
-habituelle, même quand l'écran du jeu affiche 0.
+les barres attendent. Tant que la ville attend encore du courant, l'écran dit « Demande non suivie » ; ensuite, sa
+demande passe à 0.
+
+**Demande à 0 tant que la ville n'attend rien.** Le jeu annonce toujours la demande habituelle (`POWER_DEMAND_MW`), même
+quand tu n'as pas encore demandé le démarrage à la ville, après un arrêt accordé, ou pendant une coupure de son réseau.
+Le pilote sait si elle attend du courant grâce au seuil de dérivation des bancs de résistances
+(`RES_DIVERT_SURPLUS_FROM_MW`) : 0 quand elle n'attend rien, la demande sinon. L'écran affiche alors « Demande 0 MW »,
+et la vraie demande revient à l'heure annoncée par la ville, même si aucune turbine n'est encore couplée.
+
+- **Turbine prête trop tôt** : la carte te dit de demander d'abord le démarrage à la ville. Si tu la couples quand même,
+  elle reste à sa charge minimale, car tout ce qu'elle produit part aux bancs de résistances. Elle monte dès que la ville
+  attend du courant.
+- **Dérivation des bancs réglée à la main** : ce seuil ne dit plus rien de la ville, et la demande du jeu reste affichée et
+  suivie.
 
 Le refroidissement forcé se décoche dans « Réglages avancés » (un cœur encore chaud redémarre plus vite).
 Le même bouton existe après un SCRAM : **« Refroidir le cœur »** sur la page du cœur. Le pilote ne le fait
@@ -810,8 +822,8 @@ affichées sur la carte :
 |---|---|
 | Arrêtée | Admission fermée (`MSCV_x_OPENING_ORDERED` à 0). Le **contournement** (`STEAM_TURBINE_x_BYPASS_ORDERED`) envoie la vapeur au condenseur pour tenir les GV sous 65 bar. |
 | Montée en vitesse | Seulement **en puissance**, pour les circuits **en service**, condenseur **prêt** (circulation + vide établi à 0,1 bar) et GV à 50 bar au moins. Un PID règle l'admission (20 % au plus) pour suivre une rampe de 10 tr/min par seconde jusqu'à 3 060 tr/min, en ralentissant sur la fin pour ne pas dépasser. Le **couple** (`STEAM_TURBINE_x_TORQUE`) encadre l'admission : jamais refermée sous 4 % de couple (dans le jeu, sous ≈ 2 % une turbine ralentit d'un coup), rouverte si le couple passe sous 3 %, et pas plus de **15 % de couple** (réglage « Couple max » de la montée), car l'alternateur découplé produit déjà ≈ 400 MW × couple × vitesse / 3 060, qui ne vont que dans les **bancs de résistances**. Ce couple est aussi **bridé par la capacité des bancs** (voir plus bas) : avec de petits bancs, la turbine monte plus lentement mais sans les dépasser. La consigne de vitesse ne court jamais plus de 100 tr/min devant la turbine. Montée en 5 à 6 minutes environ à ×1 avec de grands bancs, plus longue avec de petits. |
-| À la synchro | La turbine est tenue à 3 060 tr/min ± 10. La carte te dit **« à toi : coupler la turbine n »** : amène le point du synchroscope en haut, puis ferme son disjoncteur. Le pilote ne peut pas le faire : `GENERATOR_x_BREAKER` est en lecture seule. Si la turbine plafonne plus bas (vitesse max = 3 060 + le réglage du synchroscope), la carte te demande de régler sa vitesse au synchroscope. |
-| Couplée | Le pilote le sait par le **disjoncteur** (`GENERATOR_x_BREAKER` : `True` = ouvert), jamais par les kW : dans le jeu, un alternateur découplé qui tourne affiche déjà des kW. La charge monte en rampe (0,5 % de l'alternateur par seconde, 2 MW/s pour 400 MW) jusqu'à la **demande de la ville + 2 % + la consommation de la centrale** (`POWER_FROM_TURBINE_KW` + `POWER_FROM_EXTERNAL_KW`, ≈ 0,3 MW), partagée entre les turbines couplées, et ne descend jamais sous **4 % de couple** (≈ 16 MW pour un alternateur de 400 MW) : sous ≈ 2 %, le jeu fait décrocher l'alternateur. Si la demande est plus basse, la carte le dit ; l'excédent part aux bancs de résistances. La vanne d'admission du jeu ne bouge que **par crans de 1 %** (≈ 6,4 MW par cran à 73 bar dans la partie de référence : 3 % → 19,2 MW, 4 % → 25,6 MW, 5 % → 31,9 MW). Près de la consigne, le pilote **choisit le cran lui-même** : le plus proche de demande + marge parmi ceux qui gardent la production **au-dessus de la demande plus la consommation de la centrale** (20 MW demandés → 4 % = 25,6 MW, car 3 % = 19,2 MW laisserait la ville sous sa demande ; le surplus part aux bancs de résistances). Il ne change de cran qu'une fois la production stable (8 s après le précédent), n'en descend que si le cran du dessous garde 0,2 MW au-dessus de la demande, remonte d'un cran si la production passe 2 s sous la demande, et ne reprend plus pendant 10 minutes un cran qui y est passé (pas d'aller-retour). Ligne « Au cran près » sur la carte. Avant le 18/12, la production était tenue jusqu'à un tiers de cran sous la visée : 19,2 MW pour 20 MW demandés. L'admission n'ouvre plus si son GV passe sous 45 bar. Si le cœur repasse un moment sous sa température de puissance, la charge est tenue (pas de charge en plus). |
+| À la synchro | La turbine est tenue à 3 060 tr/min ± 10. La carte te dit **« à toi : coupler la turbine n »** : amène le point du synchroscope en haut, puis ferme son disjoncteur. Le pilote ne peut pas le faire : `GENERATOR_x_BREAKER` est en lecture seule. Si la turbine plafonne plus bas (vitesse max = 3 060 + le réglage du synchroscope), la carte te demande de régler sa vitesse au synchroscope. Si la ville n'attend pas encore de courant, la carte te dit de lui demander d'abord le démarrage. |
+| Couplée | Le pilote le sait par le **disjoncteur** (`GENERATOR_x_BREAKER` : `True` = ouvert), jamais par les kW : dans le jeu, un alternateur découplé qui tourne affiche déjà des kW. La charge monte en rampe (0,5 % de l'alternateur par seconde, 2 MW/s pour 400 MW) jusqu'à la **demande de la ville + 2 % + la consommation de la centrale** (`POWER_FROM_TURBINE_KW` + `POWER_FROM_EXTERNAL_KW`, ≈ 0,3 MW), partagée entre les turbines couplées, et ne descend jamais sous **4 % de couple** (≈ 16 MW pour un alternateur de 400 MW) : sous ≈ 2 %, le jeu fait décrocher l'alternateur. Si la demande est plus basse, ou si la ville n'attend rien, la carte le dit ; l'excédent part aux bancs de résistances. La vanne d'admission du jeu ne bouge que **par crans de 1 %** (≈ 6,4 MW par cran à 73 bar dans la partie de référence : 3 % → 19,2 MW, 4 % → 25,6 MW, 5 % → 31,9 MW). Près de la consigne, le pilote **choisit le cran lui-même** : le plus proche de demande + marge parmi ceux qui gardent la production **au-dessus de la demande plus la consommation de la centrale** (20 MW demandés → 4 % = 25,6 MW, car 3 % = 19,2 MW laisserait la ville sous sa demande ; le surplus part aux bancs de résistances). Il ne change de cran qu'une fois la production stable (8 s après le précédent), n'en descend que si le cran du dessous garde 0,2 MW au-dessus de la demande, remonte d'un cran si la production passe 2 s sous la demande, et ne reprend plus pendant 10 minutes un cran qui y est passé (pas d'aller-retour). Ligne « Au cran près » sur la carte. Avant le 18/12, la production était tenue jusqu'à un tiers de cran sous la visée : 19,2 MW pour 20 MW demandés. L'admission n'ouvre plus si son GV passe sous 45 bar. Si le cœur repasse un moment sous sa température de puissance, la charge est tenue (pas de charge en plus). |
 | Baisse | Sur « Mettre à l'arrêt » (ou en baisse de puissance), ou si le condenseur perd son vide (baisse 5 fois plus rapide) : la charge descend à la charge minimale (4 % de couple), puis la carte te dit **d'ouvrir son disjoncteur**. Une fois découplée, l'admission se ferme ; pendant une mise à l'arrêt, la dernière garde sa vitesse pour donner du courant aux pompes. |
 
 - **Contournement et vide** : tant que la SMSI est ouverte, le contournement reste ouvert au moins
@@ -1268,9 +1280,10 @@ src/
     settings.rs        modes OFF / ESSAI / AUTO, consignes et réglages
     plant.rs           vue typée de la centrale à partir des variables du jeu
     phase.rs           phase de conduite (arrêt, démarrage, puissance, baisse)
+    city.rs            la ville attend-elle du courant ? Sinon, sa demande compte pour 0
     capacity.rs        capacité de la centrale déduite du jeu (alternateurs, transformateurs, circuits, bancs)
     inventory.rs       capacité de chaque transformateur, banc et alternateur, lue dans l'inventaire du jeu
-    savegame.rs        événement « Demande totale », usure des barres et date du rapport, lus dans la sauvegarde
+    savegame.rs        événement « Demande totale », usure des barres, date du rapport et dérivation des bancs, lus dans la sauvegarde
     outbox.rs          commandes à envoyer (sans submerger le jeu, avec relecture)
     safety.rs          sécurités anti-SCRAM
     reactor.rs         cœur (démarrage, production, mise à l'arrêt) et bore (par phases)

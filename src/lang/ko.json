@@ -857,7 +857,6 @@
 "{} (arrêt : la demande de la ville n'est plus suivie)": "{}(정지: 도시 수요를 더 이상 따르지 않음)",
 "{temp:.1} °C ({rate})": "{temp:.1} °C({rate})",
 "Demande non suivie": "수요를 따르지 않음",
-"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Le jeu continue de lui donner la demande habituelle, même quand son propre écran affiche 0 : elle n'est donc pas montrée ici.": "정지 중에는 파일럿이 도시 수요를 따르지 않습니다. 게임은 자체 화면에 0이 표시되어도 평소 수요를 계속 전달하므로 여기에는 표시하지 않습니다.",
 "à toi : ouvre le disjoncteur, turbine {}": "직접 하실 일: 차단기를 여세요, 터빈 {}",
 "les turbines baissent leur charge avant le découplage": "분리하기 전에 터빈이 부하를 줄이는 중",
 "les barres s'enfoncent": "제어봉이 들어가는 중",
@@ -1883,5 +1882,12 @@
 "{speed:.0} % gardés : la pompe du GV n'apporte pas assez d'eau pour plus de vapeur": "{speed:.0}% 유지: SG 펌프의 급수가 부족해 증기를 더 낼 수 없습니다",
 "{speed:.0} %, le maximum utile : au-delà, le débit n'augmente plus": "{speed:.0}%, 유효 최댓값: 그 이상은 유량이 늘지 않습니다",
 "{speed:.0} %, le minimum : il y a assez de vapeur pour la turbine": "{speed:.0}%, 최솟값: 터빈에 쓸 증기가 충분합니다",
-"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0}%, 증기가 {left:.0}초 더 남으면 {wanted:.0}%로"
+"{speed:.0} %, puis {wanted:.0} % si la vapeur reste en trop encore {left:.0} s": "{speed:.0}%, 증기가 {left:.0}초 더 남으면 {wanted:.0}%로",
+"la ville n'attend pas de courant": "도시가 전력을 기다리지 않습니다",
+"demander le démarrage à la ville avant de coupler la turbine {n}": "터빈 {n}을(를) 병입하기 전에 도시에 기동을 요청하세요",
+"Turbine {n} à {rpm:.0} tr/min, prête à coupler, mais la ville n'attend pas de courant : demande-lui le démarrage si ce n'est pas fait, et couple à l'heure qu'elle annonce": "터빈 {n}이(가) {rpm:.0} rpm, 병입 준비 완료, 하지만 도시가 전력을 기다리지 않습니다: 아직이라면 도시에 기동을 요청하고, 도시가 알리는 시각에 병입하세요",
+"La ville n'attend pas de courant : les turbines couplées restent à leur charge minimale, et ce qu'elles produisent part aux bancs de résistances": "도시가 전력을 기다리지 않습니다: 병입된 터빈은 최소 부하를 유지하고, 생산한 전력은 저항 뱅크로 갑니다",
+"la ville n'attend rien": "도시가 기다리지 않음",
+"Pendant un arrêt, le pilote ne suit plus la demande de la ville. Elle passera à 0 à l'heure où la ville n'attendra plus de courant.": "정지 중에는 파일럿이 더 이상 도시의 수요를 따르지 않습니다. 도시가 전력을 기다리지 않게 되는 시각에 0이 됩니다.",
+"La ville n'attend pas de courant en ce moment : démarrage pas encore demandé, arrêt accordé ou coupure de son réseau. Le jeu annonce quand même sa demande habituelle ({} MW). Elle s'affichera ici à l'heure où la ville attendra du courant.": "지금은 도시가 전력을 기다리지 않습니다: 기동을 아직 요청하지 않았거나, 정지가 승인되었거나, 도시 전력망이 끊겼습니다. 게임은 그래도 평소 수요({} MW)를 알립니다. 도시가 전력을 기다리는 시각에 여기에 표시됩니다."
 }
