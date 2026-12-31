@@ -2,6 +2,7 @@
 //! commande la centrale). Les cartes gardent en plus leurs lignes de texte détaillées
 //! ([`super::SubsystemReport`]).
 
+use super::components::Factors;
 use super::plant::{LOOPS, Plant};
 use super::pump_speed;
 use super::settings::Settings;
@@ -36,6 +37,10 @@ pub struct PumpGauge {
     pub speed: Option<f64>,
     /// Vitesse la plus basse que le pilote lui donne en production (%).
     pub slowest: f64,
+    /// Celle sous laquelle il ne descend pas quand le profil garde la vitesse réglée par le joueur (%).
+    pub usual: f64,
+    /// Vitesse visée hors production (%).
+    pub resting: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -59,7 +64,7 @@ pub struct Gauges {
 }
 
 impl Gauges {
-    pub fn read(plant: &Plant, settings: &Settings) -> Self {
+    pub fn read(plant: &Plant, settings: &Settings, factors: &Factors) -> Self {
         let c = &plant.condenser;
         let retention_capacity = plant.retention_capacity(settings.condenser.retention_capacity);
         Self {
@@ -85,7 +90,9 @@ impl Gauges {
                     running: p.running(),
                     parked: p.parked(),
                     speed: p.speed,
-                    slowest: pump_speed::range(&settings.primary, p.capacity).0,
+                    slowest: pump_speed::range(i, plant, &settings.primary).0,
+                    usual: pump_speed::usual(i, plant, settings, factors),
+                    resting: pump_speed::resting(i, plant, settings, factors),
                 }
             }),
             condenser_temp: c.temperature,
@@ -110,7 +117,7 @@ mod tests {
         let sim = Sim::new();
         let settings = Settings::default();
         let plant = Plant::from_values(&sim.values(), &std::sync::Arc::new(sim.panel()), settings.commands.rods_100_is_inserted);
-        let g = Gauges::read(&plant, &settings);
+        let g = Gauges::read(&plant, &settings, &Factors::default());
         for l in &g.loops {
             assert!(l.installed && l.turbine_installed);
             assert!(l.sg_level.is_some_and(|v| (0.0..=100.0).contains(&v)), "{:?}", l.sg_level);
@@ -119,6 +126,6 @@ mod tests {
         let total: f64 = g.loops.iter().filter_map(|l| l.grid_mw).sum();
         assert!((total - plant.power_mw().unwrap_or(-1.0)).abs() < 1e-6);
         assert!(g.condenser_level.is_some() && g.retention.is_some_and(|r| (0.0..=100.0).contains(&r)));
-        assert_eq!(Gauges::read(&Plant::default(), &settings).retention, None);
+        assert_eq!(Gauges::read(&Plant::default(), &settings, &Factors::default()).retention, None);
     }
 }

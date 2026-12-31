@@ -200,13 +200,106 @@ fn grosse_pompe_gv_deja_au_maximum() {
 
 #[test]
 fn vitesses_utiles() {
-    use crate::control::pump_speed::range;
-    // Au plus ce que la tuyauterie laisse passer, au moins 250 L/min (ou 25 %) et le minimum réglé.
-    let s = Settings::default().primary;
-    assert_eq!(range(&s, Some(1500.0)), (20.0, 67.0));
-    assert_eq!(range(&s, Some(1000.0)), (25.0, 100.0));
-    assert_eq!(range(&s, Some(3000.0)), (20.0, 34.0));
-    assert_eq!(range(&s, None), (25.0, 100.0));
+    use crate::control::components::Factors;
+    use crate::control::plant::Plant;
+    use crate::control::pump_speed::{range, resting};
+    // Au plus ce que la tuyauterie laisse passer, au moins 300 L/min (ou 25 %), le minimum réglé et celui du jeu.
+    let mut settings = Settings::default();
+    let mut plant = Plant { difficulty: Some(1.0), ..Plant::default() };
+    let mut with = |capacity: Option<f64>, difficulty: f64| {
+        plant.primary[0].capacity = capacity;
+        plant.difficulty = Some(difficulty);
+        range(0, &plant, &settings.primary)
+    };
+    assert_eq!(with(Some(1000.0), 1.0), (25.0, 100.0));
+    assert_eq!(with(Some(1500.0), 1.0), (20.0, 67.0));
+    assert_eq!(with(Some(3000.0), 1.0), (10.0, 34.0));
+    assert_eq!(with(Some(4500.0), 1.0), (10.0, 23.0));
+    assert_eq!(with(Some(4500.0), 2.0), (12.0, 23.0));
+    assert_eq!(with(None, 1.0), (25.0, 100.0));
+    // Pompe abîmée à 50 % : elle tourne deux fois moins vite que demandé, et le jeu juge sa vitesse mesurée.
+    let mut sim = Sim::new();
+    sim.wear.insert(Part::PrimaryPump(0), (50.0, 60.0));
+    plant.valves = std::sync::Arc::new(sim.panel());
+    let mut worn = |capacity: f64| {
+        (plant.primary[0].capacity, plant.difficulty) = (Some(capacity), Some(1.0));
+        range(0, &plant, &settings.primary)
+    };
+    assert_eq!((worn(4500.0), worn(1000.0)), ((20.0, 45.0), (25.0, 100.0)));
+    plant.valves = Default::default();
+    // Hors production : la vitesse réglée, sauf si la tuyauterie ne passe pas son débit.
+    let mut rest = |capacity: f64, set: f64, auto: bool| {
+        plant.primary[0].capacity = Some(capacity);
+        (settings.primary.speed, settings.primary.auto) = (set, auto);
+        resting(0, &plant, &settings, &Factors::default())
+    };
+    assert_eq!([1000.0, 1500.0, 4500.0].map(|lpm| rest(lpm, 50.0, true)), [50.0, 50.0, 23.0]);
+    assert_eq!((rest(4500.0, 15.0, true), rest(4500.0, 50.0, false)), (15.0, 50.0));
+}
+
+/// Comme [`start`], avec les pompes de l'auteur du 31/12 : 4 500 L/min, la tuyauterie en passe 1 000. Le faux jeu y donne
+/// à 750 L/min la vapeur de [`one_turbine`] à 50 %.
+fn start_big(demand: f64, profile: OperatingProfile) -> (Sim, Settings, Pilot) {
+    let (mut sim, settings, mut pilot) = start(demand, profile);
+    sim.upgrades.primary_pumps = [4.5; LOOPS];
+    sim.heat_exchange = 1.0 / 3.0;
+    run(&mut sim, &mut pilot, &Settings { primary: fixed_speed(), ..settings.clone() }, 300.0, 0.65, |_, _| {});
+    (sim, settings, pilot)
+}
+
+fn fixed_speed() -> crate::control::settings::PrimarySettings {
+    crate::control::settings::PrimarySettings { auto: false, ..Settings::default().primary }
+}
+
+#[test]
+fn tres_grosse_pompe_debit_regle_sur_la_vapeur() {
+    let (mut sim, settings, mut pilot) = start_big(30.0, OperatingProfile::Normal);
+    let before = sim.bypass[0];
+    // 50 % ne donnent pas plus que 23 % : elle y descend tout de suite, puis plus bas, en douceur.
+    watch("4 500, plus de débit perdu", &mut sim, &mut pilot, &settings, 60.0);
+    assert!((22.0..24.0).contains(&sim.prim_speed[0]), "{:.0} %", sim.prim_speed[0]);
+    watch("4 500, baisse", &mut sim, &mut pilot, &settings, 900.0);
+    let calm = watch("4 500, calme", &mut sim, &mut pilot, &settings, 1000.0);
+    assert!(calm.speed.1 < 11.0 && calm.speed.0 > 9.0 && calm.turns == 0, "{calm:?}");
+    assert!(before > 65.0 && calm.bypass < before - 25.0 && !dumping_alert(&pilot), "{before:.0} % puis {calm:?}");
+    assert!(calm.temp.0 > 347.0 && calm.temp.1 < 353.0 && calm.short_s == 0.0 && !calm.left_power, "{calm:?}");
+    set_demand(&mut sim, 300.0);
+    let up = watch("4 500, 30 → 300", &mut sim, &mut pilot, &settings, 700.0);
+    let (mut plain, off, mut other) = start_big(30.0, OperatingProfile::Normal);
+    set_demand(&mut plain, 300.0);
+    let fixed = watch("4 500, 30 → 300, vitesse fixe", &mut plain, &mut other, &Settings { primary: fixed_speed(), ..off }, 300.0);
+    assert!(up.short_s < fixed.short_s + 5.0, "la production monte aussi vite qu'à 50 % : {up:?} {fixed:?}");
+    assert!(up.speed.1 < 23.5 && up.turns <= 1 && !up.left_power, "{up:?}");
+    assert!(up.temp.0 > 343.0 && up.temp.1 < 356.0 && up.level.0 > 50.0 && sim.gc.peaks == 0, "{up:?}");
+}
+
+#[test]
+fn tres_grosse_pompe_profil_puissance_et_demande_totale() {
+    // « Jamais sous la vitesse réglée » : jamais sous le débit que passe la tuyauterie.
+    let (mut sim, mut settings, mut pilot) = start_big(30.0, OperatingProfile::Power);
+    let low = watch("4 500, puissance", &mut sim, &mut pilot, &settings, 900.0);
+    assert!((sim.prim_ordered[0] - 23.0).abs() < 0.6 && low.short_s == 0.0 && !low.left_power, "{low:?}");
+    settings.turbine.total_demand = TotalDemandMode::Forced;
+    let all = watch("4 500, demande totale", &mut sim, &mut pilot, &settings, 900.0);
+    assert!((sim.prim_ordered[0] - 23.0).abs() < 0.6 && all.level.0 > 50.0 && !all.left_power, "{all:?}");
+}
+
+#[test]
+fn tres_grosse_pompe_a_l_arret() {
+    // GV du circuit 2 amélioré à fond : sa tuyauterie passe 1 200 L/min.
+    let upgrades = Upgrades { primary_pumps: [4.5; LOOPS], primary_pipes: [1.0, 1.2, 1.0], ..Upgrades::default() };
+    let mut settings = super::tests::all_auto();
+    let mut sim = Sim::cold_shutdown();
+    sim.upgrades = upgrades;
+    sim.prim_switch = [true; LOOPS];
+    let mut pilot = Pilot::new();
+    run(&mut sim, &mut pilot, &settings, 120.0, 0.5, |_, _| {});
+    assert_eq!(sim.prim_ordered.map(f64::round), [23.0, 27.0, 23.0]);
+    assert!(line(&pilot).starts_with("23 % au lieu de 50"), "{}", line(&pilot));
+    // Case décochée : le joueur règle lui-même, la vitesse est la sienne.
+    settings.primary.auto = false;
+    run(&mut sim, &mut pilot, &settings, 60.0, 0.5, |_, _| {});
+    assert_eq!(sim.prim_ordered.map(f64::round), [50.0; LOOPS]);
 }
 
 #[test]

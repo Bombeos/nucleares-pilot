@@ -882,7 +882,7 @@ impl Pilot {
             core_cold_temp: plant.cold_temp(),
             turbine_tripped: e[Subsystem::Turbine.index()] && self.turbine.tripped(),
             grid: self.grid.gauge(),
-            gauges: Gauges::read(&plant, settings),
+            gauges: Gauges::read(&plant, settings, &factors),
         };
         self.last_plant = Some(plant);
         for mut command in self.outbox.take() {

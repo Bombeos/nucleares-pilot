@@ -209,7 +209,7 @@ pub const SEC_PUMP_CAPACITY: f64 = 90.0;
 /// bride pas.
 pub const PRIMARY_PUMP_CAPACITY: f64 = 1000.0;
 /// Débit au plus dans un circuit primaire (L/min) : une pompe plus forte n'y passe pas davantage.
-const PRIMARY_PIPE: f64 = 1000.0;
+pub const PRIMARY_PIPE: f64 = 1000.0;
 
 /// Composants améliorés : chaque facteur multiplie l'effet du composant (1 = d'origine).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -218,6 +218,8 @@ pub struct Upgrades {
     pub sec_pumps: [f64; LOOPS],
     /// Pompes primaires : débit à vitesse égale, et capacité annoncée.
     pub primary_pumps: [f64; LOOPS],
+    /// GV : débit que passe la tuyauterie du circuit primaire (jusqu'à ×1,2 dans le jeu).
+    pub primary_pipes: [f64; LOOPS],
     /// Turbines : MW produits pour la même vapeur admise.
     pub turbines: [f64; LOOPS],
     /// Pompe de circulation du condenseur : refroidissement à vitesse égale.
@@ -233,6 +235,7 @@ impl Default for Upgrades {
         Self {
             sec_pumps: [1.0; LOOPS],
             primary_pumps: [1.0; LOOPS],
+            primary_pipes: [1.0; LOOPS],
             turbines: [1.0; LOOPS],
             circulation_pump: 1.0,
             dosing_pump: 1.0,
@@ -247,6 +250,7 @@ impl Upgrades {
         Self {
             sec_pumps: [factor; LOOPS],
             primary_pumps: [factor; LOOPS],
+            primary_pipes: [factor; LOOPS],
             turbines: [factor; LOOPS],
             circulation_pump: factor,
             dosing_pump: factor,
@@ -650,6 +654,8 @@ pub struct Sim {
     /// Sortie de vapeur max de chaque GV (kg/s). Plus basse que ce que le cœur lui fait produire : sa
     /// pression monte et le contournement, servi en premier, peut prendre toute la vapeur de la turbine.
     pub sg_outlet_max: [f64; LOOPS],
+    /// Chaleur passée du cœur aux GV pour un même débit primaire (1 = le réglage du faux jeu).
+    pub heat_exchange: f64,
     /// Débit d'un contournement grand ouvert (kg/s par bar). Le jeu : autant que la vanne d'admission
     /// (sortie du GV = 0,5 × (contournement + admission), 50 au plus, journal du 18/12 à 12h13) ;
     /// le faux jeu en donne moins par défaut ([`K_BYPASS`]).
@@ -926,6 +932,7 @@ impl Sim {
             rpm_offset: [0.0; LOOPS],
             stalls: 0,
             sg_outlet_max: [SG_OUTLET_MAX; LOOPS],
+            heat_exchange: 1.0,
             bypass_k: [K_BYPASS; LOOPS],
             mscv_k: [K_OUT; LOOPS],
             bypass_rate: 5.0,
@@ -1490,7 +1497,9 @@ impl Sim {
         let (prim_rate, sec_rate, circ_rate) = (pump_rate(5.0), pump_rate(10.0), pump_rate(5.0));
         for i in 0..LOOPS {
             // Interrupteur du joueur sur arrêt : la pompe s'arrête, quelle que soit sa consigne.
-            let prim_target = if self.prim_pump_on(i) { self.prim_ordered[i] } else { 0.0 };
+            // Le jeu multiplie la vitesse d'une pompe par son intégrité.
+            let integrity = self.wear.get(&Part::PrimaryPump(i)).map_or(1.0, |(integrity, _)| integrity / 100.0);
+            let prim_target = if self.prim_pump_on(i) { self.prim_ordered[i] * integrity } else { 0.0 };
             let sec_target = if self.sec_pump_on(i) { self.sec_ordered[i] } else { 0.0 };
             approach(&mut self.prim_speed[i], prim_target, prim_rate);
             approach(&mut self.sec_speed[i], sec_target, sec_rate);
@@ -1585,7 +1594,7 @@ impl Sim {
         let mut q_total = 0.0;
         let mut q = [0.0; LOOPS];
         for i in 0..LOOPS {
-            let flow = (self.prim_speed[i] / 100.0 * up.primary_pumps[i]).clamp(0.0, PRIMARY_PIPE / PRIMARY_PUMP_CAPACITY);
+            let flow = (self.prim_speed[i] / 100.0 * up.primary_pumps[i]).clamp(0.0, PRIMARY_PIPE * up.primary_pipes[i] / PRIMARY_PUMP_CAPACITY);
             // Chaleur comme dans le jeu : proportionnelle au débit. Sinon elle suit moins bien ; les deux lois
             // donnent la même à 50 %.
             let carried = if self.steady.is_some() && self.game_cooling.is_none() {
@@ -1595,10 +1604,10 @@ impl Sim {
             };
             let wet = (self.sg_liquid[i] / 5000.0).min(1.0);
             q[i] = match &self.game_cooling {
-                None => UA * carried * (self.core_temp - saturation_temp(self.sg_pressure[i])).max(0.0) * wet,
+                None => UA * self.heat_exchange * carried * (self.core_temp - saturation_temp(self.sg_pressure[i])).max(0.0) * wet,
                 Some(water) => {
                     let gap = self.core_temp - water[i];
-                    (if gap > 0.0 { UA } else { UA_BACK }) * carried * gap * wet
+                    (if gap > 0.0 { UA } else { UA_BACK }) * self.heat_exchange * carried * gap * wet
                 }
             } * self.core_outlet[i].position
                 / 100.0;
@@ -2216,7 +2225,13 @@ impl Sim {
             vessels.insert("PISCINE".into(), vessel(self.pool, POOL_MAX));
         }
         vessels.insert("RÉSERVOIR DE LA PISCINE".into(), vessel(self.pool_store, POOL_STORE_WATER));
-        json!({ "pipes": {}, "pumps": pumps, "valves": valves, "vessels": vessels }).to_string()
+        let mut pipes = Map::new();
+        for (n, factor) in (1..).zip(self.upgrades.primary_pipes) {
+            for name in [format!("SUC_BC{n:02}_01_LOOP_{n:02}"), format!("PRO_BC{n:02}_06_LOOP_{n:02}")] {
+                pipes.insert(name, json!([540.0, PRIMARY_PIPE * factor]));
+            }
+        }
+        json!({ "pipes": pipes, "pumps": pumps, "valves": valves, "vessels": vessels }).to_string()
     }
 
     /// Tableau lu par le thread « vannes » du pilote : VALVE_PANEL_JSON et RESISTOR_BANKS_JSON.

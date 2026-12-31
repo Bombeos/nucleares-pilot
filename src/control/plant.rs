@@ -12,7 +12,7 @@ use serde_json::Value as Json;
 use super::cells::RodBank;
 use super::inventory::Inventory;
 use super::savegame::SaveNote;
-use super::wear::WearReport;
+use super::wear::{Part, WearReport};
 use crate::lang::{Joined, Text, text};
 use crate::telemetry::Value;
 
@@ -351,6 +351,8 @@ pub struct ValvePanel {
     pub resistor_banks: Option<[BankState; BANKS]>,
     /// Volumes maximaux des cuves (partie `vessels`), quand le jeu les donne.
     pub vessels: VesselVolumes,
+    /// Débit que passe la tuyauterie primaire de chaque circuit (partie `pipes`, L/min).
+    pub primary_pipes: [Option<f64>; LOOPS],
     /// Usure des composants (MAINTENANCE_REPORT_HTML, relu avec le tableau des vannes).
     pub wear: Option<WearReport>,
     /// Puissance des équipements électriques (INVENTORY_HTML, relu en même temps que l'usure).
@@ -493,7 +495,32 @@ impl FromIterator<(String, ValveState)> for ValvePanel {
     }
 }
 
-/// Lit les parties `valves`, `pumps` et `vessels` de la réponse de VALVE_PANEL_JSON.
+/// Débit que la tuyauterie primaire d'un circuit laisse passer (L/min), GV d'origine. Améliorer le GV l'augmente de
+/// 10 % par niveau, jusqu'à 1 200.
+pub const PRIMARY_PIPE_LPM: f64 = 1000.0;
+/// Pompe primaire dont le jeu ne dit pas la capacité : la plus petite (L/min).
+const PRIMARY_PUMP_LPM: f64 = 1000.0;
+
+/// Débit que passe le plus étroit des tuyaux dont le nom convient (L/min) : c'est lui qui limite une pompe. Partie `pipes` :
+/// nom du tuyau, puis son volume et sa capacité.
+fn narrowest_pipe(pipes: &serde_json::Map<String, Json>, wanted: impl Fn(&str) -> bool) -> Option<f64> {
+    pipes
+        .iter()
+        .filter(|(name, _)| wanted(name))
+        .filter_map(|(_, pipe)| pipe.get(1)?.as_f64().filter(|lpm| lpm.is_finite() && *lpm > 0.0))
+        .reduce(f64::min)
+}
+
+/// Tuyaux de chaque circuit primaire : `SUC_BC01_…LOOP_01` avant la pompe, `PRO_BC01_…LOOP_01` après.
+fn parse_primary_pipes(pipes: &serde_json::Map<String, Json>) -> [Option<f64>; LOOPS] {
+    std::array::from_fn(|i| {
+        let n = i + 1;
+        let (before, after, end) = (format!("SUC_BC{n:02}_"), format!("PRO_BC{n:02}_"), format!("LOOP_{n:02}"));
+        narrowest_pipe(pipes, |name| (name.starts_with(&before) || name.starts_with(&after)) && name.ends_with(&end))
+    })
+}
+
+/// Lit les parties `valves`, `pumps`, `vessels` et `pipes` de la réponse de VALVE_PANEL_JSON.
 pub fn parse_valve_panel(body: &str) -> Option<ValvePanel> {
     let root: Json = serde_json::from_str(body.trim()).ok()?;
     let valves = root.get("valves")?.as_object()?;
@@ -530,7 +557,8 @@ pub fn parse_valve_panel(body: &str) -> Option<ValvePanel> {
         })
         .unwrap_or_default();
     let vessels = root.get("vessels").and_then(Json::as_object).map(VesselVolumes::parse).unwrap_or_default();
-    Some(ValvePanel { valves, pumps, vessels, ..ValvePanel::default() })
+    let primary_pipes = root.get("pipes").and_then(Json::as_object).map(parse_primary_pipes).unwrap_or_default();
+    Some(ValvePanel { valves, pumps, vessels, primary_pipes, ..ValvePanel::default() })
 }
 
 /// Un circuit reste « en service » ce temps (s de jeu) après que plus rien ne le montre (pompe
@@ -1066,6 +1094,33 @@ impl Plant {
         (!kws.is_empty()).then(|| kws.iter().sum::<f64>() / 1000.0)
     }
 
+    /// Débit que passe la tuyauterie primaire du circuit `i` (L/min).
+    pub fn primary_pipe(&self, i: usize) -> f64 {
+        self.valves.primary_pipes[i].unwrap_or(PRIMARY_PIPE_LPM)
+    }
+
+    /// Débit de la pompe primaire `i` à fond, si aucun tuyau ne la limitait (L/min), améliorations comprises.
+    pub fn primary_capacity(&self, i: usize) -> f64 {
+        self.primary[i].capacity.filter(|lpm| *lpm > 0.0).unwrap_or(PRIMARY_PUMP_LPM)
+    }
+
+    /// Part de la vitesse demandée que tient la pompe primaire `i` : le jeu la multiplie par son intégrité. Rapport
+    /// d'entretien illisible : toute.
+    pub fn primary_health(&self, i: usize) -> f64 {
+        let integrity = self.valves.wear.as_ref().and_then(|report| report.get(Part::PrimaryPump(i))?.integrity);
+        integrity.map_or(1.0, |pct| pct.clamp(10.0, 100.0) / 100.0)
+    }
+
+    /// Débit dans le circuit primaire `i`, sa pompe tournant à `speed` % (L/min).
+    pub fn primary_flow(&self, i: usize, speed: f64) -> f64 {
+        (speed / 100.0 * self.primary_capacity(i)).min(self.primary_pipe(i))
+    }
+
+    /// Difficulté avancée, ou inconnue : les limites les plus strictes du jeu.
+    pub fn strict_limits(&self) -> bool {
+        self.difficulty.is_none_or(|d| d >= 2.0)
+    }
+
     /// Capacité du GV du circuit `i` : volume max donné par le jeu, sinon `fallback` (réglage).
     pub fn sg_capacity(&self, i: usize, fallback: f64) -> f64 {
         self.valves.vessels.sg.get(i).copied().flatten().unwrap_or(fallback)
@@ -1152,6 +1207,25 @@ mod tests {
         let panel = parse_valve_panel(body).unwrap();
         assert_eq!(panel["Valvula_Pressurizer_Spray"].actuator, "OFF");
         assert_eq!(panel["VALVULA_ENTRADA_NUCLEO_01"].position, 100.0);
+    }
+
+    #[test]
+    fn le_tuyau_le_plus_etroit_limite_la_pompe_primaire() {
+        // Noms de la réponse du jeu du 16/12 ; circuit 2 au GV amélioré, circuit 3 sans tuyau lisible.
+        let body = r#"{"valves":{},"pipes":{
+            "SUC_BC01_01_LOOP_01":[252.8,1000.0],"PRO_BC01_08_NUC_LOOP_01":[0.0,1000.0],
+            "SUC_BC02_03_EVA_02_LOOP_02":[0.0,1200.0],"PRO_BC02_06_LOOP_02":[540.0,1200.0],
+            "FTR_CON02_STE02_01_CS02_SalidaCondensador":[0.0,10.0],"PRO_BC03_06_LOOP_03":[0.0,0.0]}}"#;
+        let panel = Arc::new(parse_valve_panel(body).unwrap());
+        assert_eq!(panel.primary_pipes, [Some(1000.0), Some(1200.0), None]);
+        let mut plant = Plant::from_values(&Values::default(), &panel, true);
+        for pump in &mut plant.primary {
+            pump.capacity = Some(4500.0);
+        }
+        assert_eq!([0, 1, 2].map(|i| plant.primary_flow(i, 50.0)), [1000.0, 1200.0, 1000.0]);
+        assert_eq!(plant.primary_flow(0, 20.0), 900.0);
+        plant.primary[0].capacity = None;
+        assert_eq!(plant.primary_flow(0, 50.0), 500.0);
     }
 
     #[test]

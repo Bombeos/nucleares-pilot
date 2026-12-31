@@ -1,17 +1,21 @@
 //! Vitesse des pompes primaires choisie par le pilote ([`PrimarySettings::auto`]).
 //!
-//! Lu dans le code du jeu et dans les journaux de l'auteur (27 au 30/12/2026) :
+//! Lu dans le code du jeu et dans les journaux de l'auteur (27 au 31/12/2026) :
 //! - la vapeur d'un GV est proportionnelle au débit de sa pompe primaire et à l'écart entre le cœur et l'eau du
 //!   GV : 1,05 pour 1 000 L/min et par °C, de 250 à 750 L/min ;
-//! - la tuyauterie passe au plus [`PIPE_LPM`] L/min par circuit : une pompe de 1 500 L/min ne donne plus rien
-//!   au-dessus de 67 % ;
-//! - une pompe s'use en proportion de sa vitesse ;
+//! - une pompe fait de 1 000 L/min (classe A) à 4 500 (classe C améliorée à fond), mais la tuyauterie n'en passe
+//!   que 1 000 par circuit, 1 200 avec un GV amélioré ([`Plant::primary_flow`]) : ce plafond est atteint à 67 % par une
+//!   pompe de 1 500, à 23 % par une de 4 500 ;
+//! - une pompe s'use en proportion de sa vitesse, pas de son débit ;
 //! - le jeu demande l'arrêt d'urgence, cœur allumé, si aucune pompe primaire n'atteint 7,5 % (10 % en difficulté
 //!   avancée). Son autopilote suit lui aussi la puissance de chaque circuit, sans descendre sous 15 % (20 %).
 //!
 //! Pompe à 50 %, 1 500 L/min, cœur à 350 °C : le GV fait 49 de vapeur, son maximum, quand 140 MW en demandent 11 ;
 //! le reste part au condenseur. Le pilote cherche donc, pour chaque circuit dont la turbine est en charge, la
 //! vitesse la plus basse qui donne ce que prend la turbine et la réserve du profil ([`Need`]).
+//!
+//! Hors production, la pompe tourne à la vitesse réglée par le joueur, sans dépasser celle qui remplit la tuyauterie
+//! ([`resting`]) : même débit, moins d'usure.
 //!
 //! Il ne court pas après la température du cœur ([`super::core_target`]) : celle-ci se choisit pour des pompes à
 //! leur vitesse réglée ([`usual`]), pas à celle du moment ; la vitesse se règle ensuite pour le cœur tel qu'il est.
@@ -26,12 +30,17 @@ use super::{DriftWatch, Factors, PhaseInfo};
 use crate::lang::{Text, text};
 use crate::pid::SafeClamp;
 
-/// Débit que la tuyauterie primaire laisse passer dans un circuit (L/min).
-const PIPE_LPM: f64 = 1000.0;
-/// Débit le plus bas vu en production dans les journaux de l'auteur, sans alarme (L/min) : une petite pompe ne
-/// descend pas en dessous, mais jamais au-delà de 25 %, la vitesse « Lent » du jeu.
-const SEEN_LPM: f64 = 250.0;
+/// Débit le plus bas tenu en production dans les journaux de l'auteur, sans alarme (L/min) : le pilote ne descend pas
+/// en dessous. Une petite pompe y serait trop rapide : jamais au-delà de 25 %, la vitesse « Lent » du jeu.
+const SEEN_LPM: f64 = 300.0;
 const SLOW_PCT: f64 = 25.0;
+/// Vitesse mesurée la plus basse d'une grosse pompe (%), puis en difficulté avancée : un peu au-dessus de celles où le
+/// jeu demande l'arrêt d'urgence (7,5 et 10 %).
+const SLOWEST: f64 = 10.0;
+const SLOWEST_ADVANCED: f64 = 12.0;
+/// Les pas et les rampes de ce module sont réglés pour une pompe de ce débit (L/min). Une plus grosse en fait
+/// de plus petits : le débit change autant ([`share`]).
+const TUNED_LPM: f64 = 1500.0;
 /// La vitesse va par pas de tant (%).
 const STEP: f64 = 5.0;
 /// Attente avant d'accélérer, puis avant de ralentir (s de jeu), et vitesse d'une baisse (%/s).
@@ -63,6 +72,10 @@ pub struct PumpSpeeds {
     pub can_rise: [bool; LOOPS],
     /// Le GV se vide : ralentir sans attendre.
     pub hurry: [bool; LOOPS],
+    /// Part des rampes que garde chaque pompe ([`share`]).
+    pub share: [f64; LOOPS],
+    /// Vitesse au-delà de laquelle le débit ne change plus ([`useful_speed`]).
+    pub useful: [f64; LOOPS],
     /// Pour la carte des pompes, circuit par circuit.
     pub note: [Option<Text>; LOOPS],
 }
@@ -75,8 +88,11 @@ impl PumpSpeeds {
 
     /// Rampe de la pompe `i` (%/s), `ramp` étant celle du joueur.
     pub fn ramp_rate(&self, i: usize, current: f64, ramp: f64) -> f64 {
+        if current > self.useful[i] {
+            return ramp;
+        }
         let lowering = self.target[i].is_some_and(|target| target < current);
-        if lowering && !self.hurry[i] { ramp.min(LOWER_RATE) } else { ramp }
+        self.share[i] * if lowering && !self.hurry[i] { ramp.min(LOWER_RATE) } else { ramp }
     }
 }
 
@@ -99,23 +115,46 @@ pub struct PumpSpeedLoop {
     pumps: [Pump; LOOPS],
 }
 
+/// Vitesse à demander à la pompe `i` pour `lpm` L/min (%), entière comme les ordres du jeu. Une pompe abîmée tourne moins
+/// vite qu'on ne le lui demande.
+fn speed_for(i: usize, p: &Plant, lpm: f64) -> f64 {
+    (100.0 * lpm / (p.primary_capacity(i) * p.primary_health(i))).ceil()
+}
+
 /// Vitesse au-delà de laquelle le débit n'augmente plus (%).
-pub fn useful_speed(capacity: Option<f64>) -> f64 {
-    capacity.filter(|c| *c > 0.0).map_or(100.0, |c| (100.0 * PIPE_LPM / c).ceil().min(100.0))
+pub fn useful_speed(i: usize, p: &Plant) -> f64 {
+    speed_for(i, p, p.primary_pipe(i)).min(100.0)
 }
 
 /// Vitesses entre lesquelles le pilote choisit (%).
-pub fn range(s: &PrimarySettings, capacity: Option<f64>) -> (f64, f64) {
-    let useful = useful_speed(capacity);
-    let seen = capacity.filter(|c| *c > 0.0).map_or(SLOW_PCT, |c| (100.0 * SEEN_LPM / c).ceil().min(SLOW_PCT));
-    (s.min_speed.max(seen).min(useful), useful)
+pub fn range(i: usize, p: &Plant, s: &PrimarySettings) -> (f64, f64) {
+    let useful = useful_speed(i, p);
+    let seen = speed_for(i, p, SEEN_LPM).min(SLOW_PCT);
+    let slowest = if p.strict_limits() { SLOWEST_ADVANCED } else { SLOWEST };
+    let game = (slowest / p.primary_health(i)).ceil();
+    (s.lowest_speed.max(seen).max(game).min(useful), useful)
+}
+
+/// Part (0 à 1) des pas et des rampes que garde la pompe `i`, selon son débit.
+fn share(i: usize, p: &Plant) -> f64 {
+    (TUNED_LPM / p.primary_capacity(i)).min(1.0)
 }
 
 /// Vitesse réglée par le joueur pour la pompe `i`, dans ces limites : celle pour laquelle se choisit la température
 /// du cœur.
 pub fn usual(i: usize, p: &Plant, settings: &Settings, factors: &Factors) -> f64 {
-    let (min, max) = range(&settings.primary, p.primary[i].capacity);
+    let (min, max) = range(i, p, &settings.primary);
     set_speed(i, settings, factors).clamp_safe(min, max)
+}
+
+/// Vitesse de la pompe `i` hors production : celle que le joueur a réglée, sans dépasser ce qui sert.
+pub fn resting(i: usize, p: &Plant, settings: &Settings, factors: &Factors) -> f64 {
+    set_speed(i, settings, factors).min(fastest(i, p, settings))
+}
+
+/// Vitesse de la pompe `i` pour le plus grand débit : à fond si le joueur règle lui-même les vitesses.
+pub fn fastest(i: usize, p: &Plant, settings: &Settings) -> f64 {
+    if settings.primary.auto { useful_speed(i, p) } else { 100.0 }
 }
 
 /// Vitesse réglée par le joueur ; pompe améliorée : celle qui garde le débit d'origine, s'il l'a demandé.
@@ -132,8 +171,10 @@ fn starved_note(speed: f64) -> Text {
     text!("{speed:.0} % gardés : la pompe du GV n'apporte pas assez d'eau pour plus de vapeur")
 }
 
-fn step_up(speed: f64) -> f64 {
-    (speed / STEP).ceil() * STEP
+/// Vitesse au pas juste au-dessus.
+fn step_up(speed: f64, share: f64) -> f64 {
+    let step = (STEP * share).round().max(1.0);
+    (speed / step).ceil() * step
 }
 
 /// L'eau n'arrive pas assez vite dans le GV pour qu'il fasse plus de vapeur.
@@ -169,12 +210,22 @@ impl PumpSpeedLoop {
             pump.released &= !loaded;
             if pump.released || pump.speed.is_none() && !loaded && !p.any_coupled() {
                 *pump = Pump { released: true, ..Pump::default() };
-                out.note[i] = Some(text!("attend que le cœur et la turbine soient en production"));
+                let (set, speed) = (set_speed(i, settings, factors), resting(i, p, settings, factors));
+                out.note[i] = Some(if speed < set {
+                    text!(
+                        "{speed:.0} % au lieu de {set:.0} : la tuyauterie ne passe pas plus de {:.0} L/min. En production, suivra la vapeur",
+                        p.primary_pipe(i)
+                    )
+                } else {
+                    text!("attend que le cœur et la turbine soient en production")
+                });
                 continue;
             }
             // Pilote relancé, turbine couplée : la pompe part de sa vitesse du moment.
-            let (min, max) = range(&settings.primary, p.primary[i].capacity);
+            let (min, max) = range(i, p, &settings.primary);
             let usual = usual(i, p, settings, factors);
+            out.share[i] = share(i, p);
+            out.useful[i] = max;
             let start = pump.speed.or(p.primary[i].ordered).unwrap_or(usual).clamp_safe(min, max);
             let (speed, note) =
                 if loaded { pump.choose(i, p, settings, phase, at, core, law, start, usual, (min, max), clock) } else { (start, None) };
@@ -211,6 +262,8 @@ impl Pump {
     ) -> (f64, Option<Text>) {
         let l = &p.loops[i];
         let plan = settings.plan();
+        let share = share(i, p);
+        let short_step = (SHORT_STEP * share).round().max(1.0);
         let over = p.core_temp.map_or(0.0, |t| t - core.now);
         // Jamais sous la vitesse réglée : profil Puissance, Demande totale, cœur trop chaud.
         let floor = if plan.pumps_never_slower || at.all_out || over > CORE_HOT { usual } else { min };
@@ -223,7 +276,7 @@ impl Pump {
         if self.starved.check(starved && speed > usual, clock, STARVED_S) {
             self.wait();
             self.starved.reset();
-            let speed = (speed - SHORT_STEP).max(usual);
+            let speed = (speed - short_step).max(usual);
             self.cap = Some((speed, clock + CAP_S));
             return (speed, Some(starved_note(speed)));
         }
@@ -238,7 +291,7 @@ impl Pump {
             self.lower.reset();
             if speed < max && self.short_at.is_none_or(|t| clock - t >= SHORT_EVERY_S) {
                 self.short_at = Some(clock);
-                let speed = (speed + SHORT_STEP).min(max);
+                let speed = (speed + short_step).min(max);
                 return (speed, Some(text!("{speed:.0} % : la pression du GV baisse")));
             }
         }
@@ -247,7 +300,7 @@ impl Pump {
             self.wait();
             return (speed, Some(text!("{speed:.0} % : mesure de la vapeur du GV en cours")));
         };
-        let wanted = step_up(full).clamp_safe(floor, max);
+        let wanted = step_up(full, share).clamp_safe(floor, max);
         if self.raise.check(least > speed && wanted > speed && !brimming && !starved, clock, RAISE_AFTER_S) {
             self.wait();
             return (wanted, Some(steady_note(wanted)));

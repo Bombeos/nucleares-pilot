@@ -608,21 +608,36 @@ se choisit pour des pompes primaires à leur vitesse réglée, pas à celle du m
 **Vitesse automatique des pompes primaires** (page des pompes primaires, « Réglages », cochée par défaut). La vapeur d'un GV suit le
 débit de sa pompe primaire (mesuré dans les journaux de l'auteur, de 250 à 750 L/min), et l'usure d'une pompe suit sa vitesse. En
 production, pour chaque circuit dont la turbine est en charge, le pilote choisit la vitesse la plus basse qui donne la vapeur de la
-turbine et la réserve du profil, par pas de 5 % :
+turbine et la réserve du profil, par pas de 5 % (moins pour une grosse pompe) :
 
 - il accélère après 5 s quand la vapeur manque, sans attendre le cœur ; il ne ralentit qu'après 5 min de vapeur en trop, doucement
   (0,1 % par seconde), pour que le cœur garde sa température avec peu de mouvements de barres ;
-- il ne descend pas sous 20 % (réglages avancés), ni sous 250 L/min ou 25 % pour une petite pompe : le jeu demande un arrêt
-  d'urgence si aucune pompe primaire n'atteint 7,5 % (10 % en difficulté avancée) ;
-- il ne dépasse pas ce que la tuyauterie laisse passer, 1 000 L/min par circuit : une pompe de 1 500 L/min ne donne plus rien
-  au-delà de 67 % ;
+- il ne descend pas sous 300 L/min, ou 25 % pour une petite pompe, ni sous 10 % (réglages avancés ; 12 % en difficulté avancée) :
+  le jeu demande un arrêt d'urgence si aucune pompe primaire n'atteint 7,5 % (10 % en difficulté avancée). Une pompe abîmée
+  tourne moins vite que demandé : le pilote lui demande plus ;
+- il ne dépasse pas ce que la tuyauterie laisse passer (tableau plus bas) ;
 - il n'accélère pas si la pompe du GV est déjà à fond ou si le GV manque d'eau : plus de vapeur le viderait ;
 - profil Puissance, Demande totale, ou cœur trop chaud de plus de 10 °C : jamais sous la vitesse que tu as réglée ;
-- hors production, ou 30 s après le découplage d'une turbine : retour à la vitesse réglée. Pendant ton sommeil, il ne ralentit pas.
+- hors production, ou 30 s après le découplage d'une turbine : retour à la vitesse réglée, sans dépasser celle qui remplit la
+  tuyauterie. Pendant ton sommeil, il ne ralentit pas.
+
+**Pompes primaires améliorées.** Le pilote lit dans le jeu le débit de chaque pompe, améliorations comprises, et ce que passe la
+tuyauterie de son circuit : 1 000 L/min, 1 200 avec un générateur de vapeur amélioré à fond. Au-delà, tourner plus vite n'apporte pas
+de débit et use la pompe :
+
+| Pompe primaire | Débit à fond | 1 000 L/min atteints à |
+|---|---|---|
+| Classe A, d'origine / améliorée à fond | 1 000 / 1 500 L/min | 100 % / 67 % |
+| Classe B | 1 500 / 2 250 L/min | 67 % / 45 % |
+| Classe C | 3 000 / 4 500 L/min | 34 % / 23 % |
+
+Avec 50 % réglés, une pompe de 4 500 L/min tourne donc à 23 % au plus : même débit, moitié moins d'usure. La vitesse réglée reste la
+tienne : baisse-la, le pilote suit. Pour qu'il l'applique telle quelle quelle que soit la pompe, décoche « Vitesse automatique ».
 
 Les lignes « Vitesse automatique » de la carte disent ce que le pilote fait et pourquoi. Sur le faux jeu réglé comme la partie de
 l'auteur, à 30 MW et 350 °C, la pompe passe de 50 à 25 % et le contournement de 70 à 33 %, le cœur restant à 1 °C près ; de 30 à
-300 MW, la production monte aussi vite qu'avec la pompe à 50 %. Pas encore essayé dans le vrai jeu.
+300 MW, la production monte aussi vite qu'avec la pompe à 50 %. Avec une pompe de 4 500 L/min, le contournement passe de 90 à 40 %.
+Dans la partie de l'auteur, une pompe de 1 500 L/min est ainsi descendue à 20 % (300 L/min) et le contournement de 79 à 27 %.
 
 Quand même le meilleur niveau de bore ne suffit plus, une alerte le dit un jour de jeu à l'avance : il faut prévoir un arrêt. Une
 cellule neuve rend de la marge, et dans le code du jeu réparer le cœur (maintenance) remet l'iode et le xénon à zéro.
@@ -1010,7 +1025,7 @@ composant deux fois plus fort, borné entre ×0,2 et ×5) :
 |---|---|---|
 | Pompes secondaires (GV) | eau entrée dans le GV par % de vitesse, et la capacité annoncée par le jeu | gains du PID de niveau divisés par le facteur, anticipation avec le débit mesuré, pas de commande plus fin |
 | Turbines | MW par % d'admission et par bar de vapeur, une fois couplée | gains des PID de puissance et de vitesse divisés par le facteur, pas de commande plus fin |
-| Pompes primaires | capacité annoncée par le jeu | rien par défaut (plus de débit refroidit mieux) ; option pour garder le débit d'origine |
+| Pompes primaires | capacité annoncée par le jeu | vitesse des pompes (voir « Vitesse automatique des pompes primaires ») ; option pour garder le débit d'origine |
 | Dosage du bore | ppm gagnés par g/min injecté, sur chaque injection | à-coups d'injection raccourcis d'autant |
 | Filtration du bore | part du bore retirée par % de filtre, sur chaque dilution | à-coups de dilution raccourcis d'autant |
 | Circulation du condenseur | pas de mesure fiable | facteur réglé à la main |

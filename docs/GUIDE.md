@@ -582,20 +582,35 @@ primary pumps at the speed you set, not at their speed of the moment: the two se
 **Automatic speed of the primary pumps** (primary pumps page, "Settings", on by default). The steam of an SG follows the flow of
 its primary pump (measured in the author's logs, from 250 to 750 L/min), and the wear of a pump follows its speed. In production, for
 each loop whose turbine is loaded, the pilot picks the lowest speed that gives the steam of the turbine and the reserve of the
-profile, in steps of 5%:
+profile, in steps of 5% (less for a large pump):
 
 - it speeds up after 5 s when steam is missing, without waiting for the core; it only slows down after 5 minutes of excess steam,
   gently (0.1% per second), so that the core keeps its temperature with few rod movements;
-- it does not go below 20% (advanced settings), nor below 250 L/min or 25% for a small pump: the game calls for an emergency
-  shutdown if no primary pump reaches 7.5% (10% on advanced difficulty);
-- it does not go above what the piping lets through, 1,000 L/min per loop: a 1,500 L/min pump gives nothing more beyond 67%;
+- it does not go below 300 L/min, or 25% for a small pump, nor below 10% (advanced settings; 12% on advanced difficulty): the game
+  calls for an emergency shutdown if no primary pump reaches 7.5% (10% on advanced difficulty). A damaged pump runs slower than
+  asked: the pilot asks it for more;
+- it does not go above what the piping lets through (table below);
 - it does not speed up if the SG pump is already flat out or if the SG is short of water: more steam would empty it;
 - Power profile, Total demand, or core more than 10 °C too hot: never below the speed you set;
-- outside production, or 30 s after a turbine goes off the grid: back to the speed you set. While you sleep, no slowing down.
+- outside production, or 30 s after a turbine goes off the grid: back to the speed you set, without going above the one that fills
+  the piping. While you sleep, no slowing down.
+
+**Upgraded primary pumps.** The pilot reads in the game the flow of each pump, upgrades included, and what the piping of its loop lets
+through: 1,000 L/min, 1,200 with a fully upgraded steam generator. Beyond that, running faster brings no more flow and wears the pump:
+
+| Primary pump | Flow flat out | 1,000 L/min reached at |
+|---|---|---|
+| Class A, original / fully upgraded | 1,000 / 1,500 L/min | 100% / 67% |
+| Class B | 1,500 / 2,250 L/min | 67% / 45% |
+| Class C | 3,000 / 4,500 L/min | 34% / 23% |
+
+So with 50% set, a 4,500 L/min pump runs at 23% at most: same flow, half the wear. The speed you set stays yours: lower it and the
+pilot follows. For the pilot to apply it as it is whatever the pump, untick "Automatic speed".
 
 The "Automatic speed" lines of the card say what the pilot is doing and why. On the mock game set up like the author's game, at 30 MW
 and 350 °C, the pump goes from 50 to 25% and the bypass from 70 to 33%, with the core within 1 °C; from 30 to 300 MW, output rises as
-fast as with the pump at 50%. Not tried in the real game yet.
+fast as with the pump at 50%. With a 4,500 L/min pump, the bypass goes from 90 to 40%. In the author's game, a 1,500 L/min pump went
+down to 20% this way (300 L/min) and the bypass from 79 to 27%.
 
 When even the best boron level is no longer enough, an alert says so one game day ahead: plan a shutdown. A new cell gives some
 margin back, and in the game's code, repairing the core (maintenance) resets iodine and xenon to zero.
@@ -949,7 +964,7 @@ between ×0.2 and ×5):
 |---|---|---|
 | Secondary pumps (SG) | water into the SG per % of speed, and the capacity reported by the game | gains of the level PID divided by the factor, feedforward using the measured flow, finer command step |
 | Turbines | MW per % of MSCV and per bar of steam, once on the grid | gains of the power and speed PIDs divided by the factor, finer command step |
-| Primary pumps | capacity reported by the game | nothing by default (more flow cools better); option to keep the original flow |
+| Primary pumps | capacity reported by the game | speed of the pumps (see "Automatic speed of the primary pumps"); option to keep the original flow |
 | Boron dosing | ppm gained per g/min injected, on each injection | injection pulses shortened accordingly |
 | Boron filtration | share of the boron removed per % of filter, on each dilution | dilution pulses shortened accordingly |
 | Condenser circulation | no reliable measurement | factor set by hand |

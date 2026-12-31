@@ -856,7 +856,7 @@ pub fn metrics(sub: Subsystem, settings: &Settings, report: Option<&PilotReport>
             // À 0 %, le jeu ne dit pas si elle est allumée.
             let state = if p.running { tr!("en marche") } else if p.parked { tr!("à 0 %") } else { tr!("arrêtée") };
             Metric::new(label, number(p.speed, 0), "%", state)
-                .bar(Bar::percent(p.speed).target_percent(k.pump_speeds[i].unwrap_or(settings.primary.speed)))
+                .bar(Bar::percent(p.speed).target_percent(k.pump_speeds[i].unwrap_or(p.resting)))
                 .hint(tr!("Vitesse de la pompe. Repère champagne : vitesse visée."))
         }),
         Subsystem::Pressurizer => {

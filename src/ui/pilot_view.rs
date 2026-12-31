@@ -9,6 +9,7 @@ use eframe::egui::{self, RichText};
 
 use crate::lang::{self, tr};
 use super::{theme, widgets};
+use crate::control::gauges::PumpGauge;
 use crate::control::settings::{Adapt, Adaptation, BoolStyle, DecimalStyle, OperatingProfile, SafetySettings};
 use crate::control::{CoreOrder, CoreProgram, Outcome, PilotReport, Settings, Subsystem};
 use crate::pid::PidGains;
@@ -190,9 +191,9 @@ pub fn setpoints(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings, report: Op
         }
         Subsystem::Primary => {
             let hint = if s.primary.auto {
-                tr!("Vitesse des pompes en dehors de la production. Profil Puissance et Demande totale : le pilote ne descend pas en dessous")
+                tr!("Vitesse des pompes en dehors de la production. Le pilote donne moins à une grosse pompe si la tuyauterie ne passe pas plus de débit : elle s'use moins. Profil Puissance et Demande totale : il ne descend pas en dessous")
             } else {
-                tr!("La vapeur des GV suit cette vitesse, l'usure des pompes aussi. La tuyauterie du jeu passe 1 000 L/min par circuit : une grosse pompe ne donne plus rien au-delà")
+                tr!("La vapeur des GV suit cette vitesse, l'usure des pompes aussi. La tuyauterie du jeu passe 1 000 L/min par circuit, 1 200 si le GV est amélioré à fond : une grosse pompe ne donne plus rien au-delà")
             };
             row(ui, tr!("Vitesse des pompes"), &mut s.primary.speed, 0.0..=100.0, 0.5, tr!(" %"), hint);
             ui.label(tr!("Vitesse automatique"));
@@ -475,8 +476,9 @@ fn profile_details(s: &Settings, profile: OperatingProfile, report: Option<&Pilo
     };
     let pumps = if auto {
         let installed = report.into_iter().flat_map(|r| &r.key.gauges.primary).filter(|pump| pump.installed);
-        let slowest = installed.map(|pump| pump.slowest).reduce(f64::min).unwrap_or(s.primary.min_speed);
-        tr!("Pompes primaires : {:.0} % au moins, selon la demande", if plan.pumps_never_slower { s.primary.speed } else { slowest })
+        let (floor, unknown): (fn(&PumpGauge) -> f64, f64) =
+            if plan.pumps_never_slower { (|pump| pump.usual, s.primary.speed) } else { (|pump| pump.slowest, s.primary.lowest_speed) };
+        tr!("Pompes primaires : {:.0} % au moins, selon la demande", installed.map(floor).reduce(f64::min).unwrap_or(unknown))
     } else {
         tr!("Pompes primaires : {:.0} %, sans changer", s.primary.speed)
     };
@@ -811,7 +813,7 @@ fn advanced_rows(ui: &mut egui::Ui, sub: Subsystem, s: &mut Settings) {
         }
         Subsystem::Primary => {
             row(ui, tr!("Changement max de la vitesse des pompes"), &mut s.primary.ramp, 0.1..=50.0, 0.1, " %/s", "");
-            row(ui, tr!("Vitesse automatique : minimum"), &mut s.primary.min_speed, 10.0..=100.0, 0.5, tr!(" %"), tr!("Si aucune pompe primaire n'atteint 7,5 % (10 % en difficulté avancée), le jeu demande un arrêt d'urgence. Une petite pompe garde au moins 250 L/min, le débit le plus bas essayé en production"));
+            row(ui, tr!("Vitesse automatique : minimum"), &mut s.primary.lowest_speed, 10.0..=100.0, 0.5, tr!(" %"), tr!("Si aucune pompe primaire n'atteint 7,5 % (10 % en difficulté avancée), le jeu demande un arrêt d'urgence. Le pilote garde aussi au moins 300 L/min, ou 25 % pour une petite pompe : le débit le plus bas essayé en production"));
         }
         Subsystem::Pressurizer => {
             let x = &mut s.pressurizer;

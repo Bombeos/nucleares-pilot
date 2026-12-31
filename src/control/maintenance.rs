@@ -44,7 +44,7 @@ use super::outbox::{RETRY_S, ValveAction};
 use super::phase::Upkeep;
 use super::plant::{BANKS, FUEL_BAYS, FuelBay, LOOP_STEAM_BAR, LOOPS, POOL_CAPACITY, PUMP_MIN_ORDER, Plant, PoolPump};
 use super::settings::{MaintenanceTarget, Mode, Settings, Subsystem};
-use super::{CoreProgram, Ctx, DriftWatch, Level, SLEEP_SPEED, condenser, grid, primary, reactor, secondary, turbine};
+use super::{CoreProgram, Ctx, DriftWatch, Level, SLEEP_SPEED, condenser, grid, primary, pump_speed, reactor, secondary, turbine};
 use crate::lang::{Joined, Text, text};
 use crate::pid::ramp;
 
@@ -817,7 +817,7 @@ impl Maintenance {
         if self.waker.wakes(ctx, i) {
             self.pump_sp[i] = Some(PUMP_MIN_ORDER);
         }
-        self.drive_pump(ctx, i, ctx.settings.primary.speed, rate);
+        self.drive_pump(ctx, i, pump_speed::resting(i, ctx.plant, ctx.settings, &ctx.factors), rate);
         let dead = !pump.running() && self.pump_sp[i].is_some_and(|sp| sp >= PUMP_ORDER_MIN);
         if self.stuck[i].check(dead, ctx.clock, PUMP_START_S) {
             return StepState::Player(text!("mets l'interrupteur de la pompe primaire {} sur marche", i + 1));
@@ -889,7 +889,8 @@ impl Maintenance {
 
     fn pump_restarted(&self, ctx: &Ctx, i: usize) -> bool {
         let pump = &ctx.plant.primary[i];
-        !pump.installed || pump.running() && pump.ordered.is_some_and(|x| x >= ctx.settings.primary.speed - 1.0)
+        let wanted = pump_speed::resting(i, ctx.plant, ctx.settings, &ctx.factors);
+        !pump.installed || pump.running() && pump.ordered.is_some_and(|x| x >= wanted - 1.0)
     }
 
     fn secure_plant(&mut self, run: &mut Run, job: &mut Job, program: Option<CoreProgram>) -> bool {

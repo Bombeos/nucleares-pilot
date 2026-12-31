@@ -698,19 +698,21 @@ impl Default for PhaseSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrimarySettings {
-    /// Vitesse voulue des pompes primaires (%) ; avec `auto`, celle en dehors de la production.
+    /// Vitesse voulue des pompes primaires (%) ; avec `auto`, celle en dehors de la production, si la tuyauterie passe
+    /// son débit.
     pub speed: f64,
     /// En production, le pilote règle la vitesse sur la vapeur que prennent les turbines
-    /// ([`super::pump_speed`]), sans descendre sous `min_speed` (%).
+    /// ([`super::pump_speed`]), sans descendre sous `lowest_speed` (%).
     pub auto: bool,
-    pub min_speed: f64,
+    /// (`min_speed` jusqu'à la 0.1.21 : ses 20 % laissaient trop de débit à une grosse pompe.)
+    pub lowest_speed: f64,
     /// Vitesse de la rampe (%/s).
     pub ramp: f64,
 }
 
 impl Default for PrimarySettings {
     fn default() -> Self {
-        Self { speed: 50.0, auto: true, min_speed: 20.0, ramp: 2.0 }
+        Self { speed: 50.0, auto: true, lowest_speed: 10.0, ramp: 2.0 }
     }
 }
 
@@ -1463,7 +1465,7 @@ impl Settings {
         ph.stable_delay_s = ph.stable_delay_s.max(0.0);
         ph.heating_rate = ph.heating_rate.max(0.0);
         // Le jeu demande l'arrêt d'urgence sous 7,5 % (10 % en difficulté avancée).
-        self.primary.min_speed = self.primary.min_speed.clamp(10.0, 100.0);
+        self.primary.lowest_speed = self.primary.lowest_speed.clamp(10.0, 100.0);
         let r = &mut self.rods;
         r.regulation_floor = r.regulation_floor.clamp(SHUTDOWN_EXTRACTION + 0.5, 50.0);
         r.max_extraction = r.max_extraction.max(r.regulation_floor);

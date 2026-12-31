@@ -17,7 +17,7 @@
 //! |---|---|---|
 //! | Pompe secondaire (GV) | eau entrée par % de vitesse (STEAM_GEN_x_INLET ÷ vitesse), capacité annoncée par le jeu | PID du niveau (l'anticipation utilise directement le débit mesuré) |
 //! | Turbine | MW produits par % d'admission et par bar de vapeur, une fois couplée | PID de puissance et de vitesse |
-//! | Pompe primaire | capacité annoncée par le jeu | rien par défaut ; au choix, garder le débit d'origine |
+//! | Pompe primaire | capacité annoncée par le jeu | sa vitesse automatique ([`super::pump_speed`]) ; au choix, garder le débit d'origine |
 //! | Dosage du bore | ppm gagnés par g/min injecté et par seconde, sur chaque injection | durée des à-coups d'injection |
 //! | Filtration du bore | part du bore retirée par % de filtre et par seconde, sur chaque dilution | durée des à-coups de dilution |
 //! | Circulation du condenseur, barres | pas de mesure fiable | facteur réglé à la main |
@@ -419,6 +419,8 @@ impl ComponentTracker {
                 self.urgent = true;
                 let what = if cs.keep_primary_flow {
                     text!("le pilote garde le débit d'origine")
+                } else if settings.primary.auto {
+                    text!("le pilote en tient compte pour la vitesse de la pompe")
                 } else {
                     text!("plus de débit à vitesse égale (rien à compenser)")
                 };
@@ -581,6 +583,8 @@ impl ComponentTracker {
                 source: source(&cs.primary_pumps, l),
                 adapts: if cs.keep_primary_flow {
                     text!("vitesse visée (débit d'origine gardé)")
+                } else if settings.primary.auto {
+                    text!("vitesse de la pompe, selon son débit")
                 } else {
                     text!("rien (plus de débit ne gêne pas la régulation)")
                 },

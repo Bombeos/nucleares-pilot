@@ -3,8 +3,9 @@
 //! - Pompes : amenées à la vitesse voulue en rampe douce (COOLANT_CORE_CIRCULATION_PUMP_x_ORDERED_SPEED).
 //!   Pompe améliorée (capacité annoncée plus grande) : au choix du joueur, vitesse visée divisée par
 //!   le facteur pour garder le débit d'origine (voir [`super::components`]).
-//!   Vitesse automatique ([`super::pump_speed`]) : la vitesse visée est celle que choisit le pilote.
-//!   Cœur à refroidir après un arrêt ([`super::reactor::RodsLoop::cooling`]) : toutes à fond.
+//!   Vitesse automatique ([`super::pump_speed`]) : la vitesse visée est celle que choisit le pilote ; hors
+//!   production, la vitesse réglée, sans dépasser celle qui donne tout le débit que passe la tuyauterie.
+//!   Cœur à refroidir après un arrêt ([`super::reactor::RodsLoop::cooling`]) : le plus grand débit.
 //!   Pompe à 0 % : le jeu la dit arrêtée, même allumée (partie du 31/12/2026, pompes neuves). Le pilote lui
 //!   demande 1 % ([`Waker`]) : elle part si son interrupteur est sur marche, sinon c'est au joueur de l'allumer.
 //! - Pressuriseur : le chauffage n'est pas commandable (le jeu le gère). Le pilote ne peut donc
@@ -119,7 +120,11 @@ impl PrimaryLoop {
             };
             rep.line(
                 text!("Pompe primaire {}", i + 1),
-                text!("{} (ordre {}){state}", show(pump.speed, 0, "%"), show(pump.ordered, 0, "%")),
+                if let Some(speed) = pump.speed.filter(|_| pump.running() && pump.capacity.is_some()) {
+                    text!("{} (ordre {}) · {:.0} L/min{state}", show(pump.speed, 0, "%"), show(pump.ordered, 0, "%"), p.primary_flow(i, speed))
+                } else {
+                    text!("{} (ordre {}){state}", show(pump.speed, 0, "%"), show(pump.ordered, 0, "%"))
+                },
             );
             if pump.dry {
                 ctx.alert(Level::Critical, Subsystem::Primary, text!("Pompe primaire {} : tourne à sec", i + 1));
@@ -152,7 +157,8 @@ impl PrimaryLoop {
             let factor = ctx.factors.primary_pumps[i];
             let set = pump_speed::set_speed(i, settings, &ctx.factors);
             let chosen = ctx.pump_speeds.target[i].filter(|_| !ctx.cooling);
-            let target = if ctx.cooling { 100.0 } else { chosen.unwrap_or(set) };
+            let target =
+                if ctx.cooling { pump_speed::fastest(i, p, settings) } else { chosen.unwrap_or_else(|| pump_speed::resting(i, p, settings, &ctx.factors)) };
             if !ctx.cooling && (set - s.speed).abs() > 0.05 {
                 adapted.push(text!("pompe {} à {target:.0} % (×{factor:.2})", i + 1, target = set));
             }
@@ -170,7 +176,13 @@ impl PrimaryLoop {
         rep.line(
             if ctx.pump_speeds.adapting() && !ctx.cooling { text!("Vitesse réglée") } else { text!("Consigne") },
             if ctx.cooling {
-                text!("100 % pour refroidir le cœur (rampe {:.1} %/s), puis {:.0} %", s.ramp, s.speed)
+                let most = |speed: fn(usize, &Ctx) -> f64| managed.iter().map(|&i| speed(i, ctx)).fold(0.0, f64::max);
+                text!(
+                    "{:.0} % pour refroidir le cœur (rampe {:.1} %/s), puis {:.0} %",
+                    most(|i, ctx| pump_speed::fastest(i, ctx.plant, ctx.settings)),
+                    s.ramp,
+                    most(|i, ctx| pump_speed::resting(i, ctx.plant, ctx.settings, &ctx.factors))
+                )
             } else {
                 text!("{:.0} % (rampe {:.1} %/s)", s.speed, s.ramp)
             },

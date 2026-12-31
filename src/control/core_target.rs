@@ -30,7 +30,6 @@
 
 use super::condenser::smsi_bypass_floor;
 use super::plant::{LOOPS, Plant, SteamLoop};
-use super::pump_speed::useful_speed;
 use super::settings::{OperatingPlan, Settings};
 use super::{DriftWatch, Phase, PhaseInfo};
 use crate::lang::{Text, text};
@@ -44,10 +43,10 @@ const STEP: f64 = 5.0;
 const RAISE_AFTER_S: f64 = 5.0;
 const LOWER_AFTER_S: f64 = 300.0;
 /// Mesure de la vapeur par degré : écart minimal entre le cœur et l'eau du GV (°C), vitesse minimale de la
-/// pompe primaire (%), durée du lissage et de mesure avant de s'en servir (s), variation maximale de la
+/// pompe primaire (L/min), durée du lissage et de mesure avant de s'en servir (s), variation maximale de la
 /// température du cœur (°C/s) : quand elle change, la vapeur la suit avec retard.
 const MIN_GAP: f64 = 4.0;
-const MIN_FLOW: f64 = 5.0;
+const MIN_FLOW: f64 = 50.0;
 const MEASURE_S: f64 = 60.0;
 const MEASURED_AFTER_S: f64 = 60.0;
 const STEADY_RATE: f64 = 0.1;
@@ -102,7 +101,7 @@ pub struct Situation {
 
 #[derive(Debug, Default)]
 struct SteamGen {
-    /// Vapeur faite par °C d'écart entre le cœur et l'eau du GV, et par % de vitesse de la pompe primaire.
+    /// Vapeur faite par °C d'écart entre le cœur et l'eau du GV, et par L/min dans le circuit primaire.
     per_degree: Option<f64>,
     measured_s: f64,
 }
@@ -142,9 +141,9 @@ fn steady_note(goal: f64) -> Text {
     text!("{goal:.0} °C : la vapeur des turbines, et une réserve si la demande monte")
 }
 
-/// Vitesse de la pompe primaire d'un circuit (%), sans ce qui n'augmente plus le débit.
-fn flow(p: &Plant, i: usize) -> f64 {
-    p.primary[i].speed.unwrap_or(100.0).min(useful_speed(p.primary[i].capacity))
+/// Vitesse de la pompe primaire d'un circuit (%).
+fn pump_speed(p: &Plant, i: usize) -> f64 {
+    p.primary[i].speed.unwrap_or(100.0)
 }
 
 /// Température au pas juste au-dessus.
@@ -162,7 +161,7 @@ impl SteamLaw {
         }
         let (Some(temp), Some(bar), Some(steam)) = (p.core_temp, l.sg_pressure, l.sg_evaporated) else { return };
         let gap = temp - l.sg_temperature.unwrap_or_else(|| boiling(bar));
-        let flow = flow(p, i);
+        let flow = p.primary_flow(i, pump_speed(p, i));
         if !steady || gap < MIN_GAP || flow < MIN_FLOW || steam <= 0.0 || dt <= 0.0 {
             return;
         }
@@ -173,24 +172,24 @@ impl SteamLaw {
         sg.measured_s += dt;
     }
 
-    /// Vapeur par °C et par % de vitesse de pompe, une fois mesurée.
+    /// Vapeur par °C et par L/min, une fois mesurée.
     fn per_degree(&self, i: usize) -> Option<f64> {
         let sg = &self.steam_gens[i];
         sg.per_degree.filter(|k| *k > 0.0 && sg.measured_s >= MEASURED_AFTER_S)
     }
 
-    /// Température du cœur qu'il faut pour la vapeur du circuit `i`, sa pompe primaire à `speed` %.
+    /// Température du cœur qu'il faut pour la vapeur du circuit `i`, sa pompe primaire tournant à `speed` %.
     fn temp_needed(&self, i: usize, p: &Plant, settings: &Settings, at: Situation, speed: f64) -> Option<Need> {
-        let per_degree = self.per_degree(i)? * speed.max(MIN_FLOW);
+        let per_degree = self.per_degree(i)? * p.primary_flow(i, speed).max(MIN_FLOW);
         let water = held_water(&p.loops[i], settings)?;
         Some(steam_needed(i, p, settings, at)?.map(|steam| water + steam / per_degree))
     }
 
     /// Vitesse de la pompe primaire du circuit `i` (%) qu'il faut pour sa vapeur, le cœur tel qu'il est ; s'il
-    /// doit descendre, pour la température où il va.
+    /// doit descendre, pour la température où il va. Au-delà de ce que passe la tuyauterie : elle ne suffirait pas.
     pub fn speed_needed(&self, i: usize, p: &Plant, settings: &Settings, at: Situation, core: &CoreTarget) -> Option<Need> {
         let gap = p.core_temp?.min(core.goal) - held_water(&p.loops[i], settings)?;
-        let per_pct = self.per_degree(i)? * gap.max(MIN_GAP);
+        let per_pct = self.per_degree(i)? * gap.max(MIN_GAP) * p.primary_capacity(i) * p.primary_health(i) / 100.0;
         Some(steam_needed(i, p, settings, at)?.map(|steam| steam / per_pct))
     }
 }
@@ -343,7 +342,9 @@ impl CoreTargetLoop {
 
         let mut need = Need { full: f64::MIN, least: f64::MIN };
         for &i in &loaded {
-            let Some(one) = self.law.temp_needed(i, p, settings, at, at.pump_speed[i].unwrap_or_else(|| flow(p, i))) else {
+            // Le pilote choisit la vitesse demandée ; une pompe abîmée tourne moins vite.
+            let speed = at.pump_speed[i].map_or_else(|| pump_speed(p, i), |ordered| ordered * p.primary_health(i));
+            let Some(one) = self.law.temp_needed(i, p, settings, at, speed) else {
                 return (goal, text!("{goal:.0} °C : mesure de la vapeur de chaque GV en cours"));
             };
             need = Need { full: need.full.max(one.full), least: need.least.max(one.least) };
