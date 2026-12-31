@@ -5,13 +5,16 @@
 //!   le facteur pour garder le débit d'origine (voir [`super::components`]).
 //!   Vitesse automatique ([`super::pump_speed`]) : la vitesse visée est celle que choisit le pilote.
 //!   Cœur à refroidir après un arrêt ([`super::reactor::RodsLoop::cooling`]) : toutes à fond.
+//!   Pompe à 0 % : le jeu la dit arrêtée, même allumée (partie du 31/12/2026, pompes neuves). Le pilote lui
+//!   demande 1 % ([`Waker`]) : elle part si son interrupteur est sur marche, sinon c'est au joueur de l'allumer.
 //! - Pressuriseur : le chauffage n'est pas commandable (le jeu le gère). Le pilote ne peut donc
 //!   que faire baisser la pression : aspersion (spray) puis évent quand elle dépasse la pression de
 //!   service, avec hystérésis ; ensuite les vannes sont rendues au jeu (VALVE_OFF).
 
 use crate::lang::{Joined, Text, text};
-use super::outbox::ValveAction;
-use super::plant::{LOOPS, Plant};
+use super::maintenance::sg_isolated;
+use super::outbox::{RETRY_S, ValveAction};
+use super::plant::{LOOPS, PUMP_MIN_ORDER, Plant};
 use super::{Ctx, Level, LoopState, Subsystem, SubsystemReport, pump_speed, show};
 use crate::pid::ramp;
 
@@ -22,14 +25,59 @@ pub fn pump_var(i: usize) -> String {
     format!("COOLANT_CORE_CIRCULATION_PUMP_{i}_ORDERED_SPEED")
 }
 
+/// Le jeu ne distribue le courant que toutes les 2 s réelles environ : une pompe allumée part dans ce délai (s
+/// réelles) après l'ordre, 2 s le 31/12/2026.
+const WAKE_REAL_S: f64 = 5.0;
+
+/// Réveil des pompes primaires trouvées à 0 % : neuves, remplacées, ou mises à 0 à la main.
+#[derive(Debug, Default)]
+pub struct Waker {
+    /// Dernier ordre donné à une pompe qui ne tourne pas encore (s de jeu).
+    asked: [Option<f64>; LOOPS],
+}
+
+impl Waker {
+    /// Vrai quand il faut demander [`PUMP_MIN_ORDER`] à la pompe : l'ordre du pilote n'est plus celui du jeu, il est oublié.
+    pub fn wakes(&mut self, ctx: &mut Ctx, i: usize) -> bool {
+        let pump = &ctx.plant.primary[i];
+        if pump.running() || !pump.installed {
+            self.asked[i] = None;
+        }
+        let due = pump.parked() && self.asked[i].is_none_or(|at| ctx.clock - at >= RETRY_S);
+        if due {
+            self.asked[i] = Some(ctx.clock);
+            ctx.out.forget_key(&pump_var(i));
+        }
+        due
+    }
+
+    /// La pompe vient de recevoir l'ordre et peut encore partir.
+    fn waits(&self, ctx: &Ctx, i: usize) -> bool {
+        let delay = WAKE_REAL_S * ctx.plant.sim_speed.unwrap_or(1.0).max(1.0);
+        self.asked[i].is_some_and(|at| ctx.clock - at < delay)
+    }
+}
+
+/// Eau du cœur (L) sous laquelle le pilote ne relance pas une pompe à 0 % : sa cuve a été vidée pour des travaux. En
+/// marche, elle en garde deux fois plus (98 500 L le 31/12/2026, deux pompes à 50 %).
+const WAKE_CORE_WATER: f64 = 50_000.0;
+
+/// Une pompe à 0 % peut repartir : son circuit est complet, ouvert, et il y a de l'eau à faire tourner.
+fn may_wake(p: &Plant, i: usize) -> bool {
+    let l = &p.loops[i];
+    l.installed && !l.held && sg_isolated(p, i) != Some(true) && p.service.core_water.is_none_or(|water| water >= WAKE_CORE_WATER)
+}
+
 #[derive(Debug, Default)]
 pub struct PrimaryLoop {
     sp_eff: [Option<f64>; LOOPS],
+    waker: Waker,
 }
 
 impl PrimaryLoop {
     pub fn engage(&mut self, plant: &Plant) {
         self.sp_eff = std::array::from_fn(|i| plant.primary[i].ordered);
+        self.waker = Waker::default();
     }
 
     pub fn step(&mut self, ctx: &mut Ctx, active: bool) -> SubsystemReport {
@@ -47,12 +95,23 @@ impl PrimaryLoop {
         for i in (0..LOOPS).filter(|&i| p.loops[i].held) {
             self.sp_eff[i] = None;
         }
+        for &i in installed.iter().filter(|&&i| active && may_wake(p, i)) {
+            if self.waker.wakes(ctx, i) {
+                self.sp_eff[i] = Some(PUMP_MIN_ORDER);
+                ctx.out.number(Subsystem::Primary, &pump_var(i), PUMP_MIN_ORDER, 0.5, ctx.clock);
+            }
+        }
+        let waking: Vec<usize> = installed.iter().copied().filter(|&i| active && self.waker.waits(ctx, i)).collect();
         for &i in &installed {
             let pump = &p.primary[i];
             let state = if pump.running() {
                 Text::default()
             } else if p.loops[i].held {
                 text!(" · arrêtée (circuit en maintenance)")
+            } else if waking.contains(&i) {
+                text!(" · le pilote la relance")
+            } else if pump.parked() {
+                text!(" · à 0 % : le jeu la dit arrêtée, même allumée")
             } else if p.loops[i].in_service {
                 text!(" · ARRÊTÉE : {}", pump.off_reason())
             } else {
@@ -75,6 +134,11 @@ impl PrimaryLoop {
         }
         if installed.is_empty() {
             rep.state = LoopState::Waiting(text!("aucune pompe primaire installée ou lisible"));
+            return rep;
+        }
+        if managed.is_empty() && !waking.is_empty() {
+            let list: Vec<Text> = waking.iter().map(|i| Text::raw((i + 1).to_string())).collect();
+            rep.state = LoopState::Waiting(text!("le pilote relance les pompes trouvées à 0 % : {}", list.joined(", ")));
             return rep;
         }
         if managed.is_empty() {

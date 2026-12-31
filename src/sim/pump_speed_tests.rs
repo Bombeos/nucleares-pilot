@@ -5,7 +5,7 @@ use super::core_target_tests::{one_turbine, set_demand};
 use super::tests::{run, run_at_speed};
 use super::*;
 use crate::control::settings::{OperatingProfile, TotalDemandMode};
-use crate::control::{Phase, Pilot, Settings, Subsystem, TurbineStep};
+use crate::control::{LoopState, Mode, Phase, Pilot, Settings, Subsystem, TurbineStep};
 
 #[derive(Debug, Clone, Copy)]
 struct Seen {
@@ -241,4 +241,73 @@ fn demande_totale_pompe_a_sa_vitesse_reglee_au_moins() {
     let all = watch("demande totale", &mut sim, &mut pilot, &settings, 900.0);
     assert!(sim.prim_speed[0] > 49.0 && all.level.0 > 50.0 && all.temp.1 < 356.0, "{all:?}");
     assert!(sim.grid_mw() > 300.0 && !all.left_power && sim.gc.peaks == 0, "{:.0} MW {all:?}", sim.grid_mw());
+}
+
+fn primary_report(pilot: &Pilot) -> crate::control::SubsystemReport {
+    pilot.report().subsystems.into_iter().find(|r| r.subsystem == Subsystem::Primary).expect("carte des pompes primaires")
+}
+
+/// Partie du 31/12/2026 : deux circuits, dont les pompes primaires neuves sont allumées mais à 0 %. Le jeu les dit
+/// arrêtées, et le pilote attendait que le joueur les allume.
+fn two_new_pumps(switch: bool) -> (Sim, Pilot, Settings) {
+    let mut sim = Sim::cold_shutdown();
+    sim.prim_switch[0] = false;
+    sim.sec_switch = [false; LOOPS];
+    for i in [1, 2] {
+        sim.replace_primary_pump(i, switch);
+    }
+    (sim, Pilot::new(), super::tests::all_auto())
+}
+
+#[test]
+fn des_pompes_allumees_a_0_repartent_seules() {
+    let (mut sim, mut pilot, s) = two_new_pumps(true);
+    assert_eq!(crate::control::plant::num(&sim.values(), "COOLANT_CORE_CIRCULATION_PUMP_1_STATUS"), Some(0.0));
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {});
+    assert_eq!(sim.prim_ordered[1..], [50.0, 50.0]);
+    assert!(sim.prim_speed[1] > 49.0 && sim.prim_speed[2] > 49.0);
+    assert_eq!(primary_report(&pilot).state, LoopState::Active);
+    assert_eq!(sim.prim_speed[0], 0.0, "celle que le joueur a éteinte reste arrêtée");
+}
+
+#[test]
+fn une_pompe_eteinte_a_0_est_demandee_au_joueur() {
+    let (mut sim, mut pilot, s) = two_new_pumps(false);
+    run(&mut sim, &mut pilot, &s, 1.0, 0.5, |_, _| {});
+    let LoopState::Waiting(why) = &primary_report(&pilot).state else { panic!("en attente") };
+    assert!(why.french().contains("relance les pompes"), "{}", why.french());
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {});
+    let LoopState::Waiting(why) = &primary_report(&pilot).state else { panic!("en attente") };
+    assert!(why.french().contains("allume celle du circuit"), "{}", why.french());
+    assert_eq!(sim.prim_ordered[1..], [1.0, 1.0], "un seul ordre de 1 %, pas de rampe à vide");
+    sim.prim_switch[2] = true;
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {});
+    assert!(sim.prim_speed[2] > 49.0 && sim.prim_speed[1] == 0.0);
+}
+
+/// Pompe remplacée alors que le pilote lui avait déjà donné 50 % : la neuve est à 0 %, il redonne l'ordre.
+#[test]
+fn une_pompe_remplacee_repart() {
+    let (mut sim, mut pilot, s) = two_new_pumps(true);
+    run_at_speed(&mut sim, &mut pilot, &s, 120.0, 0.5, 4.0, |_| {});
+    assert!(sim.prim_speed[1] > 49.0);
+    sim.replace_primary_pump(1, true);
+    run_at_speed(&mut sim, &mut pilot, &s, 120.0, 0.5, 4.0, |_| {});
+    assert!(sim.prim_speed[1] > 49.0, "{} % demandé", sim.prim_ordered[1]);
+}
+
+/// Sur OFF, ou cuve du cœur vidée pour des travaux : le pilote n'envoie rien.
+#[test]
+fn une_pompe_a_0_reste_au_joueur() {
+    let (mut sim, mut pilot, mut s) = two_new_pumps(true);
+    s.modes.set(Subsystem::Primary, Mode::Manual);
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {});
+    assert_eq!(sim.prim_ordered[1], 0.0);
+    let report = primary_report(&pilot);
+    let line = report.lines.iter().find(|(l, _)| l.french() == "Pompe primaire 2").expect("sa ligne").1.french();
+    assert!(line.contains("même allumée"), "{line}");
+    s.modes.set(Subsystem::Primary, Mode::Auto);
+    sim.core_water = 10_000.0;
+    run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {});
+    assert_eq!(sim.prim_ordered[1], 0.0);
 }

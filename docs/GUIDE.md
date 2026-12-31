@@ -654,12 +654,16 @@ A game starts with **a single loop** (primary pump, SG, secondary pump, turbine)
 pilot only runs the loops **in service**, that is, those where it sees, in this order: the primary pump on, the
 secondary pump on, the turbine spinning, or the SG under pressure (more than 5 bar). A loop stays in service
 for 30 s after everything in it has stopped, so as not to jump on a glitch. The other loops are shown as "loop
-not in service" and receive **no command** (neither SG, nor primary pump, nor turbine).
+not in service" and receive **no command** (neither SG nor turbine), except 1% for a primary pump found at 0% (see
+below).
 
 - **The pump switches are yours.** In the game, the API sets the speed of the primary and secondary pumps but
   cannot switch them on: on the circulation pump panel, switch on the primary pump **and** the secondary pump
   of the loop you are using. If a pump in a loop in service is stopped, the card says why (switch, no power,
   under construction, maintenance, destroyed, flooded), according to the game's pump panel.
+- **Primary pump switched on but at 0%** (a new or replaced one, for example): the game says it is stopped, as if its
+  switch were off. With the primary pumps in AUTO, the pilot asks it for 1%: if it starts, the pilot brings it to its
+  speed; if not, it asks you to switch it on. To keep a pump stopped, turn its switch off or set the element to OFF.
 - **"Low SG volume" alarm on an unused loop**: the game raises it for **every** installed SG holding less than
   750 L as soon as the core is critical, even if it is not used. The pilot explains it as information; to clear
   it, switch on the secondary pump of that loop for a while (the pilot then fills it to 65%).

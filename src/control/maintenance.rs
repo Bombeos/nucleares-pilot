@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use super::condition::{ConditionTracker, Grade, ServiceRow};
 use super::outbox::{RETRY_S, ValveAction};
 use super::phase::Upkeep;
-use super::plant::{BANKS, FUEL_BAYS, FuelBay, LOOP_STEAM_BAR, LOOPS, POOL_CAPACITY, Plant, PoolPump};
+use super::plant::{BANKS, FUEL_BAYS, FuelBay, LOOP_STEAM_BAR, LOOPS, POOL_CAPACITY, PUMP_MIN_ORDER, Plant, PoolPump};
 use super::settings::{MaintenanceTarget, Mode, Settings, Subsystem};
 use super::{CoreProgram, Ctx, DriftWatch, Level, SLEEP_SPEED, condenser, grid, primary, reactor, secondary, turbine};
 use crate::lang::{Joined, Text, text};
@@ -507,7 +507,10 @@ pub struct Maintenance {
     notice: Option<(Text, f64)>,
     /// Consigne en rampe de chaque pompe primaire conduite d'ici.
     pump_sp: [Option<f64>; LOOPS],
+    waker: primary::Waker,
+    /// Pompes primaires, puis pompes des GV, qui ne partent pas malgré l'ordre.
     stuck: [DriftWatch; LOOPS],
+    sg_stuck: [DriftWatch; LOOPS],
     /// Vannes de dépressurisation ouvertes.
     venting: bool,
     /// Chaque emplacement de combustible tel qu'il est lu, depuis quand aucun n'a changé, et ceux dont la cellule vient
@@ -810,6 +813,10 @@ impl Maintenance {
     /// Relance d'une pompe primaire : étape à afficher.
     fn restart_pump(&mut self, ctx: &mut Ctx, i: usize, rate: f64) -> StepState {
         let pump = &ctx.plant.primary[i];
+        // Remplacée pendant la rampe, elle est revenue à 0 % : la rampe reprend du début.
+        if self.waker.wakes(ctx, i) {
+            self.pump_sp[i] = Some(PUMP_MIN_ORDER);
+        }
         self.drive_pump(ctx, i, ctx.settings.primary.speed, rate);
         let dead = !pump.running() && self.pump_sp[i].is_some_and(|sp| sp >= PUMP_ORDER_MIN);
         if self.stuck[i].check(dead, ctx.clock, PUMP_START_S) {
@@ -1764,7 +1771,11 @@ impl Maintenance {
             let mut dead = Vec::new();
             for &i in &pumps {
                 ctx.out.number(Subsystem::SteamGen, &secondary::sg_pump_var(i), SG_PUMP_RESTART, 0.5, clock);
-                if self.stuck[i].check(true, clock, PUMP_START_S) {
+                if self.sg_stuck[i].check(true, clock, PUMP_START_S) {
+                    // Remplacée entre-temps, elle est revenue à 0 % : l'ordre est redonné.
+                    if p.loops[i].pump_parked() {
+                        ctx.out.forget_key(&secondary::sg_pump_var(i));
+                    }
                     dead.push(Text::raw((i + 1).to_string()));
                 }
             }
@@ -1775,7 +1786,7 @@ impl Maintenance {
             }
         });
         if pumps.is_empty() {
-            self.stuck = Default::default();
+            self.sg_stuck = Default::default();
         }
     }
 

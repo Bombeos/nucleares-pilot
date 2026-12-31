@@ -1370,3 +1370,31 @@ fn une_cuve_du_coeur_qui_ne_descend_pas_est_signalee() {
     }
     assert!(seen, "{:?}", pilot.report().maintenance.steps);
 }
+
+/// Partie du 31/12/2026 : deux circuits, pompes primaires neuves posées pendant la maintenance ou pendant la remise en
+/// service. Allumées mais à 0 %, elles repartent, et la cuve du cœur finit entre 2300 et 2350.
+#[test]
+fn les_pompes_neuves_repartent_a_la_remise_en_service() {
+    for (known, late) in [(true, false), (false, false), (true, true)] {
+        let (mut sim, mut pilot, mut s) = (Sim::cold_shutdown().with_cells(&[90.0, 85.0, 80.0]), Pilot::new(), all_auto());
+        s.maintenance.empty_circuits = false;
+        sim.prim_switch = [false, known, known];
+        run(&mut sim, &mut pilot, &s, 60.0, 0.5, |_, _| {});
+        s.enter_maintenance(MaintenanceTarget::Plant);
+        assert!(wait(&mut sim, &mut pilot, &s, 400.0, |_, r| r.ready), "{:?}", pilot.report().maintenance.steps);
+        if !late {
+            (1..LOOPS).for_each(|i| sim.replace_primary_pump(i, true));
+        }
+        s.maintenance.leave();
+        if late {
+            sim.prim_switch = [false; LOOPS];
+            let asked = wait(&mut sim, &mut pilot, &s, 400.0, |_, r| asks(r, "interrupteur de la pompe primaire"));
+            assert!(asked, "{:?}", pilot.report().maintenance.steps);
+            (1..LOOPS).for_each(|i| sim.replace_primary_pump(i, true));
+        }
+        let over = wait(&mut sim, &mut pilot, &s, 2000.0, |_, r| r.job.is_none());
+        assert!(over, "known {known}, late {late} : {:?}", pilot.report().maintenance.steps);
+        assert!(sim.prim_speed[1] > 49.0 && sim.prim_speed[2] > 49.0, "known {known}, late {late} : {:?}", sim.prim_ordered);
+        assert!((2300.0..=2350.0).contains(&core_gauge(&sim)), "{}", core_gauge(&sim));
+    }
+}

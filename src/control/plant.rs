@@ -191,6 +191,11 @@ impl PrimaryPump {
         self.status.is_some_and(pump_running)
     }
 
+    /// Elle est à 0 % demandé : le jeu la dit arrêtée, même allumée (voir [`pump_parked`]).
+    pub fn parked(&self) -> bool {
+        pump_parked(self.status, self.ordered, self.panel.as_ref())
+    }
+
     /// Pourquoi elle ne tourne pas (voir [`pump_off_reason`]).
     pub fn off_reason(&self) -> Text {
         pump_off_reason(self.panel.as_ref(), self.ordered)

@@ -31,6 +31,8 @@ pub struct LoopGauge {
 pub struct PumpGauge {
     pub installed: bool,
     pub running: bool,
+    /// À 0 % demandé : allumée ou non, le jeu la dit arrêtée.
+    pub parked: bool,
     pub speed: Option<f64>,
     /// Vitesse la plus basse que le pilote lui donne en production (%).
     pub slowest: f64,
@@ -78,7 +80,13 @@ impl Gauges {
             }),
             primary: std::array::from_fn(|i| {
                 let p = &plant.primary[i];
-                PumpGauge { installed: p.installed, running: p.running(), speed: p.speed, slowest: pump_speed::range(&settings.primary, p.capacity).0 }
+                PumpGauge {
+                    installed: p.installed,
+                    running: p.running(),
+                    parked: p.parked(),
+                    speed: p.speed,
+                    slowest: pump_speed::range(&settings.primary, p.capacity).0,
+                }
             }),
             condenser_temp: c.temperature,
             condenser_level: plant.condenser_level(settings.condenser.capacity),

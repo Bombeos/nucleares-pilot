@@ -686,13 +686,17 @@ autres arrivent plus tard. Le pilote ne conduit que les circuits **en service**,
 où il voit, dans l'ordre : la pompe primaire allumée, la pompe secondaire allumée, la turbine qui
 tourne, ou le GV sous pression (plus de 5 bar). Un circuit reste en service 30 s après que tout s'y
 est arrêté, pour ne pas sauter sur un à-coup. Les autres circuits sont affichés « circuit pas en
-service » et ne reçoivent **aucune commande** (ni GV, ni pompe primaire, ni turbine).
+service » et ne reçoivent **aucune commande** (ni GV, ni turbine), sauf 1 % à une pompe primaire trouvée à 0 % (voir
+plus bas).
 
 - **Les interrupteurs des pompes sont à toi.** Dans le jeu, l'API règle la vitesse des pompes
   primaires et secondaires mais ne peut pas les allumer : allume au panneau des pompes de
   circulation la pompe primaire **et** la pompe secondaire du circuit que tu utilises. Si une pompe
   d'un circuit en service est arrêtée, la carte dit pourquoi (interrupteur, pas de courant, en
   construction, maintenance, détruite, noyée), d'après le tableau des pompes du jeu.
+- **Pompe primaire allumée mais à 0 %** (neuve ou remplacée, par exemple) : le jeu la dit arrêtée, comme si son
+  interrupteur était coupé. Pompes primaires en AUTO, le pilote lui demande 1 % : si elle part, il l'amène à sa vitesse ;
+  sinon il te demande de l'allumer. Pour garder une pompe arrêtée, coupe son interrupteur ou passe l'élément sur OFF.
 - **Alarme « faible volume GV » sur un circuit pas utilisé** : le jeu la donne pour **tout** GV
   installé qui a moins de 750 L dès que le cœur est critique, même s'il ne sert pas. Le pilote
   l'explique en info ; pour qu'elle disparaisse, allume un moment la pompe secondaire de ce circuit

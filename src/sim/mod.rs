@@ -1267,6 +1267,16 @@ impl Sim {
         self.sec_switch[i] && self.sec_ordered[i] >= 1.0
     }
 
+    /// Une pompe primaire suit la même règle (journal du 31/12) : neuve et allumée, mais à 0 %, le jeu la dit arrêtée.
+    pub fn prim_pump_on(&self, i: usize) -> bool {
+        self.prim_switch[i] && self.prim_ordered[i] >= 1.0
+    }
+
+    /// Le joueur remplace une pompe primaire : la neuve est arrêtée, à 0 % demandé.
+    pub fn replace_primary_pump(&mut self, i: usize, switch: bool) {
+        (self.prim_switch[i], self.prim_ordered[i], self.prim_speed[i]) = (switch, 0.0, 0.0);
+    }
+
     /// Change la température du cœur (essais).
     pub fn set_core_temp(&mut self, temp: f64) {
         self.core_temp = temp;
@@ -1461,7 +1471,7 @@ impl Sim {
         let (prim_rate, sec_rate, circ_rate) = (pump_rate(5.0), pump_rate(10.0), pump_rate(5.0));
         for i in 0..LOOPS {
             // Interrupteur du joueur sur arrêt : la pompe s'arrête, quelle que soit sa consigne.
-            let prim_target = if self.prim_switch[i] { self.prim_ordered[i] } else { 0.0 };
+            let prim_target = if self.prim_pump_on(i) { self.prim_ordered[i] } else { 0.0 };
             let sec_target = if self.sec_pump_on(i) { self.sec_ordered[i] } else { 0.0 };
             approach(&mut self.prim_speed[i], prim_target, prim_rate);
             approach(&mut self.sec_speed[i], sec_target, sec_rate);
@@ -1972,7 +1982,7 @@ impl Sim {
         for i in 0..LOOPS {
             n(
                 &format!("COOLANT_CORE_CIRCULATION_PUMP_{i}_STATUS"),
-                Self::pump_status(self.prim_switch[i], self.prim_speed[i], self.prim_ordered[i]),
+                Self::pump_status(self.prim_pump_on(i), self.prim_speed[i], self.prim_ordered[i]),
             );
             n(&format!("COOLANT_CORE_CIRCULATION_PUMP_{i}_DRY_STATUS"), 4.0);
             n(&format!("COOLANT_CORE_CIRCULATION_PUMP_{i}_OVERLOAD_STATUS"), 4.0);
@@ -2158,7 +2168,7 @@ impl Sim {
         // Pompes de circulation, comme le jeu : clé = nom interne, « ID » = nom du tableau.
         let loops = (0..LOOPS).flat_map(|i| {
             [
-                (format!("BC_{i}_REFRIGERANTE_CIRCULACION"), format!("PumpNuc_{}", i + 1), self.prim_switch[i]),
+                (format!("BC_{i}_REFRIGERANTE_CIRCULACION"), format!("PumpNuc_{}", i + 1), self.prim_pump_on(i)),
                 (format!("BC_{i}_GENERADOR_CIRCULACION"), format!("PumpCon_{}", i + 1), self.sec_pump_on(i)),
             ]
         });
@@ -2555,6 +2565,8 @@ impl Sim {
             }
             _ => {
                 if let Some(i) = indexed("COOLANT_CORE_CIRCULATION_PUMP_", "_ORDERED_SPEED") {
+                    // Pas imité : le jeu arrondit au % (journal du 31/12 : 1,64 → 2, 5,3 → 5). Avec ces pas de 1 %, les barres
+                    // bougent 3 fois par minute dans le faux jeu, pompes déjà ralenties, au lieu de 2,3 au plus.
                     self.prim_ordered[i] = pct()?;
                 } else if let Some(i) = indexed("COOLANT_SEC_CIRCULATION_PUMP_", "_ORDERED_SPEED") {
                     // Le jeu ne garde que la partie entière (1,53 → 1 ; 0,75 → 0).
