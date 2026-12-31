@@ -203,7 +203,7 @@ from different players can be compared.
 
 | System | In AUTO |
 |---|---|
-| Safety | Alarm at 390 °C. Inserts the rods in steps if the core goes above 400 °C, heats too fast, or if the game shows a temperature alarm. **Automatic SCRAM at 420 °C** (on by default, can be unticked on the core card). SG pump at full speed if an SG is running dry. Pressurizer relief valve on overpressure. Warns when the plant has neither a turbine nor the external supply. If "Safety" is OFF, the pilot never presses SCRAM: a red alert asks you to do it. |
+| Safety | Alarm at 390 °C. Inserts the rods in steps if the core goes above 400 °C, heats too fast, or if the game shows a temperature alarm for the core or its fuel (alarms from other equipment do not count). **Automatic SCRAM at 420 °C** (on by default, can be unticked on the core card). SG pump at full speed if an SG is running dry. Pressurizer relief valve on overpressure. Warns when the plant has neither a turbine nor the external supply. If "Safety" is OFF, the pilot never presses SCRAM: a red alert asks you to do it. |
 | Pressurizer | The game already holds the pressure with its own thermostat. On top of that, on overpressure: spray valve, then vent valve, closed again afterwards. |
 | Primary pumps | In production, sets the speed of each pump from the steam its turbine takes ("Automatic speed", on by default). The rest of the time, or with the box unticked, brings the pumps to the chosen speed (50%), in a gentle ramp. |
 

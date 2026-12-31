@@ -219,7 +219,7 @@ langue, pour comparer les parties d'un joueur à l'autre.
 
 | Élément | En AUTO |
 |---|---|
-| Sécurités | Alarme à 390 °C. Enfonce les barres par paliers si le cœur dépasse 400 °C, monte trop vite, ou si le jeu affiche une alarme de température. **SCRAM automatique à 420 °C** (option cochée par défaut, décochable sur la carte du cœur). Pompe GV à fond si un GV se vide. Vanne de décharge du pressuriseur en surpression. Prévient quand la centrale n'a plus ni turbine ni alimentation externe. Si « Sécurités » est sur OFF, le pilote n'appuie jamais sur le SCRAM : une alerte rouge te demande de le faire. |
+| Sécurités | Alarme à 390 °C. Enfonce les barres par paliers si le cœur dépasse 400 °C, monte trop vite, ou si le jeu affiche une alarme de température du cœur ou du combustible (celles des autres équipements ne comptent pas). **SCRAM automatique à 420 °C** (option cochée par défaut, décochable sur la carte du cœur). Pompe GV à fond si un GV se vide. Vanne de décharge du pressuriseur en surpression. Prévient quand la centrale n'a plus ni turbine ni alimentation externe. Si « Sécurités » est sur OFF, le pilote n'appuie jamais sur le SCRAM : une alerte rouge te demande de le faire. |
 | Pressuriseur | Le jeu tient déjà la pression avec son thermostat. En plus, en surpression : vanne de refroidissement puis vanne de purge, refermées ensuite. |
 | Pompes primaires | En production, règle la vitesse de chaque pompe sur la vapeur que prend sa turbine (« Vitesse automatique », cochée par défaut). Le reste du temps, ou case décochée, amène les pompes à la vitesse voulue (50 %), en rampe douce. |
 

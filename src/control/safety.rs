@@ -9,7 +9,7 @@
 //! - En AUTO, actions placées avant les seuils d'arrêt d'urgence du jeu :
 //!   - insertion des barres par paliers, jusqu'à les enfoncer à fond s'il le faut (bride
 //!     l'extraction maximale du régulateur des barres), aussi quand le jeu affiche une alarme de
-//!     température (elle précède le SCRAM du jeu) ;
+//!     température du cœur (elle précède le SCRAM du jeu) ;
 //!   - pompe secondaire forcée à 100 % si un GV se vide ;
 //!   - vanne de décharge du pressuriseur ouverte en surpression, puis refermée ;
 //!   - SCRAM automatique (option cochée par défaut) au seuil de SCRAM ou si le jeu annonce une
@@ -48,12 +48,24 @@ pub struct SafetyLoop {
     backup: DriftWatch,
 }
 
-/// Une alarme du jeu parle-t-elle de la température du cœur ? Les noms exacts ne sont pas
-/// documentés : on reconnaît « TEMP » sans mention d'un autre équipement.
+/// Noms du cœur et de son combustible dans les sept langues du jeu. Le jeu écrit une alarme sous la forme
+/// « LIEU - PROBLÈME » : seul le lieu dit de quel équipement il s'agit. En français, celles des barres et des
+/// pompes primaires disent aussi « CŒUR » après le tiret.
+const CORE_PLACES: [&str; 13] = [
+    "CŒUR", "CORE", "NÚCLEO", "KERN", "АКТИВН", "ЯДР", "堆芯", "COMBUSTIBLE", "FUEL", "BRENNSTOFF", "ТОПЛИВ", "ПАЛИВ", "燃料",
+];
+const TEMPERATURE_WORDS: [&str; 3] = ["TEMP", "ТЕМП", "温度"];
+/// « Régulation de température coupée », en allemand et en russe : le combustible n'est pas trop chaud.
+const REGULATION_WORDS: [&str; 2] = ["REGELUNG", "РЕГУЛИРОВАНИЕ"];
+
+/// Le jeu signale-t-il un cœur (ou un combustible) trop chaud ? Les alarmes de température des autres
+/// équipements ne comptent pas. Celle des barres non plus : dans le jeu, une barre chauffe d'autant plus
+/// qu'elle est enfoncée.
 pub fn is_core_temp_alarm(alarm: &str) -> bool {
-    let a = alarm.to_uppercase();
-    let other = ["CONDENS", "TURBIN", "PRESSURI", "PRESURI", "GENERATOR", "GENERADOR", "TRANSFORM", "PUMP", "BOMBA", "SEC"];
-    a.contains("TEMP") && !other.iter().any(|o| a.contains(o))
+    let alarm = alarm.to_uppercase();
+    let (place, problem) = alarm.split_once(" - ").unwrap_or((&alarm, &alarm));
+    let says = |text: &str, words: &[&str]| words.iter().any(|w| text.contains(w));
+    says(place, &CORE_PLACES) && says(problem, &TEMPERATURE_WORDS) && !says(problem, &REGULATION_WORDS)
 }
 
 impl SafetyLoop {
@@ -278,5 +290,111 @@ impl SafetyLoop {
             if s.auto_scram { text!("armé (à {:.0} °C ou fusion imminente)", s.scram_temp) } else { text!("désactivé") },
         );
         (ov, rep)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Alarmes de température de la V 2.2.26.230 du jeu (31/12/2026), dans ses sept langues : cœur
+    /// (440, 522 et 550 °C) puis combustible (460 et 598 °C).
+    #[test]
+    fn les_alarmes_de_temperature_du_coeur_se_reconnaissent_dans_toutes_les_langues_du_jeu() {
+        for alarm in [
+            "CŒUR - CŒUR HAUTE TEMP",
+            "CŒUR - CŒUR TEMP TRÈS HAUTE",
+            "CŒUR - CŒUR TEMP CRITIQUE",
+            "COMBUSTIBLE - CŒUR HAUTE TEMP",
+            "COMBUSTIBLE - CŒUR TEMP CRITIQUE",
+            "CORE - HIGH TEMP",
+            "CORE - VERY HIGH TEMPERATURE",
+            "CORE - CRITICAL TEMPERATURE",
+            "FUEL - HIGH TEMP",
+            "FUEL - CRITICAL TEMPERATURE",
+            "NÚCLEO - ALTA TEMPERATURA",
+            "NÚCLEO - MUY ALTA TEMPERATURA",
+            "NÚCLEO - TEMPERATURA CRÍTICA",
+            "COMBUSTIBLE - ALTA TEMPERATURA",
+            "COMBUSTIBLE - TEMPERATURA CRÍTICA",
+            "KERN - HOHE TEMP.",
+            "KERN - SEHR HOHE TEMPERATUR",
+            "KERN - KRITISCHE TEMPERATUR",
+            "BRENNSTOFF - HOHE TEMP.",
+            "BRENNSTOFF - KRITISCHE TEMPERATUR",
+            "АКТИВНАЯ ЗОНА - ВЫСОКАЯ ТЕМП.",
+            "АКТИВНАЯ ЗОНА - ОЧЕНЬ ВЫСОКАЯ ТЕМПЕРАТУРА",
+            "АКТИВНАЯ ЗОНА - КРИТИЧЕСКАЯ ТЕМПЕРАТУРА",
+            "ЯДЕРНОЕ ТОПЛИВО - ВЫСОКАЯ ТЕМП.",
+            "ЯДЕРНОЕ ТОПЛИВО - КРИТИЧЕСКАЯ ТЕМПЕРАТУРА",
+            "ЯДРО - ВИСОКА ТЕМП",
+            "ЯДРО - ДУЖЕ ВИСОКА ТЕМПЕРАТУРА",
+            "ЯДРО - КРИТИЧНА ТЕМПЕРАТУРА",
+            "ПАЛИВО - ВИСОКА ТЕМП",
+            "ПАЛИВО - КРИТИЧНА ТЕМПЕРАТУРА",
+            "堆芯 - 温度高",
+            "堆芯 - 温度过高",
+            "堆芯 - 温度危急",
+            "燃料 - 温度高",
+            "燃料 - 温度危急",
+        ] {
+            assert!(is_core_temp_alarm(alarm), "{alarm}");
+        }
+    }
+
+    #[test]
+    fn les_alarmes_des_autres_equipements_ne_passent_pas_pour_le_coeur() {
+        for alarm in [
+            // Condenseur, dès 60 °C.
+            "CONDENSEUR - CONDENSEUR HAUTE TEMP",
+            "CONDENSER - HIGH TEMPERATURE CONDENSER",
+            "CONDENSADOR - CONDENSADOR DE ALTA TEMPERATURA",
+            "KONDENSATOR - KONDENSATOR HOHE TEMPERATUR",
+            "КОНДЕНСАТОР - ВЫСОКАЯ ТЕМПЕРАТУРА В КОНДЕНСАТОРЕ",
+            "КОНДЕНСАТОР - ВИСОКА ТЕМПЕРАТУРА КОНДЕНСАТОРА",
+            "凝汽器 - 凝汽器温度高",
+            // Générateurs de vapeur, dès 400 °C.
+            "GÉNÉRATEUR DE VAPEUR - HAUTE TEMP GENVAP 1",
+            "STEAM GENERATOR - HIGH TEMPERATURE",
+            "GENERADOR DE VAPOR - ALTA TEMPERATURA",
+            "DAMPFERZEUGER - HOHE TEMPERATUR",
+            "ПАРОГЕНЕРАТОР - ВЫСОКАЯ ТЕМПЕРАТУРА",
+            "ПАРОГЕНЕРАТОР - ВИСОКА ТЕМПЕРАТУРА",
+            "蒸汽发生器 - 温度高",
+            // Pressuriseur.
+            "PRESSURISEUR - PRESSURISEUR HAUTE TEMP",
+            "PRESSURIZER - PRESSURIZER HIGH TEMP",
+            "PRESURIZADOR - PRESURIZADOR ALTA TEMPERATURA",
+            "DRUCKHALTER - DRUCKHALTER HOHE TEMP.",
+            "КОМПЕНСАТОР ДАВЛЕНИЯ - ВЫСОКАЯ ТЕМП. КОМПЕНСАТОРА ДАВЛЕНИЯ",
+            "КОМПЕНСАТОР ТИСКУ - ВИСОКА ТЕМП КОМПЕНСАТОРА ТИСКУ",
+            "稳压器 - 稳压器温度高",
+            // Turbines.
+            "GÉNÉRATEUR - HAUTE TEMP TURBINE<br>1",
+            "GENERATOR - HOHE TEMPERATUR",
+            "ГЕНЕРАТОР - ВЫСОКАЯ ТЕМПЕРАТУРА",
+            "发电机 - 温度高",
+            // Barres : les enfoncer les chauffe davantage.
+            "BARRES DE CONTRÔLE - CŒUR TEMP TRÈS HAUTE",
+            "BARRES DE CONTRÔLE - TEMP ÉLEVÉE MOUV BARRES RÉDUIT",
+            "CONTROL RODS - REDUCED MOVEMENT DUE TO HIGH TEMP",
+            "BARRAS DE CONTROL - MUY ALTA TEMPERATURA",
+            "STEUERSTÄBE - SEHR HOHE TEMPERATUR",
+            "РЕГУЛИРУЮЩИЕ СТЕРЖНИ - ОЧЕНЬ ВЫСОКАЯ ТЕМПЕРАТУРА",
+            "КЕРУЮЧІ СТРИЖНІ - РУХ УПОВІЛЬНЕНО ЧЕРЕЗ ВИСОКУ ТЕМП",
+            "控制棒 - 温度过高",
+            // Pompes primaires.
+            "LIQUIDE DE REFROIDISSEMENT - CŒUR TEMP CRITIQUE",
+            "COOLANT - HIGH TEMP",
+            "KÜHLMITTEL - KRITISCHE TEMPERATUR",
+            // Cœur ou combustible, mais pas trop chauds.
+            "BRENNSTOFF - TEMPERATURREGELUNG DEAKTIVIERT",
+            "ЯДЕРНОЕ ТОПЛИВО - РЕГУЛИРОВАНИЕ ТЕМПЕРАТУРЫ ОТКЛЮЧЕНО",
+            "CŒUR - CŒUR HAUTE PRESSION",
+            "CŒUR - MARGE À LA SATURATION FAIBLE",
+            "SUMINISTRO INTERNO - BAJO COMBUSTIBLE",
+        ] {
+            assert!(!is_core_temp_alarm(alarm), "{alarm}");
+        }
     }
 }

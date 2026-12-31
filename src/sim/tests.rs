@@ -332,7 +332,7 @@ fn une_alarme_de_temperature_du_jeu_fait_enfoncer_les_barres() {
     let mut settings = Settings::default();
     settings.modes.set(Subsystem::Safety, Mode::Auto);
     let mut values = sim.values();
-    values.insert("ALARMS_ACTIVE".into(), Value::Text("CORE_TEMPERATURE_CRITICAL".into()));
+    values.insert("ALARMS_ACTIVE".into(), Value::Text("CŒUR - CŒUR HAUTE TEMP".into()));
     let commands = pilot.step(&values, &settings, 0.5);
     assert!(commands.iter().any(|c| c.variable == "RODS_ALL_POS_ORDERED"), "{commands:?}");
     let report = pilot.report();
@@ -342,6 +342,27 @@ fn une_alarme_de_temperature_du_jeu_fait_enfoncer_les_barres() {
     settings.safety.act_on_game_alarm = false;
     let commands = pilot.step(&values, &settings, 0.5);
     assert!(commands.is_empty(), "{commands:?}");
+}
+
+#[test]
+fn une_alarme_du_condenseur_ne_fait_pas_enfoncer_les_barres() {
+    let mut sim = Sim::new();
+    sim.demand_profile = vec![(0.0, 800.0)];
+    let mut settings = Settings::default();
+    settings.modes.set(Subsystem::Safety, Mode::Auto);
+    let mut values = sim.values();
+    // Jeu en allemand : condenseur à plus de 60 °C, puis la même alarme avec celle du cœur.
+    for (alarms, inserts) in [
+        ("KONDENSATOR - KONDENSATOR HOHE TEMPERATUR", false),
+        ("KONDENSATOR - KONDENSATOR HOHE TEMPERATUR,KERN - HOHE TEMP.", true),
+    ] {
+        values.insert("ALARMS_ACTIVE".into(), Value::Text(alarms.into()));
+        let mut pilot = Pilot::new();
+        let commands = pilot.step(&values, &settings, 0.5);
+        assert_eq!(commands.iter().any(|c| c.variable == "RODS_ALL_POS_ORDERED"), inserts, "{alarms} : {commands:?}");
+        // Elle reste affichée dans tous les cas.
+        assert!(pilot.report().alerts.iter().any(|a| a.message.contains("KONDENSATOR HOHE TEMPERATUR")));
+    }
 }
 
 #[test]
